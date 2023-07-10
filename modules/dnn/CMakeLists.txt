@@ -608,6 +608,8 @@ ocv_add_perf_tests(${dnn_runtime_libs}
     FILES Include ${perf_hdrs}
 )
 
+ocv_add_fuzz_tests(${dnn_runtime_libs})
+
 if(DNN_ENABLE_PLUGINS)
   ocv_target_compile_definitions(${the_module} PRIVATE ENABLE_PLUGINS)
   if(TARGET opencv_test_dnn)
