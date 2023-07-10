@@ -59,3 +59,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     ocv_target_link_libraries(${the_module} PUBLIC regex)
   endif()
 endif()
+
+if(BUILD_FUZZ_TESTS)
+  set(CAN_BUILD_FUZZ_TEST OFF)
+  if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fuzztest)
+    add_subdirectory(fuzztest)
+    set(CAN_BUILD_FUZZ_TEST ON)
+  elseif(${CMAKE_VERSION} VERSION_GREATER "3.11.0")
+    include(FetchContent)
+    FetchContent_Declare(fuzztest
+      GIT_REPOSITORY https://github.com/google/fuzztest.git
+      GIT_TAG 2026-06-29
+    )
+    set(BUILD_SHARED_LIBS_SAVED ${BUILD_SHARED_LIBS})
+    set(BUILD_SHARED_LIBS OFF)
+    FetchContent_MakeAvailable(fuzztest)
+    set(BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS_SAVED})
+    set(CAN_BUILD_FUZZ_TEST ON)
+  endif()
+
+  if(CAN_BUILD_FUZZ_TEST)
+    ocv_target_compile_definitions(${the_module} PUBLIC OPENCV_BUILD_FUZZ_TESTS)
+    ocv_target_link_libraries(${the_module} PUBLIC fuzztest::fuzztest fuzztest::fuzztest_gtest_main)
+  endif()
+endif(BUILD_FUZZ_TESTS)
