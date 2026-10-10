@@ -426,6 +426,7 @@ static void _getBorderErrors(const Mat &cellPixelRatio, int markerSize, int bord
  * The confidence is defined as 1 - normalized uncertainty, where 1 describes a pixel perfect detection.
  * The rotation is set to 0,1,2,3 for [0, 90, 180, 270] deg CCW rotations.
  */
+
 static float _getMarkerConfidence(const Mat& groundTruthbits, const Mat &cellPixelRatio, const int markerSize, const int borderSize) {
 
     CV_Assert(markerSize == groundTruthbits.cols && markerSize == groundTruthbits.rows);
@@ -1036,17 +1037,18 @@ struct ArucoDetector::ArucoDetectorImpl {
             }
         }
 
-        // find hierarchy in the candidate tree. The hierarchy is used to discard the candidates
-        // surrounding an identified marker, so it must be skipped when nested markers are expected,
-        // otherwise a marker identified inside another marker would suppress the marker containing it.
-        if (!detectorParams.detectNestedMarkers) {
-            for (int i = (int)selectedCandidates.size()-1; i >= 0; i--) {
-                for (int j = i - 1; j >= 0; j--) {
-                    if (checkMarker1InMarker2(selectedCandidates[i].corners, selectedCandidates[j].corners)) {
-                        selectedCandidates[i].parent = j;
-                        selectedCandidates[j].depth = std::max(selectedCandidates[j].depth, selectedCandidates[i].depth + 1);
-                        break;
-                    }
+        // the hierarchy is used to discard the candidates surrounding an identified marker,
+        // keep them when nested markers are expected
+        if (detectorParams.detectNestedMarkers)
+            return selectedCandidates;
+
+        // find hierarchy in the candidate tree
+        for (int i = (int)selectedCandidates.size()-1; i >= 0; i--) {
+            for (int j = i - 1; j >= 0; j--) {
+                if (checkMarker1InMarker2(selectedCandidates[i].corners, selectedCandidates[j].corners)) {
+                    selectedCandidates[i].parent = j;
+                    selectedCandidates[j].depth = std::max(selectedCandidates[j].depth, selectedCandidates[i].depth + 1);
+                    break;
                 }
             }
         }
@@ -1412,8 +1414,8 @@ void ArucoDetector::refineDetectedMarkers(InputArray _image, const Board& _board
 
                 Mat onlyCellPixelRatio = cellPixelRatio(
                     Rect(detectorParams.markerBorderBits, detectorParams.markerBorderBits,
-                        cellPixelRatio.cols - 2 * detectorParams.markerBorderBits,
-                        cellPixelRatio.rows - 2 * detectorParams.markerBorderBits));
+                         cellPixelRatio.cols - 2 * detectorParams.markerBorderBits,
+                         cellPixelRatio.rows - 2 * detectorParams.markerBorderBits));
 
                 codeDistance = dictionary.getDistanceToId(onlyCellPixelRatio, undetectedMarkersIds[i],
                                                           false, detectorParams.validBitIdThreshold);
