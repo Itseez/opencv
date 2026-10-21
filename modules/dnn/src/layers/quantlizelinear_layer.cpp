@@ -7,6 +7,10 @@
 #include "layers_common.hpp"
 #include "../net_impl.hpp"
 #include "../onnx/onnx_dtype_convert.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/quantize_dequantize.hpp"
+#endif
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -515,6 +519,31 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            const size_t ninputs = this->inputs.size();
+            if (!netimpl_ || ninputs < 2 || ninputs > 3 || block_size != 0)
+                return false;
+            // the kernel reads x and the scale as float32, which the FP16 target stores as half
+            if (netimpl_->preferableTarget == DNN_TARGET_CUDA_FP16)
+                return false;
+            // FP8, FP4 and INT4/UINT4 share 8-bit or float storage but quantize differently
+            if (onnx_dtype::isExoticFloat(output_onnx_dtype) || onnx_dtype::isInt4(output_onnx_dtype) ||
+                onnx_dtype::isUint4(output_onnx_dtype))
+                return false;
+            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
+            const int xt = netimpl_->argData(this->inputs[0]).type;
+            const int st = netimpl_->argData(this->inputs[1]).type;
+            if ((xt >= 0 && xt != CV_32F) || (st >= 0 && st != CV_32F))
+                return false;
+            const int zt = ninputs == 3 ? netimpl_->argData(this->inputs[2]).type : CV_8U;
+            const int ot = output_dtype >= 0 ? output_dtype : zt;
+            if (ninputs == 3 && zt >= 0 && ot >= 0 && zt != ot)
+                return false;
+            return ot < 0 || ot == CV_8S || ot == CV_8U;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV || backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH;
     }
 
@@ -542,6 +571,21 @@ public:
         outputs.assign(requiredOutputs, keep);
         return 0;
     }
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays outputs_arr) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        CV_CheckDepthEQ(inputs_arr.depth(0), CV_32F, "QuantizeLinear: CUDA reads x as float");
+        CV_CheckDepthEQ(inputs_arr.depth(1), CV_32F, "QuantizeLinear: CUDA reads the scale as float");
+        // the kernel is only instantiated for the two 8-bit outputs
+        if (outputs_arr.depth(0) == CV_8S)
+            return Ptr<BackendNode>(new cuda4dnn::QuantizeLinearOp<int8_t>(std::move(context->stream), axis));
+        CV_CheckDepthEQ(outputs_arr.depth(0), CV_8U, "QuantizeLinear: CUDA writes int8 or uint8 only");
+        return Ptr<BackendNode>(new cuda4dnn::QuantizeLinearOp<uint8_t>(std::move(context->stream), axis));
+    }
+#endif
 
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
                          const int requiredOutputs,
