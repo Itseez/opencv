@@ -3,6 +3,9 @@
 // of this distribution and at http://opencv.org/license.html.
 // Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 
+// Copyright (C) 2026, Intel Corporation, all rights reserved.
+// Third party copyrights are property of their respective owners.
+
 #include "precomp.hpp"
 #include "hal_replacement.hpp"
 
