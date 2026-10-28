@@ -51,7 +51,8 @@ static Scalar mean_(const Mat& src, const Mat& mask)
     int j, count = 0;
     int _buf[CV_CN_MAX];
     int* buf = (int*)&s[0];
-    bool partialSumIsInt = depth < CV_32S;
+    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     size_t esz = 0, nz0 = 0;
@@ -351,13 +352,13 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
     double _buf[CV_CN_MAX*4];
     double *s = _buf, *sq = s + cn;
     int *sbuf = (int*)s, *sqbuf = (int*)sq;
-    bool partialSumIsInt = depth < CV_32S;
+    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     // The CV_8F depths accumulate the sum in float, like CV_16F and CV_16BF, so they need the
-    // same block flush. mean_ already lists them; meanStdDev_ did not, which would have left
-    // the new CV_8F kernels writing float into the double accumulator.
+    // same block flush, which #31373 added here.
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
-    bool blockSqSum = depth <= CV_8S;
+    bool blockSqSum = depth <= CV_8S || depth == CV_Bool;
     size_t esz = 0;
 
     for( k = 0; k < cn; k++ )
