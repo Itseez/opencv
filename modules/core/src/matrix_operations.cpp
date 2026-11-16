@@ -851,21 +851,12 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        // An average is summed before it is divided, so an integer destination is accumulated in
-        // a wider depth first. The destination depths are listed rather than compared: the depth
-        // enum is an identifier and not a width ordering, since CV_Bool, CV_64U, CV_64S and
-        // CV_32U were appended above CV_32S.
-        //
-        // The 8-bit sources keep CV_32S, as before. The wider ones have no CV_32S kernel at all
-        // - the table offers 16u32f, 16u64f, 16s32f, 16s64f and 32s64f only - so promoting them
-        // to CV_32S asked for a kernel that does not exist and threw "Unsupported combination"
-        // instead of averaging.
-        //
-        // This does not make every integer average overflow-proof, and does not claim to:
-        // reduceR_/reduceC_ take the accumulator from Op::rtype, so the CV_32S path sums in int
-        // and a row of more than INT_MAX/255 maximal CV_8U elements still wraps. #31255 widened
-        // the 8-bit accumulator for the CV_32F and CV_64F destinations; giving the integer
-        // destinations the same guarantee would mean changing the kernels themselves.
+        // An average is summed before it is divided, so an integer destination is accumulated
+        // in a wider depth. The destinations are listed, not compared: CV_Bool, CV_64U, CV_64S
+        // and CV_32U sit above CV_32S in the enum. The 8-bit sources keep CV_32S; the wider ones
+        // have no CV_32S kernel, so they take CV_64F. The CV_32S path is not overflow-proof:
+        // reduceR_/reduceC_ take the accumulator from Op::rtype, so it sums in int. #31255
+        // widened that accumulator for the CV_32F and CV_64F destinations only.
         if( ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
             ddepth == CV_16S || ddepth == CV_32S )
             ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
