@@ -817,9 +817,6 @@ struct RGB2Gray<uchar>
             for (; i + 64 <= n; i += 64)
             {
                 const uchar* s = src + (size_t)i * 3;
-                _mm_prefetch(reinterpret_cast<const char*>(s + 192), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(s + 256), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(s + 320), _MM_HINT_T0);
                 __m512i s0 = _mm512_maskz_loadu_epi8(m48, s);
                 __m512i s1 = _mm512_maskz_loadu_epi8(m48, s + 48);
                 __m512i s2 = _mm512_maskz_loadu_epi8(m48, s + 96);
