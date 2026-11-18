@@ -7,6 +7,8 @@
 #include <opencv2/dnn/shape_utils.hpp>
 #ifdef HAVE_CUDA
 #include <opencv2/core/cuda.hpp>
+#include <chrono>
+#include <thread>
 #endif
 #include <cstring>
 
@@ -93,245 +95,122 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspace, testing::Combine(
     testing::Bool(), testing::Bool(), testing::Bool()));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspaceShapes, testing::Bool());
 
-namespace {
-struct TiledAttnOnnxBuf
-{
-    std::vector<uchar> b;
-    void uvar(uint64_t v)
-    {
-        while (v >= 0x80) { b.push_back((uchar)((v & 0x7f) | 0x80)); v >>= 7; }
-        b.push_back((uchar)v);
-    }
-    void tag(uint32_t f, uint32_t w) { uvar((uint64_t(f) << 3) | w); }
-    void i64(uint32_t f, int64_t v) { tag(f, 0); uvar((uint64_t)v); }
-    void i32(uint32_t f, int32_t v) { tag(f, 0); uvar((uint64_t)(int64_t)v); }
-    void bytes(uint32_t f, const void* p, size_t n)
-    {
-        tag(f, 2);
-        uvar(n);
-        const uchar* q = static_cast<const uchar*>(p);
-        b.insert(b.end(), q, q + n);
-    }
-    void str(uint32_t f, const std::string& s) { bytes(f, s.data(), s.size()); }
-    void sub(uint32_t f, const TiledAttnOnnxBuf& c) { bytes(f, c.b.data(), c.b.size()); }
-};
-
-static TiledAttnOnnxBuf tiledValueInfoF32(const std::string& name, const std::vector<int>& dims)
-{
-    TiledAttnOnnxBuf shape;
-    for (int d : dims) { TiledAttnOnnxBuf dm; dm.i64(1, d); shape.sub(1, dm); }
-    TiledAttnOnnxBuf tt; tt.i32(1, 1); tt.sub(2, shape);
-    TiledAttnOnnxBuf tp; tp.sub(1, tt);
-    TiledAttnOnnxBuf vi; vi.str(1, name); vi.sub(2, tp);
-    return vi;
-}
-
-static TiledAttnOnnxBuf tiledTensorF32(const std::string& name, const Mat& m)
-{
-    CV_Assert(m.type() == CV_32F && m.isContinuous());
-    TiledAttnOnnxBuf t;
-    for (int i = 0; i < m.dims; ++i) t.i64(1, m.size[i]);
-    t.i32(2, 1);
-    t.str(8, name);
-    t.bytes(9, m.data, m.total() * sizeof(float));
-    return t;
-}
-
-static TiledAttnOnnxBuf tiledTensorI64(const std::string& name, const std::vector<int64_t>& vs)
-{
-    TiledAttnOnnxBuf t;
-    t.i64(1, (int64_t)vs.size());
-    t.i32(2, 7);
-    t.str(8, name);
-    t.bytes(9, vs.data(), vs.size() * sizeof(int64_t));
-    return t;
-}
-
-static TiledAttnOnnxBuf tiledAttrInt(const std::string& name, int64_t v)
-{
-    TiledAttnOnnxBuf a; a.str(1, name); a.i64(3, v); a.i32(20, 2);
-    return a;
-}
-
-static TiledAttnOnnxBuf tiledAttrInts(const std::string& name, const std::vector<int64_t>& vs)
-{
-    TiledAttnOnnxBuf a; a.str(1, name);
-    for (int64_t v : vs) a.i64(8, v);
-    a.i32(20, 7);
-    return a;
-}
-
-static TiledAttnOnnxBuf tiledNode(const std::string& op, const std::vector<std::string>& inps,
-                                  const std::vector<std::string>& outs,
-                                  const std::vector<TiledAttnOnnxBuf>& attrs = {},
-                                  const std::string& domain = "")
-{
-    TiledAttnOnnxBuf n;
-    for (const auto& s : inps) n.str(1, s);
-    for (const auto& s : outs) n.str(2, s);
-    n.str(4, op);
-    for (const auto& a : attrs) n.sub(5, a);
-    if (!domain.empty()) n.str(7, domain);
-    return n;
-}
-
-// Decomposed BERT self-attention model (fuses to Attention with optional dynamic mask M)
-static std::vector<uchar> buildFusedAttentionOnnx(int B, int S, int H, int Dh,
-                                                  const Mat& W, const Mat& bias,
-                                                  const std::vector<int>& maskDims)
-{
-    const int C = H * Dh;
-    Mat Wq = W.colRange(0, C).clone();
-    Mat Wk = W.colRange(C, 2 * C).clone();
-    Mat Wv = W.colRange(2 * C, 3 * C).clone();
-    Mat Bq = Mat(std::vector<int>{C}, CV_32F, const_cast<float*>(bias.ptr<float>())).clone();
-    Mat Bk = Mat(std::vector<int>{C}, CV_32F, const_cast<float*>(bias.ptr<float>() + C)).clone();
-    Mat Bv = Mat(std::vector<int>{C}, CV_32F, const_cast<float*>(bias.ptr<float>() + 2 * C)).clone();
-    Mat scaleTensor(std::vector<int>{1}, CV_32F, Scalar(std::sqrt((float)Dh)));
-
-    std::vector<TiledAttnOnnxBuf> nodes = {
-        tiledNode("MatMul", {"X", "Wq"}, {"Qm"}),
-        tiledNode("Add", {"Qm", "Bq"}, {"Qa"}),
-        tiledNode("Reshape", {"Qa", "qkv_shape"}, {"Qr"}),
-        tiledNode("Transpose", {"Qr"}, {"Qt"}, { tiledAttrInts("perm", {0, 2, 1, 3}) }),
-        tiledNode("MatMul", {"X", "Wk"}, {"Km"}),
-        tiledNode("Add", {"Km", "Bk"}, {"Ka"}),
-        tiledNode("Reshape", {"Ka", "qkv_shape"}, {"Kr"}),
-        tiledNode("Transpose", {"Kr"}, {"Kt"}, { tiledAttrInts("perm", {0, 2, 3, 1}) }),
-        tiledNode("MatMul", {"X", "Wv"}, {"Vm"}),
-        tiledNode("Add", {"Vm", "Bv"}, {"Va"}),
-        tiledNode("Reshape", {"Va", "qkv_shape"}, {"Vr"}),
-        tiledNode("Transpose", {"Vr"}, {"Vt"}, { tiledAttrInts("perm", {0, 2, 1, 3}) }),
-        tiledNode("MatMul", {"Qt", "Kt"}, {"Scores"}),
-        tiledNode("Div", {"Scores", "Scale"}, {"Scaled"})
-    };
-    std::string smIn = "Scaled";
-    if (!maskDims.empty())
-    {
-        nodes.push_back(tiledNode("Add", {"Scaled", "M"}, {"Masked"}));
-        smIn = "Masked";
-    }
-    nodes.push_back(tiledNode("Softmax", {smIn}, {"Probs"}, { tiledAttrInt("axis", -1) }));
-    nodes.push_back(tiledNode("MatMul", {"Probs", "Vt"}, {"Ctx"}));
-    nodes.push_back(tiledNode("Transpose", {"Ctx"}, {"CtxT"}, { tiledAttrInts("perm", {0, 2, 1, 3}) }));
-    nodes.push_back(tiledNode("Reshape", {"CtxT", "out_shape"}, {"Y"}));
-
-    TiledAttnOnnxBuf g;
-    for (const auto& n : nodes) g.sub(1, n);
-    g.str(2, "g");
-    for (const auto& t : std::vector<TiledAttnOnnxBuf>{
-            tiledTensorF32("Wq", Wq), tiledTensorF32("Bq", Bq),
-            tiledTensorF32("Wk", Wk), tiledTensorF32("Bk", Bk),
-            tiledTensorF32("Wv", Wv), tiledTensorF32("Bv", Bv),
-            tiledTensorF32("Scale", scaleTensor),
-            tiledTensorI64("qkv_shape", {B, S, H, Dh}),
-            tiledTensorI64("out_shape", {B, S, C}) })
-        g.sub(5, t);
-    g.sub(11, tiledValueInfoF32("X", {B, S, C}));
-    if (!maskDims.empty())
-        g.sub(11, tiledValueInfoF32("M", maskDims));
-    g.sub(12, tiledValueInfoF32("Y", {B, S, C}));
-
-    TiledAttnOnnxBuf m;
-    m.i64(1, 8);
-    m.str(2, "test");
-    m.sub(7, g);
-    TiledAttnOnnxBuf op; op.str(1, ""); op.i64(2, 18);
-    m.sub(8, op);
-    return m.b;
-}
-} // namespace
-
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_AttentionTiledCUDA;
-TEST_P(Layer_AttentionTiledCUDA, MultiTileAccuracyAndSubquadraticWorkspace)
+TEST_P(Layer_AttentionTiledCUDA, MultiTileAccuracy)
 {
     const Backend backendId = get<0>(GetParam());
     const Target targetId = get<1>(GetParam());
     if (backendId != DNN_BACKEND_CUDA)
-        throw SkipTestException("Tests sequence-tiled CUDA AttentionOp accuracy and VRAM bound");
+        throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
 
     const bool fp16 = targetId == DNN_TARGET_CUDA_FP16;
     const double l1 = fp16 ? 1.5e-2 : 1e-5;
     const double lInf = fp16 ? 6e-2 : 1e-4;
 
-    // 1. Multi-tile accuracy (S = 520 > 2 * 256, non-multiple tail 8) across unmasked and 4 mask layouts
+    // S = 520 gives query tiles of 256, 256 and 8 rows; the models fuse into one Attention layer
+    const int B = 2, S = 520, H = 4, C = 64;
+    Mat X({B, S, C}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -0.5f, 0.5f);
+    const std::pair<std::string, std::vector<int> > cases[] = {
+        {"attention_tiled", {}},
+        {"attention_tiled_mask_1x1x1xS", {1, 1, 1, S}},
+        {"attention_tiled_mask_1x1xSxS", {1, 1, S, S}},
+        {"attention_tiled_mask_Bx1xSxS", {B, 1, S, S}},
+        {"attention_tiled_mask_BxHxSxS", {B, H, S, S}},
+    };
+    for (const auto& c : cases)
     {
-        const int B = 2, S = 520, H = 4, Dh = 16, C = H * Dh;
-        Mat X({B, S, C}, CV_32F), W(C, 3 * C, CV_32F), bias(std::vector<int>{3 * C}, CV_32F);
-        theRNG().fill(X, RNG::UNIFORM, -0.5f, 0.5f);
-        theRNG().fill(W, RNG::UNIFORM, -0.2f, 0.2f);
-        theRNG().fill(bias, RNG::UNIFORM, -0.1f, 0.1f);
-
-        const std::vector<std::vector<int> > maskShapes = {
-            {},
-            {1, 1, 1, S},
-            {1, 1, S, S},
-            {B, 1, S, S},
-            {B, H, S, S}
-        };
-        for (size_t mi = 0; mi < maskShapes.size(); ++mi)
+        const std::string model = findDataFile("dnn/onnx/models/" + c.first + ".onnx");
+        Mat mask;
+        if (!c.second.empty())
         {
-            const std::vector<int>& mShape = maskShapes[mi];
-            std::vector<uchar> buf = buildFusedAttentionOnnx(B, S, H, Dh, W, bias, mShape);
-
-            Mat mask;
-            if (!mShape.empty())
-            {
-                mask.create(mShape, CV_32F);
-                theRNG().fill(mask, RNG::UNIFORM, -2.f, 0.f);
-            }
-
-            Net cpuNet = readNetFromONNX(buf);
-            cpuNet.setPreferableBackend(DNN_BACKEND_OPENCV);
-            cpuNet.setPreferableTarget(DNN_TARGET_CPU);
-            cpuNet.setInput(X, "X");
-            if (!mShape.empty()) cpuNet.setInput(mask, "M");
-            Mat ref = cpuNet.forward().clone();
-
-            Net cudaNet = readNetFromONNX(buf);
-            cudaNet.setPreferableBackend(backendId);
-            cudaNet.setPreferableTarget(targetId);
-            cudaNet.setInput(X, "X");
-            if (!mShape.empty()) cudaNet.setInput(mask, "M");
-            Mat out = cudaNet.forward();
-            normAssert(ref, out, format("mask_case=%zu", mi).c_str(), l1, lInf);
+            mask.create(c.second, CV_32F);
+            theRNG().fill(mask, RNG::UNIFORM, -2.f, 0.f);
         }
+
+        Net cpuNet = readNetFromONNX(model);
+        cpuNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+        cpuNet.setPreferableTarget(DNN_TARGET_CPU);
+        cpuNet.setInput(X, "X");
+        if (!mask.empty())
+            cpuNet.setInput(mask, "M");
+        Mat ref = cpuNet.forward().clone();
+
+        Net cudaNet = readNetFromONNX(model);
+        cudaNet.setPreferableBackend(backendId);
+        cudaNet.setPreferableTarget(targetId);
+        cudaNet.setInput(X, "X");
+        if (!mask.empty())
+            cudaNet.setInput(mask, "M");
+        normAssert(ref, cudaNet.forward(), c.first.c_str(), l1, lInf);
     }
+}
 
 #ifdef HAVE_CUDA
-    // 2. Sub-quadratic workspace VRAM bound at B=2, H=12, S=2048, D=768 (stock dense scores need 384 MiB alone)
-    if (targetId == DNN_TARGET_CUDA)
-    {
-        const int B = 2, H = 12, Dh = 64, C = H * Dh;
-        Mat W(C, 3 * C, CV_32F), bias(std::vector<int>{3 * C}, CV_32F);
-        theRNG().fill(W, RNG::UNIFORM, -0.05f, 0.05f);
-        theRNG().fill(bias, RNG::UNIFORM, -0.05f, 0.05f);
+// The device memory one forward() keeps must stay well below the dense [B*H, S, S] score buffer. Free memory is
+// read device-wide, so every trial uses a fresh Net and is dropped if free memory moved for another reason.
+TEST_P(Layer_AttentionTiledCUDA, SubquadraticWorkspace)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_CUDA || targetId != DNN_TARGET_CUDA)
+        throw SkipTestException("Measures FP32 CUDA device memory");
 
-        // Warmup CUDA/cuBLAS handles on S=16 before sampling device memory
+    const int B = 2, S = 2048, H = 12, C = 192;
+    const std::string model = findDataFile("dnn/onnx/models/attention_tiled_s2048.onnx");
+    const Mat X({B, S, C}, CV_32F, Scalar(0.01f));
+    cv::cuda::DeviceInfo devInfo;
+    const int64 MiB = 1 << 20;
+
+    // Free memory, or -1 if another process changed it by more than 1 MiB over 10 reads 0.5 ms apart
+    auto stableFree = [&]() -> int64 {
+        int64 lo = std::numeric_limits<int64>::max(), hi = 0;
+        for (int i = 0; i < 10; i++)
         {
-            Net warmup = readNetFromONNX(buildFusedAttentionOnnx(1, 16, H, Dh, W, bias, {}));
-            warmup.setPreferableBackend(backendId);
-            warmup.setPreferableTarget(targetId);
-            warmup.setInput(Mat({1, 16, C}, CV_32F, Scalar(0)), "X");
-            warmup.forward();
+            const int64 f = (int64)devInfo.freeMemory();
+            lo = std::min(lo, f);
+            hi = std::max(hi, f);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
         }
+        return hi - lo <= MiB ? lo : -1;
+    };
+    // The bytes the Net holds after forward(), or -1 if a reading moved or free memory did not come back
+    auto trial = [&]() -> int64 {
+        const int64 before = stableFree();
+        int64 during;
+        {
+            Net net = readNetFromONNX(model);
+            net.setPreferableBackend(backendId);
+            net.setPreferableTarget(targetId);
+            net.setInput(X, "X");
+            net.forward();
+            during = stableFree();
+        }
+        const int64 after = stableFree();
+        if (before < 0 || during < 0 || after < 0 || during > before || std::abs(after - before) > 16 * MiB)
+            return -1;
+        return before - during;
+    };
 
-        cv::cuda::DeviceInfo devInfo;
-        const size_t freeBefore = devInfo.freeMemory();
-        Net bigNet = readNetFromONNX(buildFusedAttentionOnnx(B, 2048, H, Dh, W, bias, {}));
-        bigNet.setPreferableBackend(backendId);
-        bigNet.setPreferableTarget(targetId);
-        Mat bigX({B, 2048, C}, CV_32F, Scalar(0.01f));
-        bigNet.setInput(bigX, "X");
-        Mat bigOut = bigNet.forward();
-        const size_t freeAfter = devInfo.freeMemory();
-        const size_t usedBytes = (freeBefore > freeAfter) ? (freeBefore - freeAfter) : 0;
-        // Tiled workspace + IO + weights is ~150 MiB; stock dense [B*H, 2048, 2048] allocates >500 MiB
-        EXPECT_LT(usedBytes, size_t(280ULL * 1024 * 1024))
-            << "CUDA Attention workspace grew quadratically: used " << (usedBytes >> 20) << " MiB";
+    trial();  // warm-up: loads the libraries and kernels this model uses
+    std::vector<int64> used;
+    std::string trials;
+    for (int i = 0; i < 5; i++)
+    {
+        const int64 u = trial();
+        trials += u < 0 ? " dropped" : format(" %d", (int)(u / MiB));
+        if (u >= 0)
+            used.push_back(u);
     }
-#endif
+    std::sort(used.begin(), used.end());
+    if (used.size() < 3 || used.back() - used.front() > 24 * MiB)
+        throw SkipTestException("device memory moved during the trials (MiB:" + trials + ")");
+
+    const int64 median = used[used.size() / 2];
+    RecordProperty("median_mib", (int)(median / MiB));
+    EXPECT_LT(median, (int64)B * H * S * S * (int64)sizeof(float) / 2) << "trials in MiB:" << trials;
 }
+#endif
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA, dnnBackendsAndTargets());
 
 }} // namespace
