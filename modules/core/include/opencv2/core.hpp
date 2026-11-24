@@ -718,18 +718,26 @@ each row of `src1`, in ascending order, and `nidx` contains the corresponding ro
             (`K > 0 ? min(K, src2.rows) : src2.rows`).
 @param dtype output type. Pass -1 to select `CV_32S` for Hamming distances and `CV_32F` for
              other supported norms.
-@param nidx output indices of the selected rows in `src2`. It is required when `K > 0` and has
-            the same size as `dist`.
-@param normType norm used to measure vector distances. Supported combinations depend on the
-                input and output types.
+@param nidx output indices of the selected rows in `src2`, of type `CV_32S` and the same size as
+            `dist`. It must be passed when `K > 0` and must be `noArray()` when `K == 0`.
+@param normType norm used to measure vector distances. Supported combinations:
+                - `CV_8U` input: `NORM_L1` and `NORM_L2SQR` with `CV_32S` or `CV_32F` output,
+                  `NORM_L2` with `CV_32F` output, `NORM_HAMMING` and `NORM_HAMMING2` with
+                  `CV_32S` output.
+                - `CV_32F` input: `NORM_L1`, `NORM_L2SQR` and `NORM_L2` with `CV_32F` output.
 @param K number of nearest vectors to retain for each row of `src1`. Its effective value is
          clamped to `src2.rows`. Pass 0 to return all pairwise distances.
 @param mask optional `CV_8U` `src1.rows` by `src2.rows` mask. A non-zero entry permits the
             corresponding pairwise comparison; a zero entry excludes it.
-@param update index offset added to entries in `nidx`. It lets callers accumulate nearest
-              neighbours across consecutive `src2` batches.
+@param update index offset added to entries in `nidx`, used to accumulate nearest neighbours
+              across consecutive `src2` batches. With `update == 0` (the first batch), `dist` and
+              `nidx` are reset. With a non-zero `update`, the new results are merged into the
+              existing contents of `dist` and `nidx`, so both must already hold the results of
+              earlier batches with the same size and type. Each batch must have at least `K` rows;
+              a smaller batch reallocates the outputs and discards the accumulated results.
 @param crosscheck enables mutual nearest-neighbour matching. It requires `K == 1`, `update == 0`,
-                  and an empty mask; unmatched rows receive an index of -1.
+                  and an empty mask. Unmatched rows receive an index of -1 in `nidx`, and their
+                  value in `dist` is undefined.
  */
 CV_EXPORTS_W void batchDistance(InputArray src1, InputArray src2,
                                 OutputArray dist, int dtype, OutputArray nidx,
