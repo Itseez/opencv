@@ -418,6 +418,18 @@ enum ScoreMethod {SCORE_METHOD_RANSAC=0, SCORE_METHOD_MSAC=1, SCORE_METHOD_MAGSA
 enum NeighborSearchMethod { NEIGH_FLANN_KNN=0, NEIGH_GRID=1, NEIGH_FLANN_RADIUS=2 };
 enum PolishingMethod { NONE_POLISHER=0, LSQ_POLISHER=1, MAGSAC=2, COV_POLISHER=3 };
 
+//! Model of the transformation between two point sets (or images) to estimate
+enum TransformModel {
+    MOTION_DEFAULT         = -1, //!< the default model of the function
+    MOTION_TRANSLATION     = 0,  //!< translation
+    MOTION_EUCLIDEAN       = 1,  //!< rotation + translation (rigid)
+    MOTION_AFFINE          = 2,  //!< affine transformation
+    MOTION_HOMOGRAPHY      = 3,  //!< perspective transformation (homography)
+    MOTION_SIMILARITY      = 4,  //!< rotation + translation + uniform scaling
+    MOTION_ROTATION        = 5,  //!< rotation about the origin
+    MOTION_SCALED_ROTATION = 6   //!< rotation + uniform scaling about the origin
+};
+
 struct CV_EXPORTS_W_SIMPLE UsacParams
 { // in alphabetical order
     CV_WRAP UsacParams();
@@ -427,6 +439,9 @@ struct CV_EXPORTS_W_SIMPLE UsacParams
     CV_PROP_RW LocalOptimMethod loMethod;
     CV_PROP_RW int loSampleSize;
     CV_PROP_RW int maxIterations;
+    //! model of the transformation for estimateAffinePartial2D() and estimateAffine3D(),
+    //! ignored by the other functions
+    CV_PROP_RW TransformModel model;
     CV_PROP_RW NeighborSearchMethod neighborsSearch;
     CV_PROP_RW int randomGeneratorState;
     CV_PROP_RW SamplingMethod sampler;
@@ -1898,6 +1913,46 @@ R & t\\
 CV_EXPORTS_W   cv::Mat estimateAffine3D(InputArray src, InputArray dst,
                                         CV_OUT double* scale = nullptr, bool force_rotation = true);
 
+/** @brief Computes an optimal rotation, rigid or similarity transformation between two 3D point
+sets using a robust USAC method.
+
+It computes \f$R, s, t\f$ minimizing \f$\sum_i \| dst_i - (s \cdot R \cdot src_i + t) \|^2\f$ over
+the inliers, where \f$R\f$ is a 3x3 rotation matrix (a reflection is never returned), \f$t\f$ is
+a 3x1 translation vector and \f$s\f$ is a scalar scale value, constrained by UsacParams::model.
+This is a robust counterpart of the overload above: outliers are rejected by USAC with
+Umeyama's algorithm \cite umeyama1991least as minimal (3 points, or 2 points without translation)
+and non-minimal solver.
+
+@param src First input 3D point set containing \f$(X,Y,Z)\f$.
+@param dst Second input 3D point set containing \f$(x,y,z)\f$.
+@param inliers Output vector indicating which points are inliers (1-inlier, 0-outlier).
+@param params USAC parameters, see @ref UsacParams and @ref tutorial_usac.
+UsacParams::threshold is the maximum Euclidean
+distance between \f$dst_i\f$ and the transformed \f$src_i\f$ to consider the point as an inlier.
+UsacParams::model selects the transformation:
+-   @ref MOTION_EUCLIDEAN (or @ref MOTION_DEFAULT) - rigid transformation \f$\mathit{SE}(3)\f$ with
+    6 degrees of freedom (\f$s = 1\f$)
+-   @ref MOTION_SIMILARITY - similarity transformation \f$\mathit{Sim}(3)\f$ with 7 degrees of
+    freedom
+-   @ref MOTION_ROTATION - rotation about the origin \f$\mathit{SO}(3)\f$ with 3 degrees of freedom
+    (\f$t = 0\f$, \f$s = 1\f$; 2 points are sampled)
+-   @ref MOTION_SCALED_ROTATION - rotation and uniform scaling about the origin with 4 degrees of
+    freedom (\f$t = 0\f$; 2 points are sampled)
+@return 3D transformation matrix \f$3 \times 4\f$ of the form
+\f[T =
+\begin{bmatrix}
+s \cdot R & t\\
+\end{bmatrix}
+\f]
+or empty matrix if the transformation could not be estimated. Note that, unlike the overload above,
+the scale is included in the returned matrix, so it can be applied directly to the points
+(\f$s = \sqrt[3]{\det(sR)}\f$).
+
+@sa estimateAffinePartial2D
+ */
+CV_EXPORTS_W cv::Mat estimateAffine3D(InputArray src, InputArray dst, OutputArray inliers,
+                                      const UsacParams &params);
+
 /** @brief Computes an optimal translation between two 3D point sets.
  *
  * It computes
@@ -2027,15 +2082,18 @@ two 2D point sets.
 @param method Robust method used to compute transformation. The following methods are possible:
 -   @ref RANSAC - RANSAC-based robust method
 -   @ref LMEDS - Least-Median robust method
+-   @ref USAC_DEFAULT, @ref USAC_PARALLEL, @ref USAC_ACCURATE, @ref USAC_FAST, @ref USAC_PROSAC,
+    @ref USAC_MAGSAC - USAC-based robust methods, see @ref tutorial_usac
 RANSAC is the default method.
 @param ransacReprojThreshold Maximum reprojection error in the RANSAC algorithm to consider
-a point as an inlier. Applies only to RANSAC.
+a point as an inlier. Applies to RANSAC and the USAC methods.
 @param maxIters The maximum number of robust method iterations.
 @param confidence Confidence level, between 0 and 1, for the estimated transformation. Anything
 between 0.95 and 0.99 is usually good enough. Values too close to 1 can slow down the estimation
 significantly. Values lower than 0.8-0.9 can result in an incorrectly estimated transformation.
 @param refineIters Maximum number of iterations of refining algorithm (Levenberg-Marquardt).
 Passing 0 will disable refining, so the output matrix will be output of robust method.
+Not used by the USAC methods, see @ref tutorial_usac.
 
 @return Output 2D affine transformation (4 degrees of freedom) matrix \f$2 \times 3\f$ or
 empty matrix if transformation could not be estimated.
@@ -2065,6 +2123,27 @@ CV_EXPORTS_W cv::Mat estimateAffinePartial2D(InputArray from, InputArray to, Out
                                   int method = RANSAC, double ransacReprojThreshold = 3,
                                   size_t maxIters = 2000, double confidence = 0.99,
                                   size_t refineIters = 10);
+
+/** @overload
+@param from First input 2D point set.
+@param to Second input 2D point set.
+@param inliers Output vector indicating which points are inliers.
+@param params USAC parameters, see @ref UsacParams and @ref tutorial_usac.
+UsacParams::model selects the transformation:
+-   @ref MOTION_SIMILARITY (or @ref MOTION_DEFAULT) - similarity transformation
+    \f$\mathit{Sim}(2)\f$ with 4 degrees of freedom (rotation, translation and uniform scaling),
+    as the overload above
+-   @ref MOTION_EUCLIDEAN - rigid transformation \f$\mathit{SE}(2)\f$ with 3 degrees of freedom
+    (rotation and translation)
+-   @ref MOTION_ROTATION - rotation about the origin \f$\mathit{SO}(2)\f$ with 1 degree of freedom
+    (1 point is sampled)
+-   @ref MOTION_SCALED_ROTATION - rotation and uniform scaling about the origin with 2 degrees of
+    freedom (1 point is sampled)
+@return Output 2D transformation matrix \f$2 \times 3\f$ or empty matrix if transformation could not
+be estimated.
+*/
+CV_EXPORTS_W cv::Mat estimateAffinePartial2D(InputArray from, InputArray to, OutputArray inliers,
+                                  const UsacParams &params);
 
 /** @brief Computes a pure 2D translation between two 2D point sets.
 
