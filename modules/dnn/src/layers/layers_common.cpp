@@ -232,7 +232,8 @@ void getConvPoolOutParams(const std::vector<int>& inp, const std::vector<size_t>
 
 void getConvPoolPaddings(const std::vector<int>& inp, const std::vector<size_t>& kernel,
                          const std::vector<size_t>& strides, const String &padMode,
-                         std::vector<size_t>& pads_begin, std::vector<size_t>& pads_end)
+                         std::vector<size_t>& pads_begin, std::vector<size_t>& pads_end,
+                         const std::vector<size_t>& dilations)
 {
     if (padMode == "SAME" || padMode == "VALID")
     {
@@ -242,11 +243,14 @@ void getConvPoolPaddings(const std::vector<int>& inp, const std::vector<size_t>&
     if (padMode == "SAME")
     {
         CV_Assert_N(kernel.size() == strides.size(), kernel.size() == inp.size());
+        CV_Assert(dilations.empty() || dilations.size() == kernel.size());
         for (int i = 0; i < pads_begin.size(); i++) {
+            size_t d = dilations.empty() ? 1 : dilations[i];
+            size_t eff_kernel = d * (kernel[i] - 1) + 1;
             // There are test cases with stride > kernel.
-            if (strides[i] <= kernel[i])
+            if (strides[i] <= eff_kernel)
             {
-                int pad = (kernel[i] - 1 - (inp[i] - 1 + strides[i]) % strides[i]) / 2;
+                int pad = (eff_kernel - 1 - (inp[i] - 1 + strides[i]) % strides[i]) / 2;
                 pads_begin[i] = pads_end[i] = pad;
             }
         }

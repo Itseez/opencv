@@ -2337,6 +2337,65 @@ TEST(Layer_Test_Convolution, same_padding_after_reshape)
     checkPair(lp3d, {1, 3, 6, 6, 6}, {1, 3, 5, 5, 5});
 }
 
+// SAME padding with dilation > 1 must account for the effective kernel size
+// dilation * (kernel - 1) + 1.
+TEST(Layer_Test_Convolution, same_padding_with_dilation)
+{
+    for (int spatialDims : {1, 2})
+    {
+        for (int dilation : {2, 3})
+        {
+            const int kernel = 3;
+            const int expectedPad = dilation * (kernel - 1) / 2;
+
+            LayerParams lpSame;
+            lpSame.type = "Convolution";
+            lpSame.name = "testConvSame";
+            lpSame.set("num_output", 4);
+            lpSame.set("kernel_size", kernel);
+            lpSame.set("stride", 1);
+            lpSame.set("dilation", dilation);
+            lpSame.set("pad_mode", "SAME");
+            lpSame.set("bias_term", true);
+
+            std::vector<int> weightShape = {4, 3};
+            weightShape.insert(weightShape.end(), spatialDims, kernel);
+            Mat weights(weightShape, CV_32F);
+            randu(weights, -1.0f, 1.0f);
+            lpSame.blobs.push_back(weights);
+
+            Mat bias(1, 4, CV_32F);
+            randu(bias, -1.0f, 1.0f);
+            lpSame.blobs.push_back(bias);
+
+            LayerParams lpExplicit = lpSame;
+            lpExplicit.name = "testConvExplicit";
+            lpExplicit.erase("pad_mode");
+            lpExplicit.set("pad", expectedPad);
+
+            std::vector<int> inpShape = {1, 3};
+            inpShape.insert(inpShape.end(), spatialDims, 16);
+            Mat input(inpShape, CV_32F);
+            randu(input, -1.0f, 1.0f);
+
+            Net netSame, netExplicit;
+            netSame.addLayerToPrev(lpSame.name, lpSame.type, lpSame);
+            netSame.setPreferableBackend(DNN_BACKEND_OPENCV);
+            netSame.setPreferableTarget(DNN_TARGET_CPU);
+            netSame.setInput(input);
+            Mat outSame = netSame.forward();
+
+            netExplicit.addLayerToPrev(lpExplicit.name, lpExplicit.type, lpExplicit);
+            netExplicit.setPreferableBackend(DNN_BACKEND_OPENCV);
+            netExplicit.setPreferableTarget(DNN_TARGET_CPU);
+            netExplicit.setInput(input);
+            Mat outExplicit = netExplicit.forward();
+
+            normAssert(outSame, outExplicit);
+        }
+    }
+}
+
 // BatchNorm is folded into the packed convolution; after enableFusion(false) the same Net
 // must match a fresh unfused Net, for Winograd (stride 1) and generic (stride 2) packing.
 TEST(Layer_Test_Convolution, repack_after_fusion_change)

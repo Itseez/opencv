@@ -36,7 +36,8 @@ void getConvPoolOutParams(const std::vector<int>& inp, const std::vector<size_t>
 
  void getConvPoolPaddings(const std::vector<int>& inp, const std::vector<size_t>& kernel,
                           const std::vector<size_t>& strides, const String &padMode,
-                          std::vector<size_t>& pads_begin, std::vector<size_t>& pads_end);
+                          std::vector<size_t>& pads_begin, std::vector<size_t>& pads_end,
+                          const std::vector<size_t>& dilations = std::vector<size_t>());
 }
 }
 
