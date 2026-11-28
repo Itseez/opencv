@@ -347,13 +347,107 @@ namespace cv{
         return x;
     }
 
-    // Check both budgets before committing any work to the sparse labeler.
-    static int countSparseRuns(const Mat& img, size_t runLimit, size_t foregroundLimit)
+    // Fixed integer mixing keeps the sample reproducible without a regular pixel grid.
+    static inline uint32_t probeJitter(uint32_t index)
+    {
+        uint32_t value = index + 314159U;
+        value = (value ^ (value >> 16)) * 0x7feb352dU;
+        value = (value ^ (value >> 15)) * 0x846ca68bU;
+        return value ^ (value >> 16);
+    }
+
+    struct RunProbe
+    {
+        unsigned starts, foreground, unmatchedBackground, sites;
+
+        bool rejects(size_t pixels, size_t limit) const
+        {
+            // Leave a 15% margin for sampling error before skipping the exact count.
+            return uint64(starts) * pixels * 100 > uint64(limit) * sites * 115;
+        }
+    };
+
+    enum RunProbeMode { RUN_STARTS, RUN_STARTS_AND_FOREGROUND, UNMATCHED_BACKGROUND };
+
+    template<RunProbeMode mode>
+    static inline void countRunWindow(const uchar* row, const uchar* adjacent, int width,
+                                      int begin, int end, RunProbe& probe)
+    {
+        if (mode == UNMATCHED_BACKGROUND)
+        {
+            for (int x = begin; x < end; ++x)
+                probe.unmatchedBackground += row[x] == 0 && adjacent[x] != 0 &&
+                                             (x == 0 || adjacent[x - 1] != 0) &&
+                                             (x == width - 1 || adjacent[x + 1] != 0);
+            return;
+        }
+        if (begin == 0)
+        {
+            const bool present = row[0] != 0;
+            probe.starts += present;
+            if (mode == RUN_STARTS_AND_FOREGROUND)
+                probe.foreground += present;
+            ++begin;
+        }
+        for (int x = begin; x < end; ++x)
+        {
+            const bool present = row[x] != 0;
+            probe.starts += present & (row[x - 1] == 0);
+            if (mode == RUN_STARTS_AND_FOREGROUND)
+                probe.foreground += present;
+        }
+    }
+
+    template<int rowStrata, int window, RunProbeMode mode, bool denseOnly = false>
+    static RunProbe sampleRuns(const Mat& img)
+    {
+        // Sample windows distributed across the image.
+        const int colStrata = 4;
+        RunProbe probe = {0, 0, 0, rowStrata * colStrata * window};
+        for (int band = 0; band < rowStrata; ++band)
+        {
+            const int yBegin = int(int64(band) * img.rows / rowStrata);
+            const int yEnd = int(int64(band + 1) * img.rows / rowStrata);
+            const unsigned index = unsigned(band * (colStrata + 1));
+            const int y = yBegin + int(probeJitter(index) % unsigned(yEnd - yBegin));
+            const uchar* row = img.ptr<uchar>(y);
+            const uchar* adjacent = mode == UNMATCHED_BACKGROUND ? img.ptr<uchar>(y == 0 ? 1 : y - 1) : nullptr;
+            for (int stratum = 0; stratum < colStrata; ++stratum)
+            {
+                const int begin = int(int64(stratum) * img.cols / colStrata);
+                const int end = int(int64(stratum + 1) * img.cols / colStrata);
+                const int offset = int(probeJitter(index + 1 + unsigned(stratum)) % unsigned(end - begin));
+                const int first = std::min(window, end - begin - offset);
+                countRunWindow<mode>(row, adjacent, img.cols, begin + offset, begin + offset + first, probe);
+                if (first != window)
+                    countRunWindow<mode>(row, adjacent, img.cols, begin, begin + window - first, probe);
+            }
+            // Stop if the remaining sites cannot bring foreground occupancy to 80%.
+            const unsigned sitesVisited = unsigned(band + 1) * colStrata * window;
+            if (denseOnly && sitesVisited - probe.foreground > probe.sites / 5)
+                break;
+        }
+        return probe;
+    }
+
+    template<int rowStrata>
+    static bool rejectsDenseRuns(const Mat& img, const RunProbe& probe)
+    {
+        // Scale the 15% margin above 1/16 at 1,024 sites with the inverse
+        // square root of the sample size.
+        const int excess = int(16 * probe.starts) - int(probe.sites);
+        // A background gap can recur in the adjacent row with a one-pixel shift.
+        return probe.foreground * 5 >= probe.sites * 4 && excess > 0 &&
+               25 * uint64(excess) * excess > 576 * probe.sites &&
+               sampleRuns<rowStrata, 16, UNMATCHED_BACKGROUND>(img).unmatchedBackground * 2 >= probe.starts;
+    }
+
+    // Count exactly before reserving storage, including for masks the sample missed.
+    template<bool countFirstVector>
+    static int countSparseRuns(const Mat& img, size_t runLimit)
     {
         const int width = img.cols;
-        const int rowsPerCheck = divUp(4096, static_cast<unsigned>(width));
-        int rowsUntilCheck = rowsPerCheck;
-        size_t runs = 0, foreground = 0;
+        size_t runs = 0;
 #if CV_SIMD || CV_SIMD_SCALABLE
         const int lanes = VTraits<v_uint8>::vlanes();
         const v_uint8 zero = vx_setzero_u8();
@@ -362,9 +456,25 @@ namespace cv{
         for (int y = 0; y < img.rows; ++y)
         {
             const uchar* row = img.ptr<uchar>(y);
-            runs += row[0] != 0;
-            foreground += row[0] != 0;
-            int x = 1;
+            int x = 0;
+#if CV_SIMD || CV_SIMD_SCALABLE
+            if (countFirstVector && width >= lanes)
+            {
+                const v_uint8 present = v_ne(vx_load(row), zero);
+                if (v_check_any(present))
+                {
+                    // Treat the pixel before column zero as background.
+                    const v_uint8 previous = v_rotate_left<1>(present);
+                    runs += v_reduce_sum(v_and(v_and(present, v_not(previous)), one));
+                }
+                x = lanes;
+            }
+#endif
+            if (x == 0)
+            {
+                runs += row[0] != 0;
+                x = 1;
+            }
 #if CV_SIMD || CV_SIMD_SCALABLE
             for (; x <= width - lanes; x += lanes)
             {
@@ -373,26 +483,15 @@ namespace cv{
                     continue;
                 const v_uint8 starts = v_and(present, v_eq(vx_load(row + x - 1), zero));
                 runs += v_reduce_sum(v_and(starts, one));
-                foreground += v_reduce_sum(v_and(present, one));
             }
 #endif
             for (; x < width; ++x)
             {
                 const bool present = row[x] != 0;
                 runs += present && row[x - 1] == 0;
-                foreground += present;
             }
-            if (runs > runLimit || foreground > foregroundLimit)
+            if (runs > runLimit)
                 return -1;
-            if (--rowsUntilCheck == 0)
-            {
-                // Reject sustained fragmentation even if the whole-image budget
-                // would allow a longer scan through this prefix.
-                const size_t scannedPixels = (static_cast<size_t>(y) + 1) * width;
-                if (runs > scannedPixels / 48)
-                    return -1;
-                rowsUntilCheck = rowsPerCheck;
-            }
         }
         return static_cast<int>(runs);
     }
@@ -409,7 +508,41 @@ namespace cv{
         if (width < 64 || pixels < 32768 || pixels > INT_MAX)
             return 0;
 
-        const int runCount = countSparseRuns(img, std::min(pixels / 64, size_t(65536)), pixels / 5);
+        const size_t probeLimit = std::min(pixels / 8, size_t(65536));
+        size_t runLimit = probeLimit;
+        const bool large = pixels >= 1024 * 1024;
+        if (large)
+        {
+            if (width >= 128 && height >= 64 && sampleRuns<64, 32, RUN_STARTS>(img).rejects(pixels, probeLimit))
+                return 0;
+        }
+        // The run-start probes sample at most 1/128 of the eligible image's pixels.
+        else if (pixels >= 128 * 1024 && height >= 16)
+        {
+            const RunProbe probe = sampleRuns<16, 16, RUN_STARTS_AND_FOREGROUND>(img);
+            if (probe.rejects(pixels, probeLimit))
+                return 0;
+            if (rejectsDenseRuns<16>(img, probe))
+                return 0;
+            // Leave room for the exact count to admit masks near the probe threshold.
+            runLimit = std::min(pixels / 6, size_t(65536));
+        }
+        else if (pixels >= 64 * 1024 && height >= 8)
+        {
+            if (rejectsDenseRuns<8>(img, sampleRuns<8, 16, RUN_STARTS_AND_FOREGROUND, true>(img)))
+                return 0;
+        }
+        else if (height >= 4)
+        {
+            if (rejectsDenseRuns<4>(img, sampleRuns<4, 16, RUN_STARTS_AND_FOREGROUND, true>(img)))
+                return 0;
+        }
+
+#if CV_SIMD || CV_SIMD_SCALABLE
+        const int runCount = large ? countSparseRuns<false>(img, runLimit) : countSparseRuns<true>(img, runLimit);
+#else
+        const int runCount = countSparseRuns<false>(img, runLimit);
+#endif
         if (runCount < 0)
             return 0;
 
