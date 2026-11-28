@@ -95,8 +95,9 @@ cvBoxPoints( CvBox2D box, CvPoint2D32f pt[4] )
 
 
 // Compare products of coordinate differences without signed overflow.
-// Each difference is at most UINT32_MAX in magnitude, so each unsigned
-// product fits in uint64 even when the signed cross product does not.
+// Precondition: each argument has magnitude at most UINT32_MAX, as for
+// differences between two 32-bit coordinates. Each unsigned product then
+// fits in uint64 even when the signed cross product does not.
 static int compareCoordinateProducts(int64 a, int64 b, int64 c, int64 d)
 {
     const uint64 p = static_cast<uint64>(a < 0 ? -a : a) *
@@ -151,14 +152,14 @@ double cv::pointPolygonTest( InputArray _contour, Point2f pt, bool measureDist )
                 continue;
             }
 
-            int dist = compareCoordinateProducts(
+            int sign = compareCoordinateProducts(
                 static_cast<int64>(ip.y) - v0.y, static_cast<int64>(v.x) - v0.x,
                 static_cast<int64>(ip.x) - v0.x, static_cast<int64>(v.y) - v0.y);
-            if( dist == 0 )
+            if( sign == 0 )
                 return 0;
             if( v.y < v0.y )
-                dist = -dist;
-            counter += dist > 0;
+                sign = -sign;
+            counter += sign > 0;
         }
 
         result = counter % 2 == 0 ? -1 : 1;
