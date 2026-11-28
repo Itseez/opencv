@@ -928,6 +928,10 @@ class FuncInfo(object):
                         # FIXIT: Ptr_ / vector_ / enums / nested types
                         arg_type_info = ArgTypeInfo(tp, FormatStrings.object, defval0, True)
 
+                if a.arithm_op_src_arg and not a.outputarg and not a.enclosing_arg and tp in ("Mat", "UMat"):
+                    arg_type_info = ArgTypeInfo("PyInputArray_<%s>" % arg_type_info.atype,
+                                                arg_type_info.format_str, "", True)
+
                 parse_name = a.name
                 if a.py_inputarg and arg_type_info.strict_conversion:
                     parse_name = "pyobj_" + a.full_name.replace('.', '_')

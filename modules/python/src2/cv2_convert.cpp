@@ -50,9 +50,10 @@ static inline std::string getArrayTypeName(PyArrayObject* arr)
 // --- Mat
 
 // special case, when the converter needs full ArgInfo structure
-template<>
-bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
+static bool pyopencv_to_mat_or_scalar(PyObject* o, Mat& m, Scalar* scalar, bool& is_scalar, const ArgInfo& info)
 {
+    is_scalar = false;
+
     if(!o || o == Py_None)
     {
         if( !m.data )
@@ -60,9 +61,11 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         return true;
     }
 
-    if( PyInt_Check(o) )
+    if( PyInt_Check(o) || PyFloat_Check(o) )
     {
-        double v[] = {static_cast<double>(PyInt_AsLong((PyObject*)o)), 0., 0., 0.};
+        double v0 = PyInt_Check(o) ? static_cast<double>(PyInt_AsLong((PyObject*)o))
+                                   : PyFloat_AsDouble((PyObject*)o);
+        double v[] = {v0, 0., 0., 0.};
         if ( info.arithm_op_src )
         {
             // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
@@ -71,22 +74,15 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
             v[2] = v[0];
             v[3] = v[0];
         }
-        m = Mat(4, 1, CV_64F, v).clone();
-        return true;
-    }
-    if( PyFloat_Check(o) )
-    {
-        double v[] = {PyFloat_AsDouble((PyObject*)o), 0., 0., 0.};
-
-       if ( info.arithm_op_src )
+        if (scalar)
         {
-            // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
-            // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
-            v[1] = v[0];
-            v[2] = v[0];
-            v[3] = v[0];
+            *scalar = Scalar(v[0], v[1], v[2], v[3]);
+            is_scalar = true;
         }
-        m = Mat(4, 1, CV_64F, v).clone();
+        else
+        {
+            m = Mat(4, 1, CV_64F, v).clone();
+        }
         return true;
     }
     if( PyTuple_Check(o) )
@@ -94,21 +90,32 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         // see https://github.com/opencv/opencv/issues/24057
         const int sz  = (int)PyTuple_Size((PyObject*)o);
         const int sz2 = info.arithm_op_src ? std::max(4, sz) : sz; // Scalar has 4 elements.
-        m = Mat::zeros(sz2, 1, CV_64F);
+        const bool use_scalar = (scalar != nullptr) && info.arithm_op_src && sz <= 4;
+        if (use_scalar)
+            *scalar = Scalar::all(0);
+        else
+            m = Mat::zeros(sz2, 1, CV_64F);
         for( int i = 0; i < sz; i++ )
         {
             PyObject* oi = PyTuple_GetItem(o, i);
+            double val = 0.;
             if( PyInt_Check(oi) )
-                m.at<double>(i) = (double)PyInt_AsLong(oi);
+                val = (double)PyInt_AsLong(oi);
             else if( PyFloat_Check(oi) )
-                m.at<double>(i) = (double)PyFloat_AsDouble(oi);
+                val = (double)PyFloat_AsDouble(oi);
             else
             {
                 failmsg("%s is not a numerical tuple", info.name);
-                m.release();
+                if (!use_scalar)
+                    m.release();
                 return false;
             }
+            if (use_scalar)
+                (*scalar)[i] = val;
+            else
+                m.at<double>(i) = val;
         }
+        is_scalar = use_scalar;
         return true;
     }
 
@@ -265,23 +272,36 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
     {
         const int sz  = size[0]; // Real Data Length(1, 2, 3 or 4)
         const int sz2 = 4;       // Scalar has 4 elements.
-        m = Mat::zeros(sz2, 1, CV_64F);
+        const bool use_scalar = (scalar != nullptr);
+        if (use_scalar)
+            *scalar = Scalar::all(0);
+        else
+            m = Mat::zeros(sz2, 1, CV_64F);
 
-        // Fill the Mat with array elements
+        // Fill the Scalar or Mat with array elements
         bool filled = true;
         const char *base_ptr = PyArray_BYTES(oarr);
         for(int i = 0; i < sz && filled; i++ )
         {
             PyObject* oi = PyArray_GETITEM(oarr, base_ptr + step[0] * i); // new object
+            double val = 0.;
             if( PyInt_Check(oi) )
-                m.at<double>(i) = (double)PyInt_AsLong(oi);
+                val = (double)PyInt_AsLong(oi);
             else if( PyFloat_Check(oi) )
-                m.at<double>(i) = (double)PyFloat_AsDouble(oi);
+                val = (double)PyFloat_AsDouble(oi);
             else
             {
                 failmsg("%s has some non-numerical elements", info.name);
-                m.release();
+                if (!use_scalar)
+                    m.release();
                 filled = false;
+            }
+            if (filled)
+            {
+                if (use_scalar)
+                    (*scalar)[i] = val;
+                else
+                    m.at<double>(i) = val;
             }
 
             Py_DECREF(oi);
@@ -290,6 +310,7 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
         if(needcopy)
             Py_DECREF(o);
 
+        is_scalar = filled && use_scalar;
         return filled;
     }
 
@@ -316,6 +337,19 @@ bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
     m.allocator = &GetNumpyAllocator();
 
     return true;
+}
+
+template<>
+bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
+{
+    bool dummy_is_scalar = false;
+    return pyopencv_to_mat_or_scalar(o, m, nullptr, dummy_is_scalar, info);
+}
+
+template<>
+bool pyopencv_to(PyObject* o, PyInputArray_<Mat>& dst, const ArgInfo& info)
+{
+    return pyopencv_to_mat_or_scalar(o, dst.arr, &dst.scalar, dst.is_scalar, info);
 }
 
 template<>

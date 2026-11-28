@@ -91,6 +91,52 @@ template<> PyObject* pyopencv_from(const bool& value);
 template<> bool pyopencv_to(PyObject* o, cv::Mat& m, const ArgInfo& info);
 template<> PyObject* pyopencv_from(const cv::Mat& m);
 
+// --- Arithm InputArray wrapper preserving scalar MATX kind for bindings scalars
+template<typename T>
+struct PyInputArray_
+{
+    T arr;
+    cv::Scalar scalar;
+    bool is_scalar;
+
+    PyInputArray_() : is_scalar(false) {}
+    PyInputArray_(const T& a) : arr(a), is_scalar(false) {}
+    PyInputArray_(const cv::Scalar& s) : scalar(s), is_scalar(true) {}
+
+    operator cv::_InputArray() const
+    {
+        return is_scalar ? cv::_InputArray(scalar) : cv::_InputArray(arr);
+    }
+};
+
+template<> bool pyopencv_to(PyObject* o, PyInputArray_<cv::Mat>& dst, const ArgInfo& info);
+
+template<typename T>
+struct PyOpenCV_Converter< PyInputArray_<T> >
+{
+    static bool to(PyObject* o, PyInputArray_<T>& dst, const ArgInfo& info)
+    {
+        dst.is_scalar = false;
+        if (o && (PyInt_Check(o) || PyFloat_Check(o) ||
+                  (info.arithm_op_src && PyTuple_Check(o) && PyTuple_Size(o) <= 4) ||
+                  (info.arithm_op_src && PyArray_Check(o) &&
+                   PyArray_NDIM(reinterpret_cast<PyArrayObject*>(o)) == 1 &&
+                   PyArray_DIM(reinterpret_cast<PyArrayObject*>(o), 0) <= 4)))
+        {
+            PyInputArray_<cv::Mat> tmp;
+            if (!pyopencv_to(o, tmp, info))
+                return false;
+            if (tmp.is_scalar)
+            {
+                dst.scalar = tmp.scalar;
+                dst.is_scalar = true;
+                return true;
+            }
+        }
+        return pyopencv_to(o, dst.arr, info);
+    }
+};
+
 // --- Ptr
 template<typename T>
 struct PyOpenCV_Converter< cv::Ptr<T> >
