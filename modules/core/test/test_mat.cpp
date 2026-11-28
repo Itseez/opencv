@@ -1942,6 +1942,38 @@ TEST(Mat, regression_10507_mat_setTo)
     }
 }
 
+TEST(Mat, setTo_uniform_byte_roi)
+{
+    typedef Vec<schar, 3> Pixel;
+    Mat whole(4, 6, CV_8SC3, Scalar::all(99));
+    const Rect bounds(1, 1, 4, 2);
+    Mat roi = whole(bounds);
+
+    roi.setTo(Matx<short, 1, 1>(-200));
+    for (int y = 0; y < whole.rows; ++y)
+    {
+        for (int x = 0; x < whole.cols; ++x)
+        {
+            const Pixel expected = bounds.contains(Point(x, y)) ?
+                Pixel(-128, -128, -128) : Pixel(99, 99, 99);
+            EXPECT_EQ(expected, whole.at<Pixel>(y, x)) << Point(x, y);
+        }
+    }
+
+    roi.setTo(Scalar(1, -2, 3));
+    Mat mask = Mat::zeros(roi.size(), CV_8UC1);
+    mask.at<uchar>(0, 1) = 255;
+    roi.setTo(Scalar::all(-7), mask);
+    for (int y = 0; y < roi.rows; ++y)
+    {
+        for (int x = 0; x < roi.cols; ++x)
+        {
+            const Pixel expected = mask.at<uchar>(y, x) ? Pixel(-7, -7, -7) : Pixel(1, -2, 3);
+            EXPECT_EQ(expected, roi.at<Pixel>(y, x)) << Point(x, y);
+        }
+    }
+}
+
 TEST(Core_Mat_array, outputArray_create_getMat)
 {
     cv::Mat_<uchar> src_base({5, 1}, {1, 2, 3, 4, 5});
