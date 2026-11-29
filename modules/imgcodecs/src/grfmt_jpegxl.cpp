@@ -645,7 +645,7 @@ bool JpegXLEncoder::write(const Mat& img, const std::vector<int>& params)
 #if JPEGXL_MAJOR_VERSION > 0 || JPEGXL_MINOR_VERSION >= 13
     if (JXL_ENC_SUCCESS != JxlEncoderFrameSettingsSetOption(frame_settings, JXL_ENC_FRAME_SETTING_STRIP_ALPHA, 0))
     {
-        CV_LOG_WARNING(nullptr, "Failed to call JxlEncoderFrameSettingsSetOption(JXL_ENC_FRAME_SETTING_STRIP_ALPHA)");
+        CV_LOG_WARNING(nullptr, "Failed to set stripping alpha channel option; uniform opaque alpha channel may be dropped (libjxl 0.13.0+)");
     }
 #endif
 
