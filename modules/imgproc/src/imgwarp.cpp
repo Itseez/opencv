@@ -3444,11 +3444,6 @@ void cv::warpPolar(InputArray _src, OutputArray _dst, Size dsize,
                 bufRhos[rho] = (float)(rho * Kmag);
         }
 
-        const int mapCols = dsize.width;
-        const float* rhoTab = bufRhos;
-        Mat& mapxRef = mapx;
-        Mat& mapyRef = mapy;
-        const Point2f ctr = center;
         auto buildPolarMapRows = [&](const Range& range)
         {
             for (int row = range.start; row < range.end; row++)
@@ -3456,17 +3451,17 @@ void cv::warpPolar(InputArray _src, OutputArray _dst, Size dsize,
                 double KKy = Kangle * row;
                 double cp = std::cos(KKy);
                 double sp = std::sin(KKy);
-                float* mx = (float*)(mapxRef.data + row*mapxRef.step);
-                float* my = (float*)(mapyRef.data + row*mapyRef.step);
+                float* mx = (float*)(mapx.data + row*mapx.step);
+                float* my = (float*)(mapy.data + row*mapy.step);
                 int col = 0;
 #if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
                 {
                     const v_float64 vcp = vx_setall_f64(cp), vsp = vx_setall_f64(sp);
-                    const v_float64 vcx = vx_setall_f64((double)ctr.x), vcy = vx_setall_f64((double)ctr.y);
+                    const v_float64 vcx = vx_setall_f64((double)center.x), vcy = vx_setall_f64((double)center.y);
                     const int vl = VTraits<v_float32>::vlanes();
-                    for (; col <= mapCols - vl; col += vl)
+                    for (; col <= dsize.width - vl; col += vl)
                     {
-                        const v_float32 r = vx_load(rhoTab + col);
+                        const v_float32 r = vx_load(bufRhos + col);
                         const v_float64 rlo = v_cvt_f64(r);
                         const v_float64 rhi = v_cvt_f64_high(r);
                         const v_float64 xlo = v_add(v_mul(rlo, vcp), vcx);
@@ -3476,18 +3471,20 @@ void cv::warpPolar(InputArray _src, OutputArray _dst, Size dsize,
                         v_store(mx + col, v_cvt_f32(xlo, xhi));
                         v_store(my + col, v_cvt_f32(ylo, yhi));
                     }
-                    vx_cleanup();
                 }
 #endif
-                for (; col < mapCols; col++)
+                for (; col < dsize.width; col++)
                 {
-                    double x = rhoTab[col] * cp + ctr.x;
-                    double y = rhoTab[col] * sp + ctr.y;
+                    double x = bufRhos[col] * cp + center.x;
+                    double y = bufRhos[col] * sp + center.y;
 
                     mx[col] = (float)x;
                     my[col] = (float)y;
                 }
             }
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+            vx_cleanup();
+#endif
         };
 
         const double polarStripes = std::min((double)dsize.height,
