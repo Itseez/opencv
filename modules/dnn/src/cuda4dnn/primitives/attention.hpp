@@ -79,7 +79,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             builder.require<T>(B * N * S * headV);      // context [B*N, S, headV]
             const auto& ms = cfg.mask_shape;            // right-aligned to [mB, mN, mQ, mK]
             auto maskAxis = [&](std::size_t i) { return ms.size() + i >= 4 ? ms[ms.size() + i - 4] : 1; };
-            const std::size_t rows = maskRowsSize(maskAxis(0), maskAxis(1), maskAxis(2), maskAxis(3), S, qTile);
+            const std::size_t rows = maskRowsSize(maskAxis(0), maskAxis(1), maskAxis(2), maskAxis(3), B, N, S, qTile);
             if (rows)
                 builder.require<T>(rows);               // mask rows of one tile [mB, mN, qTile, mK]
             scratch_mem_in_bytes = builder.required_workspace_size();
@@ -157,8 +157,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 CV_Check(mQ, mQ == 1 || mQ == S, "DNN/CUDA Attention: the mask query axis must be 1 or the sequence length");
                 CV_Check(mK, mK == 1 || mK == S, "DNN/CUDA Attention: the mask key axis must be 1 or the sequence length");
             }
+            // a mask the size of the scores: the first GEMM of each tile adds onto a copy of the tile's mask rows
+            const bool maskAsScores = inputs.size() == 2 && mB == B && mN == N && mQ == S && mK == S;
             csl::Span<T> maskRows;
-            if (const std::size_t rows = maskRowsSize(mB, mN, mQ, mK, S, qTile))
+            if (const std::size_t rows = maskRowsSize(mB, mN, mQ, mK, B, N, S, qTile))
                 maskRows = allocator.get_span<T>(rows);
 
             const std::size_t dQK = headSize[0], dV = headSize[2];
@@ -167,8 +169,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             // Process query positions in ATTN_Q_TILE blocks so scores stay O(B*N*TILE*S) instead of O(B*N*S^2).
             for (std::size_t q0 = 0; q0 < S; q0 += qTile) {
                 const std::size_t qlen = std::min(qTile, S - q0);
+                std::size_t s4[4] = { B, N, qlen, S };
+                csl::TensorSpan<T> scores4(scoresBuf.data(), s4, s4 + 4);
+                if (maskAsScores)
+                    kernels::slice<T>(stream, scores4, mask, { 0, 0, q0, 0 });
 
-                // Row-major Q_tile [B*N, qlen, dQK] * K^T [B*N, dQK, S] -> scoresTile [B*N, qlen, S]
+                // Row-major Q_tile [B*N, qlen, dQK] * K^T [B*N, dQK, S] (+ mask rows) -> scoresTile [B*N, qlen, S]
                 csl::cublas::gemmStridedBatched<T>(
                     cublasHandle,
                     true, false,
@@ -176,11 +182,11 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     static_cast<T>(config.scale),
                     csl::DevicePtr<const T>(headMajor[1].get()), dQK, S * dQK,
                     csl::DevicePtr<const T>(headMajor[0].get()) + static_cast<std::ptrdiff_t>(q0 * dQK), dQK, S * dQK,
-                    static_cast<T>(0.0f),
+                    static_cast<T>(maskAsScores ? 1.0f : 0.0f),
                     scoresBuf.data(), S, qlen * S,
                     batchCount);
 
-                if (inputs.size() == 2) {
+                if (inputs.size() == 2 && !maskAsScores) {
                     // one add per tile: the whole mask when it has one query row or the tile covers them all, else
                     // the tile's rows, in place when they are contiguous and copied side by side when they are not
                     csl::TensorView<T> maskTile = mask;
@@ -194,8 +200,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                             maskTile = csl::TensorView<T>(rows);
                         }
                     }
-                    std::size_t s4[4] = { B, N, qlen, S };
-                    csl::TensorSpan<T> scores4(scoresBuf.data(), s4, s4 + 4);
                     kernels::eltwise_sum_2<T>(stream, scores4, csl::TensorView<T>(scores4), maskTile);
                 }
 
@@ -230,11 +234,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
     private:
         // Elements of the buffer that holds one tile's mask rows side by side. Needed when the mask has a row per
-        // query and more than one [S, S] slice, and the sequence spans more than one tile.
+        // query and more than one [S, S] slice, is smaller than the scores, and the sequence spans more than one tile.
         static std::size_t maskRowsSize(std::size_t mB, std::size_t mN, std::size_t mQ, std::size_t mK,
-                                        std::size_t S, std::size_t qTile)
+                                        std::size_t B, std::size_t N, std::size_t S, std::size_t qTile)
         {
-            return (mQ != 1 && mB * mN > 1 && S > qTile) ? mB * mN * qTile * mK : 0;
+            const bool asScores = mB == B && mN == N && mQ == S && mK == S;
+            return (!asScores && mQ != 1 && mB * mN > 1 && S > qTile) ? mB * mN * qTile * mK : 0;
         }
 
         csl::Stream stream;
