@@ -496,37 +496,47 @@ TEST(GeneralizedHoughGuil, parallel_matches_serial)
     guil->setPosThresh(20);
     guil->setTemplate(templ);
 
-    std::vector<Vec4f> pos1, posN;
-    std::vector<Vec3i> votes1, votesN;
+    const int maxBufferSizes[] = { 1000, 30 };
+    for (int maxBufferSize : maxBufferSizes)
     {
-        ScopedThreadsGuard threadsGuard;
-        const int nthreads = std::max(2, getNumThreads());
-        threadsGuard.set(1);
-        guil->detect(image, pos1, votes1);
-        threadsGuard.set(nthreads);
-        if (getNumThreads() < 2)
-            throw SkipTestException("Parallel backend does not provide more than one thread");
-        guil->detect(image, posN, votesN);
-    }
+        SCOPED_TRACE(cv::format("maxBufferSize=%d", maxBufferSize));
+        guil->setMaxBufferSize(maxBufferSize);
 
-    ASSERT_FALSE(pos1.empty());
+        std::vector<Vec4f> pos1, posN;
+        std::vector<Vec3i> votes1, votesN;
+        {
+            ScopedThreadsGuard threadsGuard;
+            const int nthreads = std::max(2, getNumThreads());
+            threadsGuard.set(1);
+            guil->detect(image, pos1, votes1);
+            threadsGuard.set(nthreads);
+            if (getNumThreads() < 2)
+                throw SkipTestException("Parallel backend does not provide more than one thread");
+            guil->detect(image, posN, votesN);
+        }
 
-    bool found = false;
-    for (size_t i = 0; i < pos1.size(); i++)
-    {
-        found = found || (std::abs(pos1[i][0] - sz.width / 2.f) <= 3.f &&
-                          std::abs(pos1[i][1] - sz.height / 2.f) <= 3.f &&
-                          std::abs(pos1[i][2] - 1.f) <= 0.06f &&
-                          std::abs(pos1[i][3] - 10.f) <= 5.f);
-    }
-    EXPECT_TRUE(found) << "the rotated template was not detected at the image centre";
+        ASSERT_FALSE(pos1.empty());
 
-    ASSERT_EQ(pos1.size(), posN.size());
-    ASSERT_EQ(votes1.size(), votesN.size());
-    for (size_t i = 0; i < pos1.size(); i++)
-    {
-        EXPECT_EQ(pos1[i], posN[i]) << "i=" << i;
-        EXPECT_EQ(votes1[i], votesN[i]) << "i=" << i;
+        if (maxBufferSize == 1000)
+        {
+            bool found = false;
+            for (size_t i = 0; i < pos1.size(); i++)
+            {
+                found = found || (std::abs(pos1[i][0] - sz.width / 2.f) <= 3.f &&
+                                  std::abs(pos1[i][1] - sz.height / 2.f) <= 3.f &&
+                                  std::abs(pos1[i][2] - 1.f) <= 0.06f &&
+                                  std::abs(pos1[i][3] - 10.f) <= 5.f);
+            }
+            EXPECT_TRUE(found) << "the rotated template was not detected at the image centre";
+        }
+
+        ASSERT_EQ(pos1.size(), posN.size());
+        ASSERT_EQ(votes1.size(), votesN.size());
+        for (size_t i = 0; i < pos1.size(); i++)
+        {
+            EXPECT_EQ(pos1[i], posN[i]) << "i=" << i;
+            EXPECT_EQ(votes1[i], votesN[i]) << "i=" << i;
+        }
     }
 }
 

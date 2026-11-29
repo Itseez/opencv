@@ -809,7 +809,8 @@ namespace
                                               v_gt(v_abs(v_sub(c1y, c2y)), vOne));
                 const v_float64 inBounds = v_and(v_and(v_ge(c1y, vZero), v_lt(c1y, vRows)),
                                             v_and(v_ge(c1x, vZero), v_lt(c1x, vCols)));
-                const v_float64 m = v_and(v_and(e, v_not(tooFar)), inBounds);
+                const v_float64 notTooFar = v_reinterpret_as_f64(v_not(v_reinterpret_as_u64(tooFar)));
+                const v_float64 m = v_and(v_and(e, notTooFar), inBounds);
                 if (!v_check_any(m))
                     continue;
                 v_store(maskBuf, v_reinterpret_as_u64(m));
@@ -911,28 +912,23 @@ namespace
             e.reserve(maxBufferSize);
         });
 
-        auto addPair = [&](const ContourPoint& p1, const ContourPoint& p2)
+        auto computeFeature = [&](const ContourPoint& p1, const ContourPoint& p2, Feature& feature) -> int
         {
             const Point2d d = p1.pos - p2.pos;
 
-            Feature f;
+            feature.p1 = p1;
+            feature.p2 = p2;
 
-            f.p1 = p1;
-            f.p2 = p2;
+            feature.alpha12 = clampAngle(fastAtan2((float)d.y, (float)d.x) - p1.theta);
+            feature.d12 = norm(d);
 
-            f.alpha12 = clampAngle(fastAtan2((float)d.y, (float)d.x) - p1.theta);
-            f.d12 = norm(d);
+            if (feature.d12 > maxDist)
+                return -1;
 
-            if (f.d12 > maxDist)
-                return;
+            feature.r1 = p1.pos - center;
+            feature.r2 = p2.pos - center;
 
-            f.r1 = p1.pos - center;
-            f.r2 = p2.pos - center;
-
-            const int n = cvRound(f.alpha12 * alphaScale);
-
-            if (features[n].size() < static_cast<size_t>(maxBufferSize_))
-                features[n].push_back(f);
+            return cvRound(feature.alpha12 * alphaScale);
         };
 
         const size_t npoints = points.size();
@@ -940,40 +936,100 @@ namespace
         std::vector<double> thetas(npoints);
         for (size_t i = 0; i < npoints; ++i)
             thetas[i] = points[i].theta;
-        const int vlanes = VTraits<v_float64>::vlanes();
-        uint64 maskBuf[2 * VTraits<v_float64>::max_nlanes];
-        const v_float64 vXi = vx_setall_f64(xi_);
-        const v_float64 vEps = vx_setall_f64(angleEpsilon_);
 #endif
 
-        for (size_t i = 0; i < npoints; ++i)
+        struct PointIndexPair
         {
-            const ContourPoint p1 = points[i];
-            size_t j = 0;
+            int idx1;
+            int idx2;
+        };
+        typedef std::vector<PointIndexPair> PairsOfBin;
+
+        auto searchPairs = [&](size_t firstBegin, size_t firstEnd, std::vector<PairsOfBin>* pairsPerBin)
+        {
+            Feature feature;
+            auto addPair = [&](size_t i, size_t j)
+            {
+                const int bin = computeFeature(points[i], points[j], feature);
+                if (bin < 0)
+                    return;
+                if (pairsPerBin)
+                {
+                    PairsOfBin& binPairs = (*pairsPerBin)[bin];
+                    if (binPairs.size() < maxBufferSize)
+                    {
+                        const PointIndexPair pair = { (int)i, (int)j };
+                        binPairs.push_back(pair);
+                    }
+                }
+                else if (features[bin].size() < maxBufferSize)
+                    features[bin].push_back(feature);
+            };
 
 #if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-            const v_float64 vTheta1 = vx_setall_f64(p1.theta);
-            for (; j + 2 * vlanes <= npoints; j += 2 * vlanes)
-            {
-                const v_float64 e0 = angleEq(v_sub(vTheta1, vx_load(&thetas[j])), vXi, vEps);
-                const v_float64 e1 = angleEq(v_sub(vTheta1, vx_load(&thetas[j + vlanes])), vXi, vEps);
-                if (!v_check_any(v_or(e0, e1)))
-                    continue;
-                v_store(maskBuf, v_reinterpret_as_u64(e0));
-                v_store(maskBuf + vlanes, v_reinterpret_as_u64(e1));
-                for (int l = 0; l < 2 * vlanes; ++l)
-                    if (maskBuf[l])
-                        addPair(p1, points[j + l]);
-            }
+            const int vlanes = VTraits<v_float64>::vlanes();
+            uint64 maskBuf[2 * VTraits<v_float64>::max_nlanes];
+            const v_float64 vXi = vx_setall_f64(xi_);
+            const v_float64 vEps = vx_setall_f64(angleEpsilon_);
 #endif
-            for (; j < npoints; ++j)
-            {
-                const ContourPoint& p2 = points[j];
 
-                if (angleEq(p1.theta - p2.theta, xi_, angleEpsilon_))
-                    addPair(p1, p2);
+            for (size_t i = firstBegin; i < firstEnd; ++i)
+            {
+                const double theta1 = points[i].theta;
+                size_t j = 0;
+
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+                const v_float64 vTheta1 = vx_setall_f64(theta1);
+                for (; j + 2 * vlanes <= npoints; j += 2 * vlanes)
+                {
+                    const v_float64 e0 = angleEq(v_sub(vTheta1, vx_load(&thetas[j])), vXi, vEps);
+                    const v_float64 e1 = angleEq(v_sub(vTheta1, vx_load(&thetas[j + vlanes])), vXi, vEps);
+                    if (!v_check_any(v_or(e0, e1)))
+                        continue;
+                    v_store(maskBuf, v_reinterpret_as_u64(e0));
+                    v_store(maskBuf + vlanes, v_reinterpret_as_u64(e1));
+                    for (int lane = 0; lane < 2 * vlanes; ++lane)
+                        if (maskBuf[lane])
+                            addPair(i, j + lane);
+                }
+                vx_cleanup();
+#endif
+                for (; j < npoints; ++j)
+                {
+                    if (angleEq(theta1 - points[j].theta, xi_, angleEpsilon_))
+                        addPair(i, j);
+                }
+            }
+        };
+
+        const uint64 minPairChecksForThreads = 65536;
+        if (getNumThreads() > 1 && (uint64)npoints * npoints >= minPairChecksForThreads)
+        {
+            const size_t numChunks = std::min(npoints, (size_t)getNumThreads() * 2);
+            std::vector< std::vector<PairsOfBin> > pairsPerChunk(numChunks, std::vector<PairsOfBin>(levels_ + 1));
+
+            parallel_for_(Range(0, (int)numChunks), [&](const Range& range)
+            {
+                for (int chunk = range.start; chunk < range.end; ++chunk)
+                    searchPairs(chunk * npoints / numChunks, (chunk + 1) * npoints / numChunks, &pairsPerChunk[chunk]);
+            }, (double)numChunks);
+
+            Feature feature;
+            for (size_t chunk = 0; chunk < numChunks; ++chunk)
+            {
+                for (int bin = 0; bin <= levels_; ++bin)
+                {
+                    const PairsOfBin& binPairs = pairsPerChunk[chunk][bin];
+                    for (size_t k = 0; k < binPairs.size() && features[bin].size() < maxBufferSize; ++k)
+                    {
+                        computeFeature(points[binPairs[k].idx1], points[binPairs[k].idx2], feature);
+                        features[bin].push_back(feature);
+                    }
+                }
             }
         }
+        else
+            searchPairs(0, npoints, NULL);
     }
 
     void GeneralizedHoughGuilImpl::getContourPoints(const Mat& edges, const Mat& dx, const Mat& dy, std::vector<ContourPoint>& points)
