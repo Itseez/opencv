@@ -108,7 +108,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the tensor
@@ -161,7 +161,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -210,8 +210,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(start != end);
             CV_Assert(std::distance(start, end) <= CSL_MAX_TENSOR_RANK);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
             data.reset(total);
 
             shape.assign(start, end);
@@ -280,13 +279,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
+                const auto abs_total = static_cast<size_type>(-total);
                 /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
+                CV_CheckEQ(size() % abs_total, static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
+                if (abs_total <= size()) {
+                    unknown_size = size() / abs_total;
+                    total = static_cast<std::int64_t>(size());
                 }
                 /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
                 ** Since `total` is negative, the size check which follows will fail and throw an error
@@ -294,7 +294,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             }
 
             /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
+            if (total < 0 || static_cast<size_type>(total) != size()) {
                 CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
             }
 
@@ -474,7 +474,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the span
@@ -527,7 +527,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -595,13 +595,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
+                const auto abs_total = static_cast<size_type>(-total);
                 /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
+                CV_CheckEQ(size() % abs_total, static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
+                if (abs_total <= size()) {
+                    unknown_size = size() / abs_total;
+                    total = static_cast<std::int64_t>(size());
                 }
                 /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
                 ** Since `total` is negative, the size check which follows will fail and throw an error
@@ -609,7 +610,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             }
 
             /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
+            if (total < 0 || static_cast<size_type>(total) != size()) {
                CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
             }
 
@@ -749,9 +750,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* the number of elements must be equal to the new size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axis lengths lead to OOB accesses");
+            size_type total = 1;
+            for (auto it = start; it != end; ++it) {
+                const auto dim = static_cast<size_type>(*it);
+                if (total > max_size / dim) {
+                    CV_Error(Error::StsBadArg, "axis lengths lead to OOB accesses");
+                }
+                total *= dim;
             }
 
             TensorSpan temp;
@@ -851,7 +856,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          */
         size_type size() const noexcept {
             CV_Assert(!empty());
-            return std::accumulate(std::begin(shape), std::end(shape), 1, std::multiplies<size_type>());
+            return std::accumulate(std::begin(shape), std::end(shape), size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns the rank of the view
@@ -904,7 +909,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             CV_Assert(axis_end <= rank());
             auto start = std::begin(shape) + axis_start;
             auto end = std::begin(shape) + axis_end;
-            return std::accumulate(start, end, 1, std::multiplies<size_type>());
+            return std::accumulate(start, end, size_type{ 1 }, std::multiplies<size_type>());
         }
 
         /** returns an std::vector containing axis lengths starting from axis zero
@@ -958,13 +963,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* compute the total number of elements in the new tensor */
             size_type unknown_size = 0;
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
+            auto total = std::accumulate(start, end, std::int64_t{ 1 }, std::multiplies<std::int64_t>());
             if (total < 0) {
+                const auto abs_total = static_cast<size_type>(-total);
                 /* there is an unknown size */
-                CV_CheckEQ(size() % std::abs(total), static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
-                if (std::abs(total) <= size()) {
-                    unknown_size = size() / std::abs(total);
-                    total = size();
+                CV_CheckEQ(size() % abs_total, static_cast<size_type>(0), "cannot be reshaped"); // must be divisible
+                if (abs_total <= size()) {
+                    unknown_size = size() / abs_total;
+                    total = static_cast<std::int64_t>(size());
                 }
                 /* Edge case: if `total` is already more than size(), skip the deduction as it's impossible
                 ** Since `total` is negative, the size check which follows will fail and throw an error
@@ -972,7 +978,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             }
 
             /* the number of elements before and after reshape must be exactly same */
-            if (total != size()) {
+            if (total < 0 || static_cast<size_type>(total) != size()) {
                 CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
             }
 
@@ -1115,9 +1121,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
             /* the number of elements must be equal to the new size */
             auto max_size = (cur_size - offset);
-            auto total = std::accumulate(start, end, 1, std::multiplies<ItrValueType>());
-            if (total > max_size) {
-                CV_Error(Error::StsBadArg, "axes lengths lead to OOB accesses");
+            size_type total = 1;
+            for (auto it = start; it != end; ++it) {
+                const auto dim = static_cast<size_type>(*it);
+                if (total > max_size / dim) {
+                    CV_Error(Error::StsBadArg, "axes lengths lead to OOB accesses");
+                }
+                total *= dim;
             }
 
             TensorView temp;
