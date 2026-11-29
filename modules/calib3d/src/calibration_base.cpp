@@ -1527,7 +1527,7 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
 {
     const int N = 9;
     int x, y, k;
-    Mat _pts(1, 4*(N-2), CV_64FC2);
+    Mat _pts(1, 4*(N-1), CV_64FC2);
     Point2d* pts = _pts.ptr<Point2d>();
 
     // generate a grid of points across the image to estimate the distortion deformation
@@ -1552,6 +1552,7 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
             pts[k++] = Point2d(x * stepX, y * stepY);
         }
     }
+    _pts = _pts.colRange(0, k);
 
     undistortPoints(_pts, _pts, _cameraMatrix, _distCoeffs, R, newCameraMatrix);
 
