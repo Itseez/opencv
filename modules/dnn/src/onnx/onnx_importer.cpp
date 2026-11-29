@@ -492,8 +492,11 @@ LayerParams ONNXImporter::getLayerParams(const opencv_onnx::NodeProto& node_prot
             }
             else if(attribute_name == "auto_pad")
             {
-                if (attribute_proto.s() == "SAME_UPPER" || attribute_proto.s() == "SAME_LOWER") {
-                    lp.set("pad_mode",  "SAME");
+                if (attribute_proto.s() == "SAME_UPPER") {
+                    lp.set("pad_mode", "SAME");
+                }
+                else if (attribute_proto.s() == "SAME_LOWER") {
+                    lp.set("pad_mode", "SAME_LOWER");
                 }
                 else if (attribute_proto.s() == "VALID") {
                     lp.set("pad_mode", "VALID");
