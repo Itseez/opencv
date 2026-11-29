@@ -10,6 +10,7 @@
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "kernel_dispatcher.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
@@ -17,6 +18,8 @@
 #include "../cuda4dnn/csl/tensor.hpp"
 
 #include <opencv2/core.hpp>
+
+#include <limits>
 
 using namespace cv::dnn::cuda4dnn::csl;
 using namespace cv::dnn::cuda4dnn::csl::device;
@@ -69,6 +72,97 @@ namespace raw {
             output[i] = eltwise_op(x[x_index], y[y_index]);
         }
     }
+
+    template <class T, class EltwiseOp, std::size_t Rank>
+    __global__ void eltwise_op_bcast_fast(
+        Span<T> output, array<fast_divmod, Rank> out_dm,
+        View<T> x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
+        View<T> y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
+        const typename EltwiseOp::Params params) {
+        EltwiseOp eltwise_op(params);
+        const int n = static_cast<int>(output.size());
+        for (int i : grid_stride_range(n)) {
+            int rem = i;
+            index_type x_index = 0;
+            index_type y_index = 0;
+#pragma unroll
+            for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                int coord = 0;
+                out_dm[j].divmod(rem, coord, rem);
+                if (!x_bcast[j])
+                    x_index += static_cast<index_type>(coord) * x_strides[j];
+                if (!y_bcast[j])
+                    y_index += static_cast<index_type>(coord) * y_strides[j];
+            }
+            if (!x_bcast[Rank - 1])
+                x_index += static_cast<index_type>(rem) * x_strides[Rank - 1];
+            if (!y_bcast[Rank - 1])
+                y_index += static_cast<index_type>(rem) * y_strides[Rank - 1];
+            output[i] = eltwise_op(x[x_index], y[y_index]);
+        }
+    }
+
+    template <class T, class EltwiseOp, std::size_t V, std::size_t Rank>
+    __global__ void eltwise_op_bcast_vec(
+        T* output, array<fast_divmod, Rank> out_dm,
+        const T* x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
+        const T* y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
+        const typename EltwiseOp::Params params, int total_vecs)
+    {
+        using vec_t = get_vector_type_t<T, V>;
+        EltwiseOp eltwise_op(params);
+        auto* out_v = reinterpret_cast<vec_t*>(output);
+        const bool xb_last = x_bcast[Rank - 1];
+        const bool yb_last = y_bcast[Rank - 1];
+
+        for (int i : grid_stride_range(total_vecs)) {
+            int rem = i;
+            index_type x_index = 0;
+            index_type y_index = 0;
+#pragma unroll
+            for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                int coord = 0;
+                out_dm[j].divmod(rem, coord, rem);
+                if (!x_bcast[j])
+                    x_index += static_cast<index_type>(coord) * x_strides[j];
+                if (!y_bcast[j])
+                    y_index += static_cast<index_type>(coord) * y_strides[j];
+            }
+            vec_t res;
+            if (!xb_last && !yb_last) {
+                const auto* x_v = reinterpret_cast<const vec_t*>(x);
+                const auto* y_v = reinterpret_cast<const vec_t*>(y);
+                vec_t vx, vy;
+                v_load(vx, x_v[x_index + rem]);
+                v_load(vy, y_v[y_index + rem]);
+#pragma unroll
+                for (int k = 0; k < static_cast<int>(V); ++k)
+                    res.data[k] = eltwise_op(vx.data[k], vy.data[k]);
+            } else if (!xb_last && yb_last) {
+                const auto* x_v = reinterpret_cast<const vec_t*>(x);
+                vec_t vx;
+                v_load(vx, x_v[x_index + rem]);
+                const T sy = y[y_index];
+#pragma unroll
+                for (int k = 0; k < static_cast<int>(V); ++k)
+                    res.data[k] = eltwise_op(vx.data[k], sy);
+            } else if (xb_last && !yb_last) {
+                const auto* y_v = reinterpret_cast<const vec_t*>(y);
+                const T sx = x[x_index];
+                vec_t vy;
+                v_load(vy, y_v[y_index + rem]);
+#pragma unroll
+                for (int k = 0; k < static_cast<int>(V); ++k)
+                    res.data[k] = eltwise_op(sx, vy.data[k]);
+            } else {
+                const T v = eltwise_op(x[x_index], y[y_index]);
+#pragma unroll
+                for (int k = 0; k < static_cast<int>(V); ++k)
+                    res.data[k] = v;
+            }
+            v_store(out_v[i], res);
+        }
+    }
 }
 
 template <class T, class EltwiseOp, std::size_t N> static
@@ -107,8 +201,55 @@ void launch_eltwise_op_bcast(
     inBcast1_k.assign(std::begin(inBcast1), std::end(inBcast1));
     inBcast2_k.assign(std::begin(inBcast2), std::end(inBcast2));
 
+    const std::size_t total_elems = output.size();
+    const bool can_fast = (total_elems <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
+    if (can_fast && Rank >= 2) {
+        constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
+        const bool xb_last = inBcast1[Rank - 1] != 0;
+        const bool yb_last = inBcast2[Rank - 1] != 0;
+        bool vec_ok = is_fully_aligned<T>(output, V) &&
+                      (xb_last || is_fully_aligned<T>(x, V)) &&
+                      (yb_last || is_fully_aligned<T>(y, V));
+        for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
+            if (outStride[j] % V != 0) vec_ok = false;
+            if (!xb_last && !inBcast1[j] && inStride1[j] % V != 0) vec_ok = false;
+            if (!yb_last && !inBcast2[j] && inStride2[j] % V != 0) vec_ok = false;
+        }
+        if (vec_ok) {
+            array<fast_divmod, Rank> outDm;
+            array<size_type, Rank> xS, yS;
+            for (std::size_t j = 0; j + 1 < Rank; ++j) {
+                outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+                xS[j] = xb_last ? inStride1[j] : (inStride1[j] / V);
+                yS[j] = yb_last ? inStride2[j] : (inStride2[j] / V);
+            }
+            outDm[Rank - 1] = fast_divmod(1);
+            xS[Rank - 1] = 1;
+            yS[Rank - 1] = 1;
+            const int total_vecs = static_cast<int>(total_elems / V);
+            auto kernel = raw::eltwise_op_bcast_vec<T, EltwiseOp, V, Rank>;
+            auto policy = make_policy(kernel, total_vecs, 0, stream);
+            launch_kernel(kernel, policy, output.data().get(), outDm,
+                          x.data().get(), xS, inBcast1_k,
+                          y.data().get(), yS, inBcast2_k,
+                          params, total_vecs);
+            return;
+        }
+    }
+
+    if (can_fast) {
+        array<fast_divmod, Rank> outDm;
+        for (std::size_t j = 0; j < Rank; ++j)
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
+        auto kernel = raw::eltwise_op_bcast_fast<T, EltwiseOp, Rank>;
+        auto policy = make_policy(kernel, total_elems, 0, stream);
+        launch_kernel(kernel, policy, output, outDm, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
+        return;
+    }
+
     auto kernel = raw::eltwise_op_bcast<T, EltwiseOp, Rank>;
-    auto policy = make_policy(kernel, output.size(), 0, stream);
+    auto policy = make_policy(kernel, total_elems, 0, stream);
     launch_kernel(kernel, policy, output, outStride_k, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
 }
 

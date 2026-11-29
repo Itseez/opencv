@@ -7,6 +7,8 @@
 
 #include "array.hpp"
 #include "types.hpp"
+#include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "kernel_dispatcher.hpp"
@@ -19,7 +21,10 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 using namespace cv::dnn::cuda4dnn::csl;
@@ -46,6 +51,86 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 }
 
                 output[i] = input[oldPosition];
+            }
+        }
+
+        template <class T, std::size_t Rank>
+        __global__ void permute_fast(
+            array<index_type, Rank> axis_order,
+            Span<T> output, array<fast_divmod, Rank> outStrides_dm,
+            View<T> input, array<size_type, Rank> inStrides)
+        {
+            const int n = static_cast<int>(input.size());
+            for (int i : grid_stride_range(n)) {
+                index_type oldPosition = 0;
+                int rem = i;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    outStrides_dm[j].divmod(rem, coord, rem);
+                    oldPosition += static_cast<index_type>(coord) * inStrides[axis_order[j]];
+                }
+                oldPosition += static_cast<index_type>(rem) * inStrides[axis_order[Rank - 1]];
+                output[i] = input[oldPosition];
+            }
+        }
+
+        template <class T, std::size_t V, std::size_t Rank>
+        __global__ void permute_vec_last(
+            array<index_type, Rank> axis_order,
+            T* output, array<fast_divmod, Rank> outStrides_dm,
+            const T* input, array<size_type, Rank> inStrides,
+            int total_vecs)
+        {
+            using vec_t = get_vector_type_t<T, V>;
+            auto* out_v = reinterpret_cast<vec_t*>(output);
+            const auto* in_v = reinterpret_cast<const vec_t*>(input);
+            for (int i : grid_stride_range(total_vecs)) {
+                index_type oldPos = 0;
+                int rem = i;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    outStrides_dm[j].divmod(rem, coord, rem);
+                    oldPos += static_cast<index_type>(coord) * inStrides[axis_order[j]];
+                }
+                oldPos += static_cast<index_type>(rem); // last axis unpermuted, stride=1 in vec units
+                vec_t val;
+                v_load(val, in_v[oldPos]);
+                v_store(out_v[i], val);
+            }
+        }
+
+        template <class T, int TILE_SIZE, int ROWS_PER_THREAD>
+        __global__ void batched_transpose(T* output, const T* input,
+                                          int batch, int in_width, int out_width, int num_tiles_y)
+        {
+            __shared__ T tile[TILE_SIZE][TILE_SIZE + 1];
+            const int in_x = blockIdx.x * TILE_SIZE + threadIdx.x;
+            const int out_y_base = blockIdx.x * TILE_SIZE + threadIdx.y;
+            const std::int64_t mat_size = static_cast<std::int64_t>(in_width) * out_width;
+
+            for (int tile_y = blockIdx.y; tile_y < num_tiles_y; tile_y += gridDim.y) {
+                const int in_y_base = tile_y * TILE_SIZE + threadIdx.y;
+                const int out_x = tile_y * TILE_SIZE + threadIdx.x;
+                for (int b = blockIdx.z; b < batch; b += gridDim.z) {
+                    const T* src = input + static_cast<std::int64_t>(b) * mat_size;
+                    T* dst = output + static_cast<std::int64_t>(b) * mat_size;
+#pragma unroll
+                    for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD) {
+                        const int y = in_y_base + j;
+                        if (in_x < in_width && y < out_width)
+                            tile[threadIdx.y + j][threadIdx.x] = src[static_cast<std::int64_t>(y) * in_width + in_x];
+                    }
+                    __syncthreads();
+#pragma unroll
+                    for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD) {
+                        const int y = out_y_base + j;
+                        if (out_x < out_width && y < in_width)
+                            dst[static_cast<std::int64_t>(y) * out_width + out_x] = tile[threadIdx.x][threadIdx.y + j];
+                    }
+                    __syncthreads();
+                }
             }
         }
 
@@ -139,8 +224,47 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         outStride_k.assign(std::begin(outStride), std::end(outStride));
         inStride_k.assign(std::begin(inStride), std::end(inStride));
 
+        const std::size_t total_elems = input.size();
+        const bool can_fast = (total_elems <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
+        // Vectorized fast path when the innermost axis is unpermuted (e.g. [B,S,N,D] <-> [B,N,S,D])
+        if (can_fast && order[Rank - 1] == Rank - 1) {
+            constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
+            const std::size_t last_dim = outStride[Rank - 2];
+            bool strides_div = (last_dim % V == 0);
+            for (std::size_t j = 0; j + 1 < Rank && strides_div; ++j) {
+                if (outStride[j] % V != 0 || inStride[j] % V != 0)
+                    strides_div = false;
+            }
+            if (strides_div && is_fully_aligned<T>(output, V) && is_fully_aligned<T>(input, V)) {
+                array<fast_divmod, Rank> outDm;
+                array<size_type, Rank> inS_v;
+                for (std::size_t j = 0; j + 1 < Rank; ++j) {
+                    outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+                    inS_v[j] = inStride[j] / V;
+                }
+                outDm[Rank - 1] = fast_divmod(1);
+                inS_v[Rank - 1] = 1;
+                const int total_vecs = static_cast<int>(total_elems / V);
+                auto kernel = raw::permute_vec_last<T, V, Rank>;
+                auto policy = make_policy(kernel, total_vecs, 0, stream);
+                launch_kernel(kernel, policy, order_k, output.data().get(), outDm, input.data().get(), inS_v, total_vecs);
+                return;
+            }
+        }
+
+        if (can_fast) {
+            array<fast_divmod, Rank> outDm;
+            for (std::size_t j = 0; j < Rank; ++j)
+                outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
+            auto kernel = raw::permute_fast<T, Rank>;
+            auto policy = make_policy(kernel, total_elems, 0, stream);
+            launch_kernel(kernel, policy, order_k, output, outDm, input, inStride_k);
+            return;
+        }
+
         auto kernel = raw::permute<T, Rank>;
-        auto policy = make_policy(kernel, input.size(), 0, stream);
+        auto policy = make_policy(kernel, total_elems, 0, stream);
         launch_kernel(kernel, policy, order_k, output, outStride_k, input, inStride_k);
     }
 
@@ -290,6 +414,26 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         {
             /* use the more efficient transpose kernel */
             transpose<T>(stream, output, input, inShape[1], outShape[1]);
+        }
+        else if (rank == 3 && order[0] == 0 && order[1] == 2 && order[2] == 1 &&
+                 inShape[0] > 0 && inShape[1] > 0 && inShape[2] > 0 &&
+                 inShape[0] <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+                 inShape[1] <= static_cast<std::size_t>(std::numeric_limits<int>::max() - 32) &&
+                 inShape[2] <= static_cast<std::size_t>(std::numeric_limits<int>::max() - 32))
+        {
+            constexpr int TILE_SIZE = 32;
+            constexpr int ROWS_PER_THREAD = 4;
+            const int batch = static_cast<int>(inShape[0]);
+            const int in_w = static_cast<int>(inShape[2]);
+            const int out_w = static_cast<int>(inShape[1]);
+            const std::size_t num_tiles_x = (inShape[2] + TILE_SIZE - 1) / TILE_SIZE;
+            const std::size_t num_tiles_y = (inShape[1] + TILE_SIZE - 1) / TILE_SIZE;
+            const dim3 grid(static_cast<unsigned int>(num_tiles_x),
+                            static_cast<unsigned int>(std::min<std::size_t>(num_tiles_y, 65535)),
+                            static_cast<unsigned int>(std::min<std::size_t>(inShape[0], 65535)));
+            const dim3 block(TILE_SIZE, TILE_SIZE / ROWS_PER_THREAD);
+            raw::batched_transpose<T, TILE_SIZE, ROWS_PER_THREAD><<<grid, block, 0, stream.get()>>>(
+                output.get().get(), input.get().get(), batch, in_w, out_w, static_cast<int>(num_tiles_y));
         }
         else
         {

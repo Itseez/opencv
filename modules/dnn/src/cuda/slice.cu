@@ -7,6 +7,8 @@
 
 #include "array.hpp"
 #include "types.hpp"
+#include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "kernel_dispatcher.hpp"
@@ -21,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 #include <iostream>
 #include <algorithm>
@@ -69,6 +72,72 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 output[i] = input[iidx];
             }
         }
+
+        template <class T, std::size_t Rank>
+        __global__ void slice_fast(
+            Span<T> output, array<fast_divmod, Rank> out_dm,
+            View<T> input, array<size_type, Rank> in_strides, array<index_type, Rank> in_offset)
+        {
+            const int n = static_cast<int>(output.size());
+            for (int i : grid_stride_range(n)) {
+                int rem = i;
+                index_type iidx = 0;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    out_dm[j].divmod(rem, coord, rem);
+                    iidx += (in_offset[j] + coord) * in_strides[j];
+                }
+                iidx += (in_offset[Rank - 1] + rem) * in_strides[Rank - 1];
+                output[i] = input[iidx];
+            }
+        }
+
+        template <class T, std::size_t V, std::size_t Rank>
+        __global__ void slice_vec_fast(
+            T* output, array<fast_divmod, Rank> out_dm,
+            const T* input, array<size_type, Rank> in_strides_v, array<index_type, Rank> in_offset,
+            int total_vecs)
+        {
+            using vec_t = get_vector_type_t<T, V>;
+            auto* out_v = reinterpret_cast<vec_t*>(output);
+            const auto* in_v = reinterpret_cast<const vec_t*>(input);
+            for (int i : grid_stride_range(total_vecs)) {
+                int rem = i;
+                index_type iidx = 0;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    out_dm[j].divmod(rem, coord, rem);
+                    iidx += (in_offset[j] + coord) * in_strides_v[j];
+                }
+                iidx += (in_offset[Rank - 1] + rem);
+                vec_t val;
+                v_load(val, in_v[iidx]);
+                v_store(out_v[i], val);
+            }
+        }
+
+        template <class T, std::size_t Rank>
+        __global__ void slice_strided_fast(
+            Span<T> output, array<fast_divmod, Rank> out_dm,
+            View<T> input, array<size_type, Rank> in_strides,
+            array<index_type, Rank> in_offset, array<index_type, Rank> in_step)
+        {
+            const int n = static_cast<int>(output.size());
+            for (int i : grid_stride_range(n)) {
+                int rem = i;
+                index_type iidx = 0;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    out_dm[j].divmod(rem, coord, rem);
+                    iidx += (in_offset[j] + static_cast<index_type>(coord) * in_step[j]) * in_strides[j];
+                }
+                iidx += (in_offset[Rank - 1] + static_cast<index_type>(rem) * in_step[Rank - 1]) * in_strides[Rank - 1];
+                output[i] = input[iidx];
+            }
+        }
     }
 
     template <class T, std::size_t Rank> static
@@ -88,8 +157,49 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         array<index_type, Rank> inOffset_k;
         inOffset_k.assign(std::begin(inOffset), std::end(inOffset));
 
+        const std::size_t total_elems = output.size();
+        const bool can_fast = (total_elems <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
+        if (can_fast && Rank >= 2 && inStride[Rank - 1] == 1) {
+            constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
+            bool ok = (inOffset[Rank - 1] % V == 0) &&
+                      is_fully_aligned<T>(output, V) && is_fully_aligned<T>(input, V);
+            for (std::size_t j = 0; j + 1 < Rank && ok; ++j) {
+                if (outStride[j] % V != 0 || inStride[j] % V != 0)
+                    ok = false;
+            }
+            if (ok) {
+                array<fast_divmod, Rank> outDm;
+                array<size_type, Rank> inS_v;
+                array<index_type, Rank> inOff_v;
+                for (std::size_t j = 0; j + 1 < Rank; ++j) {
+                    outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+                    inS_v[j] = inStride[j] / V;
+                    inOff_v[j] = inOffset[j];
+                }
+                outDm[Rank - 1] = fast_divmod(1);
+                inS_v[Rank - 1] = 1;
+                inOff_v[Rank - 1] = inOffset[Rank - 1] / V;
+                const int total_vecs = static_cast<int>(total_elems / V);
+                auto kernel = raw::slice_vec_fast<T, V, Rank>;
+                auto policy = make_policy(kernel, total_vecs, 0, stream);
+                launch_kernel(kernel, policy, output.data().get(), outDm, input.data().get(), inS_v, inOff_v, total_vecs);
+                return;
+            }
+        }
+
+        if (can_fast) {
+            array<fast_divmod, Rank> outDm;
+            for (std::size_t j = 0; j < Rank; ++j)
+                outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
+            auto kernel = raw::slice_fast<T, Rank>;
+            auto policy = make_policy(kernel, total_elems, 0, stream);
+            launch_kernel(kernel, policy, output, outDm, input, inStride_k, inOffset_k);
+            return;
+        }
+
         auto kernel = raw::slice<T, Rank>;
-        auto policy = make_policy(kernel, output.size(), 0, stream);
+        auto policy = make_policy(kernel, total_elems, 0, stream);
         launch_kernel(kernel, policy, output, outStride_k, input, inStride_k, inOffset_k);
     }
 
@@ -115,8 +225,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         inOffset_k.assign(std::begin(inOffset), std::end(inOffset));
         inStep_k.assign(std::begin(inStep), std::end(inStep));
 
+        const std::size_t total_elems = output.size();
+        if (total_elems <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            array<fast_divmod, Rank> outDm;
+            for (std::size_t j = 0; j < Rank; ++j)
+                outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
+            auto kernel = raw::slice_strided_fast<T, Rank>;
+            auto policy = make_policy(kernel, total_elems, 0, stream);
+            launch_kernel(kernel, policy, output, outDm, input, inStride_k, inOffset_k, inStep_k);
+            return;
+        }
+
         auto kernel = raw::slice_strided<T, Rank>;
-        auto policy = make_policy(kernel, output.size(), 0, stream);
+        auto policy = make_policy(kernel, total_elems, 0, stream);
         launch_kernel(kernel, policy, output, outStride_k, input, inStride_k, inOffset_k, inStep_k);
     }
 
