@@ -341,10 +341,14 @@ struct EwAdd {
     // 64-bit has no wider WT to hold a+b, so the generic path would overflow. Saturate to match
     // the smaller depths.
     static uint64_t scl(uint64_t a, uint64_t b, uint64_t) { uint64_t s = a + b; return s < a ? UINT64_MAX : s; }
+    // Keep the if form: the equivalent nested ?: crashes MSVC 19.51 (VS 2026) at /O2 with C1001.
     static int64_t scl(int64_t a, int64_t b, int64_t)
     {
-        return b > 0 ? (a > INT64_MAX - b ? INT64_MAX : a + b)
-                     : (a < INT64_MIN - b ? INT64_MIN : a + b);
+        if (b > 0 && a > INT64_MAX - b)
+            return INT64_MAX;
+        if (b < 0 && a < INT64_MIN - b)
+            return INT64_MIN;
+        return a + b;
     }
 };
 
@@ -363,10 +367,14 @@ struct EwSub {
     // Saturate at 0 to match cv::subtract (8/16/32-bit already saturate via SIMD floor / wide WT).
     static uint64_t scl(uint64_t a, uint64_t b, uint64_t) { return uint64_t(a >= b)*(a - b); }
     // 64-bit signed has no wider WT either, so saturate at both ends.
+    // Keep the if form, as in EwAdd (MSVC 19.51 C1001 on the nested ?: form).
     static int64_t scl(int64_t a, int64_t b, int64_t)
     {
-        return b > 0 ? (a < INT64_MIN + b ? INT64_MIN : a - b)
-                     : (a > INT64_MAX + b ? INT64_MAX : a - b);
+        if (b > 0 && a < INT64_MIN + b)
+            return INT64_MIN;
+        if (b < 0 && a > INT64_MAX + b)
+            return INT64_MAX;
+        return a - b;
     }
 };
 
