@@ -399,4 +399,20 @@ inline static std::string MST_negative_name_printer(const testing::TestParamInfo
 
 INSTANTIATE_TEST_CASE_P(/**/, MSTNegative, testing::ValuesIn(mst_negative), MST_negative_name_printer);
 
+TEST(MSTInvalidInput, negativeNodeIndex)
+{
+    // Each graph has 3 nodes and one edge with a negative node index.
+    const std::vector<std::vector<MSTEdge>> graphs = {
+        {{0, 1, 1.0}, {1, 2, 1.0}, {2, -1, 0.5}},  // negative target
+        {{0, 1, 1.0}, {-1, 2, 1.0}, {1, 2, 0.5}},  // negative source
+    };
+
+    for (const auto& edges : graphs)
+    {
+        std::vector<MSTEdge> mst;
+        EXPECT_FALSE(buildMST(3, edges, mst, MST_PRIM, 0));
+        EXPECT_FALSE(buildMST(3, edges, mst, MST_KRUSKAL, 0));
+    }
+}
+
 }} // namespace
