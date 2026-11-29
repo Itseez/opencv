@@ -50,50 +50,30 @@
 namespace cv
 {
 
-namespace {
-
-struct KMeansParallelParams
-{
-    size_t granularity;
-    size_t serialBelow;
-    size_t minStripes;
-    size_t spreadWork;
-};
-
-static KMeansParallelParams initKMeansParallelParams()
-{
-    KMeansParallelParams p = { 1000, 0, 1, 0 };
-    const char* framework = currentParallelFramework();
-    const std::string name = framework ? framework : std::string();
-    if (name == "ms-concurrency" || name == "winrt-concurrency")
-    {
-        p.granularity = 4000;
-        p.serialBelow = 2000;
-        p.minStripes = 3;
-        p.spreadWork = 1000;
-    }
-    const size_t user = utils::getConfigurationParameterSizeT("OPENCV_KMEANS_PARALLEL_GRANULARITY", 0);
-    if (user > 0)
-    {
-        p.granularity = user;
-        p.serialBelow = 0;
-        p.minStripes = 1;
-        p.spreadWork = 0;
-    }
-    return p;
+static inline size_t ceilDiv(size_t a, size_t b) {
+    return std::max((a + b - 1) / b, (size_t)1);
 }
-
-} // namespace
 
 static double kmeansStripes(size_t work, bool spreadOverThreads = false)
 {
-    static const KMeansParallelParams p = initKMeansParallelParams();
-    if (work < p.serialBelow)
+    static const size_t userGranularity =
+        utils::getConfigurationParameterSizeT("OPENCV_KMEANS_PARALLEL_GRANULARITY", 0);
+
+    if (userGranularity > 0)
+        return (double)ceilDiv(work, userGranularity);
+
+    const char* framework = currentParallelFramework();
+    const bool msConcurrency = framework &&
+        (strcmp(framework, "ms-concurrency") == 0 || strcmp(framework, "winrt-concurrency") == 0);
+    if (!msConcurrency)
+        return (double)ceilDiv(work, 1000);
+
+    if (work < 2000)
         return 1.0;
-    size_t stripes = std::max((work + p.granularity - 1) / p.granularity, p.minStripes);
-    if (spreadOverThreads && p.spreadWork > 0)
+    size_t stripes = std::max(ceilDiv(work, 4000), (size_t)3);
+    if (spreadOverThreads)
     {
-        const size_t byWork = (work + p.spreadWork - 1) / p.spreadWork;
+        const size_t byWork = ceilDiv(work, 1000);
         stripes = std::max(stripes, std::min((size_t)std::max(getNumThreads(), 1), byWork));
     }
     return (double)stripes;
