@@ -2614,6 +2614,26 @@ void ONNXImporter2::parseElementWise(LayerParams& layerParams, const opencv_onnx
             layerParams.set("operation", "fmod");
         };
     }
+    const auto opset = onnx_opset_map.find(str_domain_ai_onnx);
+    if ((op_type == "add" || op_type == "sub" || op_type == "mul" || op_type == "div") &&
+        opset != onnx_opset_map.end() && opset->second > 0 && opset->second < 7 &&
+        layerParams.get<int>("broadcast", 0) && layerParams.has("axis"))
+    {
+        CV_Assert(node_inputs.size() == 2);
+        const auto inputs = node_inputs, outputs = node_outputs;
+        LayerParams align;
+        align.name = layerParams.name + "/align_rhs";
+        align.type = "Unsqueeze";
+        const int axis = layerParams.get<int>("axis");
+        CV_CheckGE(axis, 0, "Negative legacy broadcast axis");
+        align.set("legacy_broadcast_axis", axis);
+        const Arg rhs = netimpl->newArg("", DNN_ARG_TEMP, true);
+        node_inputs = {inputs[1], inputs[0]};
+        node_outputs = {rhs};
+        addLayer(align, node_proto);
+        node_inputs = {inputs[0], rhs};
+        node_outputs = outputs;
+    }
     // add element-wise layer
     addLayer(layerParams, node_proto);
 }

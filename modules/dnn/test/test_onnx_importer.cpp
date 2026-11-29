@@ -4160,6 +4160,30 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     ASSERT_TRUE(layer);
 }
 
+TEST(Test_ONNX_importer, legacy_arithmetic_broadcast_axis)
+{
+    const int shape[] = {2, 3, 2};
+    Mat x(3, shape, CV_32F, Scalar(8));
+    const int wShape[] = {2};
+    float values[] = {2.f, 4.f};
+    Mat w(1, wShape, CV_32F, values);
+    struct Case { const char* op; float first, second; };
+    const Case cases[] = {{"add", 10, 12}, {"sub", 6, 4}, {"mul", 16, 32}, {"div", 4, 2}};
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.op);
+        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
+                                  cv::dnn::ENGINE_OPENCV);
+        net.setInput(x, "x");
+        net.setInput(w, "w");
+        Mat out = net.forward();
+        ASSERT_EQ(x.size, out.size);
+        ASSERT_EQ(CV_32F, out.type());
+        for (int i = 0; i < 12; ++i)
+            EXPECT_EQ(i < 6 ? c.first : c.second, out.ptr<float>()[i]);
+    }
+}
+
 // A Resize node that carries only its data input makes the importer pick input
 // index 2 for "scales" (opset-11 layout) although the node holds index 0 only,
 // reading past the node's input list. roi/scales/sizes are optional in the
