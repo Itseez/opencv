@@ -8671,7 +8671,7 @@ static inline v_float32 bicubicLoadChannels(const T* src, [[maybe_unused]] int l
         return vx_load(src);
     else
     {
-        alignas(CV_SIMD_WIDTH) T scratch[BICUBIC_EXPAND_LOAD_BYTES/sizeof(T)];
+        [[maybe_unused]] alignas(CV_SIMD_WIDTH) T scratch[BICUBIC_EXPAND_LOAD_BYTES/sizeof(T)];
         if constexpr (guarded)
             src = bicubicExpandInput(src, lanes, scratch);
         if constexpr (std::is_same_v<T, uchar>)
@@ -8716,7 +8716,7 @@ static inline v_float32x4 bicubicLoadChannels4(const T* src)
         return v_load(src);
     else
     {
-        alignas(16) T scratch[16/sizeof(T)];
+        [[maybe_unused]] alignas(16) T scratch[16/sizeof(T)];
         if constexpr (guarded)
             src = bicubicExpandInput(src, 4, scratch);
         if constexpr (std::is_same_v<T, uchar>)
