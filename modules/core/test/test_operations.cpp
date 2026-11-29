@@ -1529,6 +1529,21 @@ TEST(Core_sortIdx, regression_8941)
         "expected=" << std::endl << expected;
 }
 
+TEST(Core_sortIdx, empty_input)
+{
+    const Size sizes[] = { Size(0, 0), Size(5, 0), Size(0, 5) };
+    for (const Size& sz : sizes)
+    {
+        for (int flags : { SORT_EVERY_ROW, SORT_EVERY_COLUMN })
+        {
+            Mat src(sz, CV_32F), dst;
+            ASSERT_NO_THROW(cv::sortIdx(src, dst, flags)) << "size=" << sz << " flags=" << flags;
+            EXPECT_EQ(src.size(), dst.size());
+            EXPECT_EQ(CV_32S, dst.type());
+        }
+    }
+}
+
 TEST(Core_Mat, augmentation_operations_9688)
 {
     {
