@@ -7274,6 +7274,7 @@ TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
             ints.push_back(Mat(intShapes[i], intTypes[i]));
         layer->finalize(inp, outs);
         layer->forward(inp, outs, ints);
+        return outs;
     };
     auto rnd = [](const std::vector<int>& sz, int type = CV_32F) {
         Mat m(sz, CV_32F);
@@ -7324,10 +7325,22 @@ TEST(Layer_Test_LinearAttention, RejectMismatchedInputShapes)
     EXPECT_THROW(run({q, rnd({B, T, H * D}, CV_8U), v}), cv::Exception);
     EXPECT_THROW(run({q, k, v, rnd({B, H, D, D}, CV_8U)}), cv::Exception);
 
-    // valid layouts, including per-head decay, broadcast beta and an fp16 past_state
+    // valid layouts, including per-head decay and broadcast beta
     EXPECT_NO_THROW(run({q, k, v, past, decay, beta}));
     EXPECT_NO_THROW(run({q, k, v, Mat(), rnd({B, T, H}), rnd({B, T, 1})}));
-    EXPECT_NO_THROW(run({q, k, v, rnd({B, H, D, D}, CV_16F), decay, beta}));
+
+    // an fp16 past_state is widened per tensor, so it must give the same result as the
+    // identical state passed in as fp32
+    const Mat past16 = rnd({B, H, D, D}, CV_16F);
+    Mat past16as32;
+    past16.convertTo(past16as32, CV_32F);
+    std::vector<Mat> fp16Outs, fp32Outs;
+    ASSERT_NO_THROW(fp16Outs = run({q, k, v, past16, decay, beta}));
+    ASSERT_NO_THROW(fp32Outs = run({q, k, v, past16as32, decay, beta}));
+    ASSERT_EQ(fp16Outs.size(), (size_t)2);
+    ASSERT_EQ(fp32Outs.size(), (size_t)2);
+    normAssert(fp32Outs[0], fp16Outs[0], "output");
+    normAssert(fp32Outs[1], fp16Outs[1], "present_state");
 }
 
 }} // namespace
