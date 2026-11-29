@@ -18,6 +18,15 @@
 #include <queue>
 #include <limits>
 
+#if OPENCV_HAVE_FILESYSTEM_SUPPORT && defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#undef NOMINMAX
+#define NOMINMAX  // this file has a variable named 'min'
+#include <windows.h>  // CreateFileW(), GetFinalPathNameByHandleW()
+#endif
+
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
@@ -1929,6 +1938,74 @@ static bool isPathInsideDir(const std::string& dir, const std::string& path)
     return path[len] == '/' || path[len] == '\\' || dir[len - 1] == '/' || dir[len - 1] == '\\';
 }
 
+#if OPENCV_HAVE_FILESYSTEM_SUPPORT
+
+#ifdef _WIN32
+// utils::fs::canonical() is _fullpath() here, which normalizes a path lexically and leaves every
+// reparse point in it alone, so a junction or a directory symlink below the model directory would
+// survive a containment check made on its result. The final name of an opened handle is the path
+// the open landed on, which is what realpath() reports on POSIX.
+static std::string resolveReparsePoints(const std::string& path)
+{
+    const int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                             path.c_str(), (int)path.size(), NULL, 0);
+    if (wide_len <= 0)
+        return path;
+    std::wstring wide((size_t)wide_len, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), (int)path.size(),
+                        &wide[0], wide_len);
+
+    // No access requested: the handle is only asked for its name. FILE_FLAG_BACKUP_SEMANTICS so
+    // that the model directory opens as well as the weight file.
+    HANDLE h = CreateFileW(wide.c_str(), 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return path;
+    // Short of room, the call reports the size it wants, counting the terminator.
+    std::wstring real((size_t)MAX_PATH, L'\0');
+    DWORD len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
+                                          FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (len >= real.size())
+    {
+        real.assign((size_t)len, L'\0');
+        len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
+                                        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    }
+    CloseHandle(h);
+    if (len == 0 || len >= real.size())
+        return path;
+    real.resize((size_t)len);
+
+    const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(),
+                                             NULL, 0, NULL, NULL);
+    if (utf8_len <= 0)
+        return path;
+    std::string result((size_t)utf8_len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(), &result[0], utf8_len,
+                        NULL, NULL);
+    // The name comes back in "\\?\" form, which not every consumer of a path accepts.
+    if (result.compare(0, 8, "\\\\?\\UNC\\") == 0)
+        return "\\\\" + result.substr(8);
+    if (result.compare(0, 4, "\\\\?\\") == 0)
+        return result.substr(4);
+    return result;
+}
+#endif
+
+// The path with every link in it resolved, i.e. the name the open will land on.
+static std::string canonicalPath(const std::string& path)
+{
+    const std::string full_path = utils::fs::canonical(path);
+#ifdef _WIN32
+    return resolveReparsePoints(full_path);
+#else
+    return full_path;  // canonical() is realpath() here, which resolves links already
+#endif
+}
+
+#endif  // OPENCV_HAVE_FILESYSTEM_SUPPORT
+
 // The file an external tensor's "location" names, or an exception when that file would sit
 // outside the model's own directory. The returned path is canonical, so the name the copy path
 // and the mmap path each open has every symlink already resolved and cannot be redirected out
@@ -1949,12 +2026,12 @@ static std::string resolveExternalDataPath(const std::string& base_path,
 
     std::string full_path = utils::fs::join(base_path, location);
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
-    // canonical() hands back what it cannot resolve, so only an existing file says anything
+    // canonicalPath() hands back what it cannot resolve, so only an existing file says anything
     // about containment; a missing one still fails at the open, with the message it had before.
     if (utils::fs::exists(full_path))
     {
-        const std::string real_path = utils::fs::canonical(full_path);
-        if (!isPathInsideDir(utils::fs::canonical(base_path), real_path))
+        const std::string real_path = canonicalPath(full_path);
+        if (!isPathInsideDir(canonicalPath(base_path), real_path))
             CV_Error(Error::StsBadArg,
                      format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
                             "outside the model directory", location.c_str(), tensor_name.c_str(),

@@ -4311,7 +4311,8 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
     const std::string parentLink = utils::fs::join(modelDir, "up");
     ASSERT_EQ(0, symlink("../secret.bin", finalLink.c_str()));
     ASSERT_EQ(0, symlink("..", parentLink.c_str()));
-    for (const std::string& location : { "w.bin", "up/secret.bin" })
+    const std::string symlinked[] = { "w.bin", "up/secret.bin" };
+    for (const std::string& location : symlinked)
     {
         SCOPED_TRACE(location);
         writeTestFile(escapePath, externalDataModel(location, secret.size()));
