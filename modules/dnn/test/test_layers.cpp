@@ -3461,4 +3461,28 @@ TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME_UPPER)
     EXPECT_FLOAT_EQ(outUpper.ptr<float>(0, 0, 0)[0], 11.0f);
 }
 
+TEST(Layer_Test_PadMode, Deconvolution_SAME)
+{
+    int sz[] = {1, 1, 2, 2};
+    Mat input(4, sz, CV_32F, Scalar(1.0f));
+    Mat weights(4, std::vector<int>{1, 1, 3, 3}.data(), CV_32F, Scalar(1.0f));
+
+    LayerParams lp;
+    lp.name = "deconv";
+    lp.type = "Deconvolution";
+    lp.set("kernel_w", 3);
+    lp.set("kernel_h", 3);
+    lp.set("stride_w", 2);
+    lp.set("stride_h", 2);
+    lp.set("num_output", 1);
+    lp.set("bias_term", false);
+    lp.set("pad_mode", "SAME");
+    lp.blobs.push_back(weights);
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    EXPECT_NO_THROW(net.forward());
+}
+
 }} // namespace
