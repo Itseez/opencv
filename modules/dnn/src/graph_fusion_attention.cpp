@@ -1319,8 +1319,9 @@ struct ModelFusionAttention
                     for (int op : to_remove)
                         removed_ops.insert(op);
 
-                    int insert_pos = *std::min_element(to_remove.begin(), to_remove.end());
-                    attention_replacements_.push_back({insert_pos, attn_layer});
+                    // in the place of the output Reshape, after every op it reads from: the graph may
+                    // compute the mask after the Q, K and V projections
+                    attention_replacements_.push_back({out_reshape_idx, attn_layer});
                     modified = true;
                     break;
                 }
