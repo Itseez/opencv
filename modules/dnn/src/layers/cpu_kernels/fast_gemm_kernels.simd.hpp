@@ -11,9 +11,11 @@
 
 #include <opencv2/core/hal/intrin.hpp>
 #include <opencv2/core/utility.hpp> // parallel_for_
+#include "fast_gemm.hpp" // FAST_GEMM_THIN_NEON_W
 
 #define FAST_GEMM_STORAGE (1<<20) // 2^20
 #define FAST_GEMM_MAX_STACKBUF (1 << 13)
+#define FAST_GEMM_MIN_TILE_MACS (1 << 17)
 
 #if CV_RVV
 #define FAST_GEMM_F32_MC 64
@@ -158,6 +160,13 @@ void pagedAttnAVGemmKernel(
     size_t B, size_t T_a, size_t Nq, size_t N_k, size_t T_s, size_t D, size_t T_v,
     size_t esz, bool canonical_layout, size_t packed_stride
 );
+
+#if CV_NEON && CV_NEON_AARCH64
+// C = alpha * A * B + beta * C for up to 12 rows. B is packed by fastGemmThinPackB, or row-major
+// with row stride ldb and read in place.
+void fastGemmThinKernel(int M, int N, int K, float alpha, const float* A, int lda0, int lda1,
+                        const float* B, int ldb, bool packed, float beta, float* C, int ldc, bool multi_thread);
+#endif
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -647,6 +656,47 @@ int fastGemmNC() {return FAST_GEMM_F32_NC;}
 int fastGemmKC() {return FAST_GEMM_F32_PACKED_STRIDE_K;}
 int fastGemmNR() {return FAST_GEMM_F32_NR;}
 
+static size_t fast_gemm_target_tiles(size_t M, size_t N, size_t K, bool multi_thread) {
+    int nthreads = multi_thread ? getNumThreads() : 1;
+    if (nthreads <= 1)
+        return 1;
+    double tiles = (double)M * N * K / FAST_GEMM_MIN_TILE_MACS;
+    return (size_t)std::max(1., std::min((double)nthreads * 4, tiles));
+}
+
+static size_t fast_gemm_split(size_t len, size_t cur, size_t parts, size_t R, size_t minsz) {
+    size_t sz = ((len + parts - 1) / parts + R - 1) / R * R;
+    return std::min(cur, std::max(sz, minsz));
+}
+
+// Picks MC and the column tiling so that one GEMM gives at least `want` tiles.
+// Plain kernels pack B per tile, so NC itself shrinks. Packed kernels keep NC (the packed B
+// block width) and split each NC block into `subs` sub-tiles of sub_nc columns.
+static void fast_gemm_plan_tiles(size_t M, size_t N, size_t want, bool packed,
+                                 size_t &MC, size_t &NC, size_t &sub_nc, size_t &subs,
+                                 size_t &m_tiles, size_t &n_tiles) {
+    const size_t MR = FAST_GEMM_F32_MR, NR = FAST_GEMM_F32_NR;
+    m_tiles = (M + MC - 1) / MC;
+    n_tiles = (N + NC - 1) / NC;
+    sub_nc = NC;
+    subs = 1;
+    if (m_tiles * n_tiles >= want)
+        return;
+    sub_nc = fast_gemm_split(N, NC, (want + m_tiles - 1) / m_tiles, NR, NR * 4);
+    if (packed) {
+        subs = (NC + sub_nc - 1) / sub_nc;
+        size_t last_nc = N - (n_tiles - 1) * NC;
+        n_tiles = (n_tiles - 1) * subs + (last_nc + sub_nc - 1) / sub_nc;
+    } else {
+        NC = sub_nc;
+        n_tiles = (N + NC - 1) / NC;
+    }
+    if (m_tiles * n_tiles < want) {
+        MC = fast_gemm_split(M, MC, (want + n_tiles - 1) / n_tiles, MR, MR);
+        m_tiles = (M + MC - 1) / MC;
+    }
+}
+
 void fastGemmPackBKernel(const char *B, char *packed_B, size_t N, size_t K, size_t ldb0, size_t ldb1, size_t esz) {
     size_t GEMM_NC = FAST_GEMM_F32_NC, GEMM_NR = FAST_GEMM_F32_NR;
     size_t NC = (((GEMM_NC < N ? GEMM_NC : N) + GEMM_NR - 1) / GEMM_NR) * GEMM_NR;
@@ -687,14 +737,16 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
 
     size_t MC = (((GEMM_MC < M ? GEMM_MC : M) + GEMM_MR - 1) / GEMM_MR) * GEMM_MR;
     size_t NC = (((GEMM_NC < N ? GEMM_NC : N) + GEMM_NR - 1) / GEMM_NR) * GEMM_NR;
+    // KC comes from the default tiles, so the result does not depend on the thread count
     size_t KC = FAST_GEMM_STORAGE / ((MC + NC) * esz);
     KC = KC > 8 ? KC : 8;
     KC = KC < K ? KC : K;
+    size_t sub_nc, subs, m_tiles, n_tiles;
+    fast_gemm_plan_tiles(M, N, fast_gemm_target_tiles(M, N, K, multi_thread), false,
+                         MC, NC, sub_nc, subs, m_tiles, n_tiles);
 
     size_t buff_size = KC * (MC + NC) * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
-    size_t m_tiles = (M + MC - 1) / MC;
-    size_t n_tiles = (N + NC - 1) / NC;
     size_t total_tiles = m_tiles * n_tiles;
 
     auto fn = [&](const Range &r) {
@@ -781,10 +833,12 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
     size_t NC = (((GEMM_NC < N ? GEMM_NC : N) + GEMM_NR - 1) / GEMM_NR) * GEMM_NR;
     size_t KC = std::min(static_cast<size_t>(FAST_GEMM_F32_PACKED_STRIDE_K), K);
 
+    size_t sub_nc, subs, m_tiles, n_tiles;
+    fast_gemm_plan_tiles(M, N, fast_gemm_target_tiles(M, N, K, multi_thread), true,
+                         MC, NC, sub_nc, subs, m_tiles, n_tiles);
+
     size_t buff_size = KC * MC * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
-    size_t m_tiles = (M + MC - 1) / MC;
-    size_t n_tiles = (N + NC - 1) / NC;
     size_t total_tiles = m_tiles * n_tiles;
 
     auto fn = [&](const Range &r) {
@@ -795,14 +849,17 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
 
         for (size_t tile_idx = start; tile_idx < end; tile_idx++) {
             size_t i0 = (tile_idx / n_tiles) * MC;
-            size_t j0 = (tile_idx % n_tiles) * NC;
+            size_t t = tile_idx % n_tiles;
+            size_t jb = (t / subs) * NC;
+            size_t jb_end = N - jb < NC ? N : jb + NC;
+            size_t j0 = jb + (t % subs) * sub_nc;
             size_t mc = M - i0 < MC ? M - i0 : MC;
-            size_t nc = N - j0 < NC ? N - j0 : NC;
+            size_t nc = jb_end - j0 < sub_nc ? jb_end - j0 : sub_nc;
             size_t ldc_block = ldc;
             size_t step_c = ((size_t)i0 * (size_t)ldc + (size_t)j0) * (size_t)esz;
             char* c_block = C + step_c;
 
-            size_t step_b = (size_t)j0 * (size_t)K  * (size_t)esz;
+            size_t step_b = (size_t)jb * (size_t)K  * (size_t)esz;
             packed_b_ = packed_B + step_b;
 
             if (beta == 0.f) {
@@ -816,7 +873,7 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
                 }
             }
 
-            size_t _nc = static_cast<size_t>((nc + GEMM_NR - 1) / GEMM_NR) * GEMM_NR * esz;
+            size_t _nc = static_cast<size_t>((jb_end - jb + GEMM_NR - 1) / GEMM_NR) * GEMM_NR * esz;
             for(size_t k0 = 0; k0 < K; k0 += KC)
             {
                 size_t kc = K - k0 < KC ? K - k0 : KC;
@@ -835,7 +892,8 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b_, alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b_ + (j0 - jb) * kc * esz,
+                                       alpha, c_block, ldc_block, esz);
                 packed_b_ += _nc * kc;
             }
         }
@@ -865,10 +923,12 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
     size_t NC = (((GEMM_NC < N ? GEMM_NC : N) + GEMM_NR - 1) / GEMM_NR) * GEMM_NR;
     size_t KC = std::min(static_cast<size_t>(FAST_GEMM_F32_PACKED_STRIDE_K), K);
 
+    size_t sub_nc, subs, m_tiles, n_tiles;
+    size_t want = (fast_gemm_target_tiles(batch * M, N, K, true) + batch - 1) / batch;
+    fast_gemm_plan_tiles(M, N, want, false, MC, NC, sub_nc, subs, m_tiles, n_tiles);
+
     size_t buff_size = KC * (MC + NC) * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
-    size_t m_tiles = (M + MC - 1) / MC;
-    size_t n_tiles = (N + NC - 1) / NC;
     size_t total_tiles = m_tiles * n_tiles;
 
     auto fn = [&](const Range &r) {
@@ -961,9 +1021,11 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
     size_t NC = (((GEMM_NC < N ? GEMM_NC : N) + GEMM_NR - 1) / GEMM_NR) * GEMM_NR;
     size_t KC = std::min( static_cast<size_t>(FAST_GEMM_F32_PACKED_STRIDE_K), K);
 
+    size_t sub_nc, subs, m_tiles, n_tiles;
+    size_t want = (fast_gemm_target_tiles(batch * M, N, K, true) + batch - 1) / batch;
+    fast_gemm_plan_tiles(M, N, want, true, MC, NC, sub_nc, subs, m_tiles, n_tiles);
+
     size_t buff_size = KC * MC * esz;
-    size_t m_tiles = (M + MC - 1) / MC;
-    size_t n_tiles = (N + NC - 1) / NC;
     size_t total_tiles = m_tiles * n_tiles;
 
     auto fn = [&](const Range &r) {
@@ -978,16 +1040,18 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
         for (size_t tile_idx = start; tile_idx < end; tile_idx++) {
             const size_t batch_index = tile_idx / total_tiles;
             const size_t m_tiles_index = (tile_idx - batch_index * total_tiles) / n_tiles;
-            const size_t n_tiles_index = tile_idx % n_tiles;
+            const size_t t = tile_idx % n_tiles;
 
             size_t i0 = m_tiles_index * MC;
-            size_t j0 = n_tiles_index * NC;
+            size_t jb = (t / subs) * NC;
+            size_t jb_end = N - jb < NC ? N : jb + NC;
+            size_t j0 = jb + (t % subs) * sub_nc;
             size_t mc = M - i0 < MC ? M - i0 : MC;
-            size_t nc = N - j0 < NC ? N - j0 : NC;
+            size_t nc = jb_end - j0 < sub_nc ? jb_end - j0 : sub_nc;
             size_t ldc_block = ldc;
             const char *a_block = A + A_offsets[batch_index] * esz;
 
-            size_t step_b = B_offsets[batch_index] * esz + j0 * K * esz;
+            size_t step_b = B_offsets[batch_index] * esz + jb * K * esz;
             size_t step_c = C_offsets[batch_index] * esz + (i0 * ldc + j0) * esz;
 
             packed_b = packed_B + step_b;
@@ -1005,7 +1069,7 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
                 }
             }
 
-            size_t _nc = static_cast<size_t>((nc + GEMM_NR - 1) / GEMM_NR) * GEMM_NR * esz;
+            size_t _nc = static_cast<size_t>((jb_end - jb + GEMM_NR - 1) / GEMM_NR) * GEMM_NR * esz;
             for(int k0 = 0; k0 < K; k0 += KC)
             {
                 size_t kc = K - k0 < KC ? K - k0 : KC;
@@ -1025,7 +1089,8 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b, alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b + (j0 - jb) * kc * esz,
+                                       alpha, c_block, ldc_block, esz);
                 packed_b += _nc * kc;
             }
         }
@@ -1278,6 +1343,177 @@ void pagedAttnAVGemmKernel(
     double nstripes = (size_t)total * cost_per_thread * (1 / 1024.0);
     parallel_for_(Range(0, total), fn, nstripes);
 }
+
+#if CV_NEON && CV_NEON_AARCH64
+// fastGemmThinKernel: one call computes up to 5 rows x 16 columns, or 2 rows x 32 columns.
+static constexpr int FAST_GEMM_THIN_NEON_MAX_ROWS = 5;
+static constexpr int FAST_GEMM_THIN_NEON_TASK_MACS = 1 << 16;
+
+template<int MR, int NV, int Q>
+static inline void fast_gemm_thin_neon_step(float32x4_t (&acc)[MR][NV], const float32x4_t (&a)[MR], const float* b) {
+    float32x4_t bv[NV];
+    for (int v = 0; v < NV; v++)
+        bv[v] = vld1q_f32(b + v * 4);
+    for (int r = 0; r < MR; r++)
+        for (int v = 0; v < NV; v++)
+            acc[r][v] = vfmaq_laneq_f32(acc[r][v], bv[v], a[r], Q);
+}
+
+// C(MR x cols) = alpha * A * B + beta * C, cols <= 4*NV, summed in increasing k like the generic strip.
+// A rows are contiguous; B rows are ldb floats apart and readable for 4*NV columns.
+template<int MR, int NV>
+static void fast_gemm_thin_neon_block(int K, const float* A, int lda, const float* b, int ldb,
+                                      float alpha, float beta, float* c, int ldc, int cols) {
+    float32x4_t acc[MR][NV];
+    for (int r = 0; r < MR; r++)
+        for (int v = 0; v < NV; v++)
+            acc[r][v] = vdupq_n_f32(0.f);
+
+    int k = 0;
+    for (; k + 4 <= K; k += 4, b += 4 * ldb) {
+        float32x4_t a[MR];
+        for (int r = 0; r < MR; r++)
+            a[r] = vld1q_f32(A + r * lda + k);
+        fast_gemm_thin_neon_step<MR, NV, 0>(acc, a, b);
+        fast_gemm_thin_neon_step<MR, NV, 1>(acc, a, b + ldb);
+        fast_gemm_thin_neon_step<MR, NV, 2>(acc, a, b + 2 * ldb);
+        fast_gemm_thin_neon_step<MR, NV, 3>(acc, a, b + 3 * ldb);
+    }
+    for (; k < K; k++, b += ldb) {
+        float32x4_t a[MR];
+        for (int r = 0; r < MR; r++)
+            a[r] = vdupq_n_f32(A[r * lda + k]);
+        fast_gemm_thin_neon_step<MR, NV, 0>(acc, a, b);
+    }
+
+    const float32x4_t va = vdupq_n_f32(alpha), vb = vdupq_n_f32(beta);
+    if (cols == NV * 4) {
+        for (int i = 0; i < MR * NV; i++) {
+            const int r = i / NV, v = i % NV;
+            float* cv = c + r * ldc + v * 4;
+            float32x4_t res = vmulq_f32(acc[r][v], va);
+            if (beta == 1.f)
+                res = vfmaq_f32(vld1q_f32(cv), acc[r][v], va);
+            else if (beta != 0.f)
+                res = vfmaq_f32(vmulq_f32(vld1q_f32(cv), vb), acc[r][v], va);
+            vst1q_f32(cv, res);
+        }
+    } else {
+        for (int r = 0; r < MR; r++) {
+            float* cr = c + r * ldc;
+            float t[NV * 4];
+            for (int v = 0; v < NV; v++)
+                vst1q_f32(t + v * 4, acc[r][v]);
+            for (int j = 0; j < cols; j++)
+                cr[j] = beta == 0.f ? alpha * t[j] : beta * cr[j] + alpha * t[j];
+        }
+    }
+}
+
+// Picks the kernel for mr rows: 1..5 rows of 4 or 16 columns, or 1..2 rows of 32 columns.
+static void fast_gemm_thin_neon_rows(int mr, int W, int K, const float* A, int lda, const float* b, int ldb,
+                                     float alpha, float beta, float* c, int ldc, int cols) {
+    if (W == 32) {
+        if (mr == 1) fast_gemm_thin_neon_block<1, 8>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols);
+        else         fast_gemm_thin_neon_block<2, 8>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols);
+        return;
+    }
+    if (W == 4) {
+        switch (mr) {
+            case 1: fast_gemm_thin_neon_block<1, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+            case 2: fast_gemm_thin_neon_block<2, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+            case 3: fast_gemm_thin_neon_block<3, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+            case 4: fast_gemm_thin_neon_block<4, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+            default: fast_gemm_thin_neon_block<5, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+        }
+        return;
+    }
+    switch (mr) {
+        case 1: fast_gemm_thin_neon_block<1, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+        case 2: fast_gemm_thin_neon_block<2, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+        case 3: fast_gemm_thin_neon_block<3, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+        case 4: fast_gemm_thin_neon_block<4, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+        default: fast_gemm_thin_neon_block<5, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
+    }
+}
+
+// All M rows for one block of W columns of B, in even passes of at most max_rows rows;
+// the B block stays in cache between the passes.
+static void fast_gemm_thin_neon_cols(int M, int max_rows, int W, int K, const float* A, int lda,
+                                     const float* b, int ldb, float alpha, float beta,
+                                     float* C, int ldc, int cols) {
+    const int passes = (M + max_rows - 1) / max_rows;
+    for (int q = 0, r0 = 0; q < passes; q++) {
+        const int mr = (M - r0) / (passes - q);
+        fast_gemm_thin_neon_rows(mr, W, K, A + r0 * lda, lda, b, ldb, alpha, beta, C + r0 * ldc, ldc, cols);
+        r0 += mr;
+    }
+}
+
+// Same for row-major B, read in place 32, 16 or 4 columns at a time (at most W).
+// Only the last 1-3 columns are copied, zero-padded to 4 to keep the loads in bounds.
+static void fast_gemm_thin_neon_rowmajor(int M, int max_rows, int W, int K, const float* A, int lda,
+                                         const float* B, int ldb, float alpha, float beta,
+                                         float* C, int ldc, int cols) {
+    int c = 0;
+    for (int w : {32, 16, 4})
+        for (; w <= W && c + w <= cols; c += w)
+            fast_gemm_thin_neon_cols(M, max_rows, w, K, A, lda, B + c, ldb, alpha, beta, C + c, ldc, w);
+    if (c < cols) {
+        AutoBuffer<float> tail((size_t)K * 4);
+        for (int k = 0; k < K; k++)
+            for (int i = 0; i < 4; i++)
+                tail[(size_t)k * 4 + i] = c + i < cols ? B[(size_t)k * ldb + c + i] : 0.f;
+        fast_gemm_thin_neon_cols(M, max_rows, 4, K, A, lda, tail.data(), 4, alpha, beta, C + c, ldc, cols - c);
+    }
+}
+
+// Columns are split into tasks of at least 64K multiply-adds, about 4 per thread.
+void fastGemmThinKernel(int M, int N, int K, float alpha, const float* A, int lda0, int lda1,
+                        const float* B, int ldb, bool packed, float beta, float* C, int ldc, bool multi_thread) {
+    if (M <= 0 || N <= 0)
+        return; // empty C; with K == 0 the kernel below already writes beta * C
+    AutoBuffer<float> a_buf;
+    if (lda1 != 1) {
+        // Transposed A: copy the few rows once so they are contiguous.
+        a_buf.allocate((size_t)M * K);
+        for (int m = 0; m < M; m++)
+            for (int k = 0; k < K; k++)
+                a_buf[(size_t)m * K + k] = A[m * lda0 + k * lda1];
+        A = a_buf.data();
+        lda0 = K;
+    }
+
+    // With 1-2 rows and row-major B, 32 columns per block read whole 128-byte cache lines.
+    const int W = !packed && M <= 2 ? 32 : FAST_GEMM_THIN_NEON_W;
+    const int max_rows = W == 32 ? 2 : FAST_GEMM_THIN_NEON_MAX_ROWS;
+    const int n_blocks = (N + W - 1) / W;
+    const int nthreads = multi_thread ? getNumThreads() : 1;
+    const double by_work = std::max(1., (double)M * N * K / FAST_GEMM_THIN_NEON_TASK_MACS);
+    int n_tasks = (int)std::min(std::min((double)(nthreads > 1 ? 4 * nthreads : 1), by_work), (double)n_blocks);
+    const int blocks_per_task = (n_blocks + n_tasks - 1) / n_tasks;
+    n_tasks = (n_blocks + blocks_per_task - 1) / blocks_per_task;
+
+    auto fn = [&](const Range& r) {
+        for (int t = r.start; t < r.end; t++) {
+            const int blk0 = t * blocks_per_task, blk1 = std::min(n_blocks, blk0 + blocks_per_task);
+            if (packed) {
+                for (int blk = blk0; blk < blk1; blk++)
+                    fast_gemm_thin_neon_cols(M, max_rows, W, K, A, lda0, B + (size_t)blk * W * K, W,
+                                             alpha, beta, C + blk * W, ldc, std::min(W, N - blk * W));
+            } else {
+                const int j0 = blk0 * W;
+                fast_gemm_thin_neon_rowmajor(M, max_rows, W, K, A, lda0, B + j0, ldb,
+                                             alpha, beta, C + j0, ldc, std::min(blk1 * W, N) - j0);
+            }
+        }
+    };
+    if (n_tasks > 1)
+        parallel_for_(Range(0, n_tasks), fn, n_tasks);
+    else
+        fn(Range(0, 1));
+}
+#endif // CV_NEON && CV_NEON_AARCH64
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 

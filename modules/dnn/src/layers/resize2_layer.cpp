@@ -162,15 +162,15 @@ static inline void buildBilinearIndexAndLerp(std::vector<int>& i0,
                                       coordTransMode, halfPixelCenters, start_coord, end_coord);
         if (tf_crop_and_resize_mode)
         {
-            int base = int(std::floor(src));
-            if (base < 0 || base >= inLen - 1) {
+            if (src < 0.f || src > float(inLen - 1)) {
                 outOfBounds[o] = 1;
                 i0[o] = 0;
                 i1[o] = 0;
                 frac[o] = 0.0f;
             } else {
+                int base = int(std::floor(src));
                 i0[o] = base;
-                i1[o] = base + 1;
+                i1[o] = std::min(base + 1, inLen - 1);
                 frac[o] = src - float(base);
             }
         }
@@ -1295,8 +1295,10 @@ public:
         }
 
         Mat inp, out;
+        // Nearest only copies values, so CV_64S can stay int64 instead of going through float.
+        const bool nearestInt64 = depth == CV_64S && interpolation == "nearest";
         if (depth != CV_32F && depth != CV_8S && depth != CV_8U && depth != CV_16F && depth != CV_16BF &&
-            depth != CV_32S) {
+            depth != CV_32S && !nearestInt64) {
             inp_.convertTo(inp, CV_32F);
             out.fit(outShape, CV_32F);
             depth = CV_32F;
@@ -1340,6 +1342,9 @@ public:
                 break;
             case CV_32S:
                 resizeNearest<int32_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
+                break;
+            case CV_64S:
+                resizeNearest<int64_t>(inp,out,scaleHeight,scaleWidth,length_resized_y,length_resized_x,nearestModeE,coordTransMode,halfPixelCenters,roi_start_y,roi_end_y,roi_start_x,roi_end_x,extrapolation_value);
                 break;
             default: CV_Error(Error::StsUnsupportedFormat,"Unsupported depth");
             }

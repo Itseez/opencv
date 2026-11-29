@@ -268,22 +268,32 @@ public:
         Mat KT = blobFromNPY(_tf("data/input_" + basename + "_1.npy"));
         Mat V  = blobFromNPY(_tf("data/input_" + basename + "_2.npy"));
 
-        Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
-        ASSERT_FALSE(net.empty());
-        net.setPreferableBackend(backend);
-        net.setPreferableTarget(target);
+        auto run = [&](Mat& result) {
+            Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
+            ASSERT_FALSE(net.empty());
+            net.setPreferableBackend(backend);
+            net.setPreferableTarget(target);
 
-        net.setInputsNames({"0", "1", "2"});
-        net.setInput(Q,  "0");
-        net.setInput(KT, "1");
-        net.setInput(V,  "2");
-        Mat out = net.forward("");
+            net.setInputsNames({"0", "1", "2"});
+            net.setInput(Q,  "0");
+            net.setInput(KT, "1");
+            net.setInput(V,  "2");
+            result = net.forward("");
+        };
+        Mat out, outNoMlas;
+        run(out);
+        {
+            ScopedNoMlas noMlas;
+            run(outNoMlas);
+        }
 
         // The models are generated with scale = sqrt(head_dim).
         Mat ref = sdpaReference(Q, KT, V, std::sqrt((float)Q.size[3]));
 
         EXPECT_EQ(ref.shape(), out.shape());
         normAssert(ref, out, basename.c_str(), l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
+        normAssert(ref, outNoMlas, (basename + " without MLAS").c_str(),
+                   l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
     }
 };
 
@@ -317,6 +327,24 @@ TEST_P(Test_ONNX_layers, MaxPooling_int8)
 TEST_P(Test_ONNX_layers, MaxPooling_double)
 {
     testONNXModels("maxpool_2d_double", npy, 0, 0, false, false);
+}
+
+// kernel_shape and strides are [H, W]; a non-square kernel catches swapped axes.
+TEST_P(Test_ONNX_layers, MaxUnpool_non_square)
+{
+    testONNXModels("maxunpool_non_square", npy, 0, 0, false, false, 2);
+}
+
+// pads are [top, left, bottom, right]; unequal H and W pads catch swapped axes.
+TEST_P(Test_ONNX_layers, MaxUnpool_pads)
+{
+    testONNXModels("maxunpool_pads", npy, 0, 0, false, false, 2);
+}
+
+// Opset 20 removed DFT's axis attribute; with no axis input, the axis defaults to -2.
+TEST_P(Test_ONNX_layers, DFT_opset20_default_axis)
+{
+    testONNXModels("dft_opset20_default_axis", npy, 0, 0, false, false);
 }
 
 TEST_P(Test_ONNX_layers, Convolution)
@@ -1491,6 +1519,32 @@ TEST_P(Test_ONNX_layers, ReduceL2)
     testONNXModels("reduceL2_subgraph");
     testONNXModels("reduceL2_subgraph_2");
     testONNXModels("reduceL2_subgraph2_2");
+}
+
+// com.microsoft Attention with the spec's int32 [B, S] 0/1 mask_index as a graph input and as a
+// constant, without a bias or with empty optional inputs (#30919), and decomposed attention
+// written as Add(mask, scores), which must fuse with the mask rather than the scores.
+TEST_P(Test_ONNX_layers, Attention_MaskAndCommutativeFusion)
+{
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16 ||
+                      target == DNN_TARGET_OPENCL_FP16;
+    const double l1 = fp16 ? 1e-2 : 0, lInf = fp16 ? 5e-2 : 0;
+
+    testONNXModels("attention_mask_input", npy, l1, lInf, false, true, 2);
+    testONNXModels("attention_mask_const", npy, l1, lInf);
+    testONNXModels("attention_no_bias_mask", npy, l1, lInf, false, true, 2);
+    testONNXModels("attention_trailing_empty_mask", npy, l1, lInf);
+    testONNXModels("attention_no_bias", npy, l1, lInf);
+    testONNXModels("attention_empty_bias", npy, l1, lInf);
+    testONNXModels("attention_bert_mask_add_first", npy, l1, lInf, false, true, 2);
+
+    Net net = readNetFromONNX(_tf("models/attention_bert_mask_add_first.onnx"));
+    ASSERT_TRUE(net.getMainGraph());
+    int attnCount = 0;
+    for (const auto& l : net.getMainGraph()->prog())
+        if (l && l->type == "Attention")
+            ++attnCount;
+    EXPECT_EQ(1, attnCount) << "decomposed attention with Add(mask, scores) should fuse into Attention";
 }
 
 TEST_P(Test_ONNX_layers, Split)
@@ -4089,7 +4143,7 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     if (engine_forced == cv::dnn::ENGINE_ORT)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
-    Net net = readNetFromONNX(_tf("models/yolov8x.onnx", false));
+    Net net = readNetFromONNX(_tf("models/yolov8n.onnx", false));
     ASSERT_FALSE(net.empty());
     net.setPreferableBackend(backend);
     net.setPreferableTarget(target);

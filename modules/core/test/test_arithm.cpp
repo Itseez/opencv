@@ -1946,9 +1946,8 @@ TEST_P(ArithmMixedTest, accuracy)
             mask = cvtest::randomMat(rng, size, CV_8UC1, 0, 2, true);
         }
 
-        dst0 = cvtest::randomMat(rng, size, dstType, minval, maxval, false);
         dst = cvtest::randomMat(rng, size, dstType, minval, maxval, true);
-        cvtest::copy(dst, dst0);
+        cvtest::copy(dst, dst0);   // creates a continuous dst0 holding dst's initial content
 
         op->generateScalars(dstDepth, rng);
 
@@ -3299,6 +3298,30 @@ TEST(Core_Norm, NORM_L2SQR_16SC4_large)
     EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR));
 }
 
+TEST(Core_Norm, NORM_L2SQR_16S_min_value)
+{
+    // (-32768)^2 + (-32768)^2 does not fit into int32
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_16SC(cn), Scalar::all(SHRT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 32768.0 * 32768.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
+}
+
+TEST(Core_Norm, NORM_L2SQR_32S_min_value)
+{
+    // INT_MIN^2 + INT_MIN^2 does not fit into int64
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_32SC(cn), Scalar::all(INT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 2147483648.0 * 2147483648.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
+}
+
 // sum and mean on the fp8 depths, compared with the same values in CV_32F
 class Core_Sum_FP8 : public testing::TestWithParam< tuple<int, int, int> >
 {
@@ -3788,6 +3811,23 @@ TEST(Core_MeanStdDev, regression_multichannel)
         EXPECT_EQ(0, cv::norm(dst_m, ref_m, NORM_L1));
         EXPECT_EQ(0, cv::norm(dst_sd, ref_sd, NORM_L1));
     }
+}
+
+TEST(Core_MeanStdDev, bool_input)
+{
+    uchar src_buf[] = { 0, 1, 0, 255, 1, 0 };   // any non-zero byte means true
+    Mat src(1, 6, CV_Bool, src_buf);
+
+    EXPECT_EQ(0.5, cv::mean(src)[0]);
+
+    Scalar m, sd;
+    meanStdDev(src, m, sd);
+    EXPECT_EQ(0.5, m[0]);
+    EXPECT_EQ(0.5, sd[0]);
+
+    Mat mask(1, 6, CV_8U, Scalar(1));
+    EXPECT_THROW(cv::mean(src, mask), cv::Exception);
+    EXPECT_THROW(meanStdDev(src, m, sd, mask), cv::Exception);
 }
 
 // Related issue : https://github.com/opencv/opencv/issues/26861
@@ -4883,6 +4923,32 @@ TEST_P(Core_LUT, accuracy_multi2)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_LUT, testing::Combine( LutIdxType::all(), LutMatType::all()));
+
+// A 0D Mat holds one element and has no rows. LUT must handle it, and the result stays 0D.
+TEST(Core_LUT_0D, regression)
+{
+    uchar v8 = 7;
+    const Mat src8(0, nullptr, CV_8U, &v8);
+    Mat lut8(1, 256, CV_8U);
+    for (int i = 0; i < 256; i++)
+        lut8.at<uchar>(i) = (uchar)(255 - i);
+    Mat dst8;
+    ASSERT_NO_THROW(cv::LUT(src8, lut8, dst8));
+    EXPECT_EQ(0, dst8.dims);
+    EXPECT_EQ(CV_8U, dst8.type());
+    EXPECT_EQ(255 - 7, (int)*dst8.ptr<uchar>());
+
+    ushort v16 = 1000;
+    const Mat src16(0, nullptr, CV_16U, &v16);
+    Mat lut16(1, 65536, CV_16U);
+    for (int i = 0; i < 65536; i++)
+        lut16.at<ushort>(i) = (ushort)(65535 - i);
+    Mat dst16;
+    ASSERT_NO_THROW(cv::LUT(src16, lut16, dst16));
+    EXPECT_EQ(0, dst16.dims);
+    EXPECT_EQ(CV_16U, dst16.type());
+    EXPECT_EQ(65535 - 1000, (int)*dst16.ptr<ushort>());
+}
 
 CV_ENUM(MaskType, CV_8U, CV_8S, CV_Bool)
 typedef testing::TestWithParam<MaskType> Core_MaskTypeTest;
