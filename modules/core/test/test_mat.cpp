@@ -1280,6 +1280,37 @@ TEST(Core_Reduce, int8_signed_extremes)
         EXPECT_EQ(-128, res.at<schar>(0, 0));
     }
 }
+
+// The 2D reduce has no lookup-table kernels for these depths, so it hands them to the n-D path.
+TEST(Core_Reduce, new_depths_match_double_reference)
+{
+    const double vals[6] = { 1, 5, 2, 7, 0, 3 };
+    for (int depth : { CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S })
+    {
+        Mat src;
+        Mat(2, 3, CV_64F, (void*)vals).convertTo(src, depth);
+
+        for (int dim = 0; dim <= 1; dim++)
+        {
+            for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX })
+            {
+                SCOPED_TRACE(cv::format("depth=%d dim=%d op=%d", depth, dim, op));
+                const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
+                const int dtype = extrema ? depth : CV_64F;
+
+                Mat dst, wide, expected;
+                ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, dtype));
+                ASSERT_EQ(dst.type(), dtype);
+                src.convertTo(wide, CV_64F);
+                cv::reduce(wide, expected, dim, op, CV_64F);
+                dst.convertTo(dst, CV_64F);
+                EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-12);
+            }
+        }
+    }
+}
+
+
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
