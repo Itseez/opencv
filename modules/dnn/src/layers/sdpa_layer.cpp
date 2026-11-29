@@ -5,8 +5,14 @@
 // Third party copyrights are property of their respective owners.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
 #include "cpu_kernels/flash_attention.hpp"
+
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/sdpa.hpp"
+#endif
 
 namespace cv { namespace dnn {
 
@@ -21,8 +27,57 @@ public:
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (!netimpl_ || this->inputs.size() != 3 || this->outputs.size() != 1)
+                return false;
+            for (const Arg& a : this->inputs) {
+                const int t = netimpl_->argData(a).type;
+                if (t >= 0 && t != CV_32F)
+                    return false;
+            }
+            return true;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+    virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays) CV_OVERRIDE {
+        std::vector<Mat> inputs;
+        inputs_arr.getMatVector(inputs);
+        CV_CheckEQ(inputs.size(), 3u, "DNN/SDPA: expects Q, K^T, V");
+        const Mat& Q = inputs[0];
+        const Mat& V = inputs[2];
+        CV_CheckEQ(Q.dims, 4, "DNN/SDPA: Q must be 4D");
+        CV_CheckEQ(V.dims, 4, "DNN/SDPA: V must be 4D");
+        cuda_B = static_cast<size_t>(Q.size[0]);
+        cuda_H = static_cast<size_t>(Q.size[1]);
+        cuda_Sq = static_cast<size_t>(Q.size[2]);
+        cuda_D = static_cast<size_t>(Q.size[3]);
+        cuda_Skv = static_cast<size_t>(V.size[2]);
+        cuda_Dv = static_cast<size_t>(V.size[3]);
+    }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        cuda4dnn::SDPAConfiguration cfg;
+        cfg.batch_size = cuda_B;
+        cfg.num_heads = cuda_H;
+        cfg.seq_len_q = cuda_Sq;
+        cfg.seq_len_kv = cuda_Skv;
+        cfg.head_dim_qk = cuda_D;
+        cfg.head_dim_v = cuda_Dv;
+        cfg.scale = (scale > 0.f) ? (1.f / scale) : 1.f;
+        return make_cuda_node<cuda4dnn::SDPAOp>(preferableTarget, std::move(context->stream),
+                                                std::move(context->cublas_handle),
+                                                std::move(context->cudnn_handle), cfg);
+    }
+#endif
 
     virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
                                  const int requiredOutputs,
@@ -136,6 +191,7 @@ public:
 
 private:
     float scale;
+    size_t cuda_B = 0, cuda_H = 0, cuda_Sq = 0, cuda_Skv = 0, cuda_D = 0, cuda_Dv = 0;
     std::vector<unsigned char> flash_scratch;
 };
 
