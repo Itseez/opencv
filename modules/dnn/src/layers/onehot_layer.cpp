@@ -92,7 +92,6 @@ public:
     {
         CV_Assert(inputs.size() == 3);
         const MatShape& idxShape = inputs[0];
-        CV_Assert(!idxShape.empty());
 
         MatShape outShape;
         if (tryInferStaticOutputShape(idxShape, outShape))

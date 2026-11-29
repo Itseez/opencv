@@ -5632,6 +5632,64 @@ TEST(Layer_Test_OneHot, UInt16Values)
     EXPECT_EQ((int)out.at<uint16_t>(0, 1), 0);
 }
 
+TEST(Layer_Test_OneHot, ScalarIndices)
+{
+    LayerParams lp;
+    lp.type = "OneHot";
+    lp.name = "test_onehot_scalar";
+    lp.set("axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    int64_t idxVal = 2;
+    Mat indices(std::vector<int>{}, CV_64S, &idxVal);
+
+    int64_t depthVal = 4;
+    Mat depth(std::vector<int>{1}, CV_64S, &depthVal);
+
+    float valuesData[] = {0.0f, 1.0f};
+    Mat values(std::vector<int>{2}, CV_32F, valuesData);
+
+    std::vector<Mat> inputs = {indices, depth, values}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), MatShape({4}));
+    float expectedData[] = {0.0f, 0.0f, 1.0f, 0.0f};
+    Mat expected(std::vector<int>{4}, CV_32F, expectedData);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+}
+
+TEST(Layer_Test_OneHot, ScalarNegativeIndex)
+{
+    LayerParams lp;
+    lp.type = "OneHot";
+    lp.name = "test_onehot_scalar_neg";
+    lp.set("axis", 0);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    int64_t idxVal = -1;
+    Mat indices(std::vector<int>{}, CV_64S, &idxVal);
+
+    int64_t depthVal = 3;
+    Mat depth(std::vector<int>{1}, CV_64S, &depthVal);
+
+    float valuesData[] = {10.0f, 20.0f};
+    Mat values(std::vector<int>{2}, CV_32F, valuesData);
+
+    std::vector<Mat> inputs = {indices, depth, values}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), MatShape({3}));
+    float expectedData[] = {10.0f, 10.0f, 20.0f};
+    Mat expected(std::vector<int>{3}, CV_32F, expectedData);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+}
+
 typedef testing::TestWithParam<tuple<MatDepth, double> > Layer_Test_Clip_Unsigned;
 TEST_P(Layer_Test_Clip_Unsigned, MinOnly)
 {
