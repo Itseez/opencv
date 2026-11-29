@@ -4160,6 +4160,19 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     ASSERT_TRUE(layer);
 }
 
+TEST(Test_ONNX_importer, selu_opset5_defaults)
+{
+    Net net = readNetFromONNX(_tf("models/selu_opset5_defaults.onnx"), cv::dnn::ENGINE_OPENCV);
+    float values[] = {-2.f, -0.5f, 0.f, 0.125f, 1.f, 8.f};
+    Mat input(2, 3, CV_32F, values);
+    net.setInput(input);
+    Mat output = net.forward();
+    ASSERT_EQ(input.size(), output.size());
+    ASSERT_EQ(CV_32F, output.type());
+    EXPECT_NEAR(1.0507 * 1.6732 * std::expm1(-2.0), output.at<float>(0, 0), 1e-6);
+    EXPECT_NEAR(8.0 * 1.0507, output.at<float>(1, 2), 1e-6);
+}
+
 // A Resize node that carries only its data input makes the importer pick input
 // index 2 for "scales" (opset-11 layout) although the node holds index 0 only,
 // reading past the node's input list. roi/scales/sizes are optional in the

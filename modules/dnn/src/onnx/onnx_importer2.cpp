@@ -232,6 +232,7 @@ protected:
     void parseEinsum               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseElementWise          (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseElu                  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSelu                 (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseExpand               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseFlatten              (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseGather               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -1682,6 +1683,20 @@ void ONNXImporter2::parseLeakyRelu(LayerParams& layerParams, const opencv_onnx::
 void ONNXImporter2::parseRelu(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "ReLU";
+    addLayer(layerParams, node_proto);
+}
+
+void ONNXImporter2::parseSelu(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    const auto it = onnx_opset_map.find(str_domain_ai_onnx);
+    if (it != onnx_opset_map.end() && it->second >= 1 && it->second < 6)
+    {
+        // Selu-1 uses different default coefficients from Selu-6.
+        if (!layerParams.has("alpha"))
+            layerParams.set("alpha", 1.6732f);
+        if (!layerParams.has("gamma"))
+            layerParams.set("gamma", 1.0507f);
+    }
     addLayer(layerParams, node_proto);
 }
 
@@ -3690,6 +3705,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["LeakyRelu"] = &ONNXImporter2::parseLeakyRelu;
     dispatch["Relu"] = &ONNXImporter2::parseRelu;
     dispatch["Elu"] = &ONNXImporter2::parseElu;
+    dispatch["Selu"] = &ONNXImporter2::parseSelu;
     dispatch["Tanh"] = &ONNXImporter2::parseTanh;
     dispatch["Abs"] = &ONNXImporter2::parseAbs;
     dispatch["PRelu"] = &ONNXImporter2::parsePRelu;
@@ -3779,7 +3795,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     std::vector<std::string> simpleLayers {
         "Acos", "Acosh", "Asin", "Asinh", "Atan", "Atanh", "Ceil", "Celu", "Cos",
         "Cosh", "Erf", "Exp", "Floor", "HardSigmoid", "HardSwish",
-        "Identity", "Log", "Not", "Round", "Reciprocal", "Selu", "Sign", "Sigmoid", "Sin", "Sinh",
+        "Identity", "Log", "Not", "Round", "Reciprocal", "Sign", "Sigmoid", "Sin", "Sinh",
         "Softplus", "Softsign", "Shrink", "Sqrt", "Tan", "ThresholdedRelu", "GeluApproximation"
     };
     for (const auto& name : simpleLayers)
