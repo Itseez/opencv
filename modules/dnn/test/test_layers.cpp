@@ -767,7 +767,11 @@ TEST(Layer_LSTM2_Test_Accuracy_, CellOutputOnly)
 
     std::vector<Mat> outputs, internals;
     for (size_t i = 0; i < outShapes.size(); i++)
-        outputs.push_back(Mat(outShapes[i], outTypes[i]));
+    {
+        Mat out(outShapes[i], outTypes[i]);
+        out.setTo(0);
+        outputs.push_back(out);
+    }
     for (size_t i = 0; i < internalShapes.size(); i++)
         internals.push_back(Mat(internalShapes[i], internalTypes[i]));
 
