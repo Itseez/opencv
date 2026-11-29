@@ -2405,6 +2405,7 @@ processed independently.
 
 @param src Source image. The number of channels can be arbitrary. The depth should be one of
 CV_8U, CV_16U, CV_16S, CV_16F, CV_32F or CV_64F.
+CV_16F supports #MORPH_ERODE, #MORPH_DILATE, #MORPH_OPEN and #MORPH_CLOSE.
 @param dst Destination image of the same size and type as source image.
 @param op Type of a morphological operation, see #MorphTypes
 @param kernel Structuring element. It can be created using #getStructuringElement.

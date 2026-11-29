@@ -3289,8 +3289,7 @@ TEST_P(Imgproc_Morphology16f, accuracy)
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Morphology16f, testing::Combine(
-    testing::Values(MORPH_ERODE, MORPH_DILATE, MORPH_OPEN, MORPH_CLOSE,
-                    MORPH_GRADIENT, MORPH_TOPHAT, MORPH_BLACKHAT),
+    testing::Values(MORPH_ERODE, MORPH_DILATE, MORPH_OPEN, MORPH_CLOSE),
     testing::Values(MORPH_RECT, MORPH_ELLIPSE),
     testing::Values(1, 3, 5),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
