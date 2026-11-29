@@ -130,11 +130,23 @@ static bool parseSafetensorsHeader(const std::string& header_json,
         if (name == "__metadata__")
             continue;
         SafetensorsTensorInfo info;
-        info.dtype = (std::string)t["dtype"];
+        FileNode dtype_node = t["dtype"];
         FileNode shape_node = t["shape"];
+        FileNode off = t["data_offsets"];
+        // every tensor record must carry the three mandatory fields with the
+        // right types; a missing or malformed field would otherwise be read
+        // as zeros and silently produce a bogus shape or data span
+        if (!dtype_node.isString() || !shape_node.isSeq() ||
+            !off.isSeq() || off.size() != 2)
+        {
+            CV_LOG_ERROR(NULL, "DNN/Safetensors: tensor '" << name
+                         << "' must provide a string dtype, a shape sequence and a "
+                            "2-element data_offsets sequence");
+            return false;
+        }
+        info.dtype = (std::string)dtype_node;
         for (FileNodeIterator s = shape_node.begin(); s != shape_node.end(); ++s)
             info.shape.push_back((int64_t)(*s));
-        FileNode off = t["data_offsets"];
         info.data_start = (uint64_t)(int64_t)off[0];
         info.data_end   = (uint64_t)(int64_t)off[1];
         out[name] = info;
