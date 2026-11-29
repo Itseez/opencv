@@ -8,6 +8,7 @@
 
 #ifdef HAVE_CUDA
 #include "../op_cuda.hpp"
+#include "../cuda4dnn/csl/cublas_lt.hpp"
 #include "cpu_kernels/fusion_apply.hpp"
 #include "../cuda4dnn/primitives/activation.hpp"
 #include "../cuda4dnn/primitives/scale_shift.hpp"
@@ -50,6 +51,31 @@ inline bool cudaSupportsFusion(const PreparedFusion& fusion, int channels)
         return true;
     return (fusion.scaleBuf.empty() || (int)fusion.scaleBuf.total() == channels) &&
            (fusion.shiftBuf.empty() || (int)fusion.shiftBuf.total() == channels);
+}
+
+// Maps a fusible activation into a mathematically equivalent native cuBLASLt epilogue.
+// Returns the epilogue (including BIAS if hasBias is true) and sets absorbedActivation=true when
+// cuBLASLt handles the activation directly (caller may skip makeFusedCudaNode if the plan builds).
+inline cuda4dnn::csl::cublasLt::Epilogue cudaCublasLtEpilogue(
+    const PreparedFusion& fusion, bool hasBias, bool& absorbedActivation)
+{
+    using Epilogue = cuda4dnn::csl::cublasLt::Epilogue;
+    absorbedActivation = false;
+    if (fusion.expr && fusion.activationFn) {
+        const ActivationFunc fn = fusion.activationFn;
+        if (fn == getActivationFunc(ACTIV_RELU)) {
+            const float slope = fusion.activationParams.empty() ? 0.f : fusion.activationParams[0];
+            if (slope == 0.f) {
+                absorbedActivation = true;
+                return hasBias ? Epilogue::RELU_BIAS : Epilogue::RELU;
+            }
+        } else if (fn == getActivationFunc(ACTIV_GELU_APPROX)) {
+            // cuBLASLt GELU computes the tanh approximation, matching ACTIV_GELU_APPROX exactly.
+            absorbedActivation = true;
+            return hasBias ? Epilogue::GELU_BIAS : Epilogue::GELU;
+        }
+    }
+    return hasBias ? Epilogue::BIAS : Epilogue::NONE;
 }
 
 // the main node followed, on the same stream, by the CUDA form of the fused math

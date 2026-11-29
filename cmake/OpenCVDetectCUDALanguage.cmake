@@ -59,6 +59,9 @@ endif()
 
 if(WITH_CUBLAS)
   set(HAVE_CUBLAS 1)
+  if(NOT CUDA_VERSION VERSION_LESS 11.0 AND TARGET CUDA::cublasLt${CUDA_LIB_EXT})
+    set(HAVE_CUBLASLT 1)
+  endif()
 endif()
 
 if(WITH_CUDNN)
