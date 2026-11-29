@@ -43,6 +43,21 @@ inline void GetMaxScoreIndex(const std::vector<float>& scores, const float thres
         }
     }
 
+    // A stable score sort breaks ties by input position. Use the same total
+    // order for both selection and sorting, including ties across the cutoff.
+    if (top_k > 0 && score_index_vec.size() >= 256 &&
+        static_cast<size_t>(top_k) <= score_index_vec.size() / 4)
+    {
+        const auto better = [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        };
+        const auto middle = score_index_vec.begin() + top_k;
+        std::nth_element(score_index_vec.begin(), middle, score_index_vec.end(), better);
+        std::sort(score_index_vec.begin(), middle, better);
+        score_index_vec.resize(top_k);
+        return;
+    }
+
     // Sort the score pair according to the scores in descending order
     std::stable_sort(score_index_vec.begin(), score_index_vec.end(),
                      SortScorePairDescend<int>);

@@ -38,6 +38,26 @@ TEST(NMS, Accuracy)
         ASSERT_EQ(indices[i], ref_indices[i]);
 }
 
+TEST(NMS, TopKPreservesTieOrder)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 260; ++i)
+        boxes.emplace_back(2 * i, 0, 1, 1);
+    boxes[5] = boxes[6];
+
+    // Exactly 256 scores pass the threshold. Indices 4, 5 and 7 tie at the cutoff.
+    std::vector<float> scores(boxes.size(), 0.75f);
+    std::fill_n(scores.begin(), 4, 0.25f);
+    scores[6] = 0.9f;
+
+    std::vector<int> indices;
+    cv::dnn::NMSBoxes(boxes, scores, 0.25f, 0.5f, indices, 1.0f, 3);
+
+    // The top three candidates are 6, 4 and 5. Suppressing 5 must not admit 7.
+    const std::vector<int> expected = {6, 4};
+    EXPECT_EQ(expected, indices);
+}
+
 TEST(BatchedNMS, Accuracy)
 {
     //reference results obtained using tf.image.non_max_suppression with iou_threshold=0.5
