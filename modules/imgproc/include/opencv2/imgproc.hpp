@@ -2884,6 +2884,7 @@ In addiction, to calculate the original coordinate from a polar mapped coordinat
             - Add #WARP_POLAR_LINEAR to select linear polar mapping (default)
             - Add #WARP_POLAR_LOG to select semilog polar mapping
             - Add #WARP_INVERSE_MAP for reverse mapping.
+            - Add #WARP_FILL_OUTLIERS to fill all destination image pixels (outliers are set to zero). Without this flag, #BORDER_TRANSPARENT is used: outlier pixels in a pre-allocated `dst` of matching size and type are left unchanged, whereas a newly allocated or reallocated `dst` is zero-initialized.
 @note
 -  The function can not operate in-place.
 -  To calculate magnitude and angle in degrees #cartToPolar is used internally thus angles are measured from 0 to 360 with accuracy about 0.3 degrees.
