@@ -134,6 +134,7 @@ void registerCudaCommonExecs()
     CV_DNN_REGISTER_EXEC_CLASS(Asinh,               DNN_BACKEND_CUDA, CUDALegacyExec);
     CV_DNN_REGISTER_EXEC_CLASS(Atan,                DNN_BACKEND_CUDA, CUDALegacyExec);
     CV_DNN_REGISTER_EXEC_CLASS(Atanh,               DNN_BACKEND_CUDA, CUDALegacyExec);
+    CV_DNN_REGISTER_EXEC_CLASS(RotaryEmbedding,     DNN_BACKEND_CUDA, CUDALegacyExec);
 }
 
 

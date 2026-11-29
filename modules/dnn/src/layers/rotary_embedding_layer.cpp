@@ -3,10 +3,16 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/softmax.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
+
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/rotary_embedding.hpp"
+#endif
 
 namespace cv { namespace dnn {
 
@@ -195,8 +201,38 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (!netimpl_ || inputs.size() < 3 || inputs.size() > 4 || outputs.size() != 1 || !blobs.empty())
+                return false;
+            for (size_t i = 0; i < 3; ++i) {
+                const int t = netimpl_->argData(inputs[i]).type;
+                if (t >= 0 && t != CV_32F)
+                    return false;
+            }
+            if (inputs.size() == 4) {
+                const int t = netimpl_->argData(inputs[3]).type;
+                if (t >= 0 && t != CV_64S)
+                    return false;
+            }
+            return true;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        return make_cuda_node<cuda4dnn::RotaryEmbeddingOp>(
+            preferableTarget, std::move(context->stream),
+            num_heads, rotary_embedding_dim, interleaved, context->error_flag);
+    }
+#endif
 
     virtual void getTypes(const std::vector<MatType>& inputs,
                               const int requiredOutputs,
