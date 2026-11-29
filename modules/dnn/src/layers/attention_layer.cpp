@@ -197,7 +197,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void* context_,
-                              InputArrayOfArrays,
+                              InputArrayOfArrays inputs_arr,
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
@@ -210,6 +210,11 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         cfg.batch_size = batch_size;
         cfg.seq_len = seq_len;
         cfg.scale = scale;
+        if (inputs_arr.total() == 2) {
+            const MatShape maskShape = inputs_arr.shape(1);
+            for (int i = 0; i < maskShape.dims; i++)
+                cfg.mask_shape.push_back(maskShape[i]);
+        }
 
         return make_cuda_node<cuda4dnn::AttentionOp>(preferableTarget, std::move(context->stream),
                                                      std::move(context->cublas_handle),

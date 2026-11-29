@@ -146,6 +146,36 @@ TEST_P(Layer_AttentionTiledCUDA, MultiTileAccuracy)
     }
 }
 
+// The query tiles index the mask by its own axis sizes, so each must be 1 or the matching size of [B, H, S, S]
+TEST_P(Layer_AttentionTiledCUDA, MaskNotBroadcastable)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_CUDA)
+        throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
+
+    // 12 heads; S = 300 gives query tiles of 256 and 44 rows. Each bad axis of 2 is shorter than the axis it must
+    // match, so indexing the mask by it would read past the end of the mask
+    const int B = 3, S = 300, C = 192;
+    const std::string model = findDataFile("dnn/onnx/models/attention_seq_mask.onnx");
+    const Mat X({B, S, C}, CV_32F, Scalar(0.1f));
+    const std::pair<std::string, std::vector<int> > masks[] = {
+        {"batch", {2, 1, S, S}},
+        {"head", {1, 2, S, S}},
+        {"query", {1, 1, 2, S}},
+        {"key", {1, 1, S, 2}},
+    };
+    for (const auto& m : masks)
+    {
+        Net net = readNetFromONNX(model);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(X, "X");
+        net.setInput(Mat(m.second, CV_32F, Scalar(0.f)), "M");
+        EXPECT_THROW(net.forward(), cv::Exception) << m.first << " axis";
+    }
+}
+
 #ifdef HAVE_CUDA
 // The device memory one forward() keeps must stay well below the dense [B*H, S, S] score buffer. Free memory is
 // read device-wide, so every trial uses a fresh Net and is dropped if free memory moved for another reason.
