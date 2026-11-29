@@ -427,6 +427,10 @@ static bool ocl_transpose( InputArray _src, OutputArray _dst )
     int type = _src.type(), cn = CV_MAT_CN(type), depth = CV_MAT_DEPTH(type),
         rowsPerWI = dev.isIntel() ? 4 : 1;
 
+    // memopTypeToStr() has no OpenCL type for the other channel counts
+    if (cn != 1 && cn != 2 && cn != 3 && cn != 4 && cn != 8 && cn != 16)
+        return false;
+
     UMat src = _src.getUMat();
     _dst.create(src.cols, src.rows, type);
     UMat dst = _dst.getUMat();
@@ -526,7 +530,7 @@ void transpose( InputArray _src, OutputArray _dst )
     CV_INSTRUMENT_REGION();
 
     int type = _src.type(), esz = CV_ELEM_SIZE(type);
-    CV_Assert( _src.dims() <= 2 && esz <= 32 );
+    CV_Assert( _src.dims() <= 2 );
 
     if (accel_transpose(_src, _dst))
         return;
@@ -554,19 +558,25 @@ void transpose( InputArray _src, OutputArray _dst )
 
     CALL_HAL(transpose2d, cv_hal_transpose2d, src.data, src.step, dst.data, dst.step, src.cols, src.rows, esz);
 
-    if( dst.data == src.data )
+    TransposeFunc func = nd::getTransposeFunc(esz);
+    if( func )
     {
-        TransposeInplaceFunc func = transposeInplaceTab[esz];
-        CV_Assert( func != 0 );
-        CV_Assert( dst.cols == dst.rows );
-        func( dst.ptr(), dst.step, dst.rows );
+        if( dst.data == src.data )
+        {
+            // transposeInplaceTab has kernels for the same element sizes as transposeTab
+            CV_Assert( dst.cols == dst.rows );
+            CV_DbgAssert( transposeInplaceTab[esz] != 0 );
+            transposeInplaceTab[esz]( dst.ptr(), dst.step, dst.rows );
+        }
+        else
+            func( src.ptr(), src.step, dst.ptr(), dst.step, src.size() );
+        return;
     }
-    else
-    {
-        TransposeFunc func = transposeTab[esz];
-        CV_Assert( func != 0 );
-        func( src.ptr(), src.step, dst.ptr(), dst.step, src.size() );
-    }
+
+    // no kernel for this element size: use the generic copy, as transposeND does;
+    // it also handles the overlapping in-place case
+    const int order[] = { 1, 0 };
+    nd::copy(nd::permute(nd::viewOf(src), order), nd::viewOf(dst));
 }
 
 
@@ -591,7 +601,7 @@ void transpose(InputArray src_, const std::vector<int>& order, OutputArray dst_)
 
     // plain 2D transpose keeps using cv::transpose (HAL, in-place square case);
     // not for an empty input, which cv::transpose would answer by releasing dst
-    if (ndims == 2 && order[0] == 1 && !inp.empty() && nd::getTransposeFunc(inp.elemSize()))
+    if (ndims == 2 && order[0] == 1 && !inp.empty())
     {
         transpose(inp, dst_);
         return;
