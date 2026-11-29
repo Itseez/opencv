@@ -126,6 +126,60 @@ TEST(Geometry_ApproxPoly, distance_between_point_and_segment)
     ASSERT_EQ(result, expectedResult);
 }
 
+TEST(Geometry_ApproxPoly, removes_collinear_horizontal_point)
+{
+    const std::vector<Point> curve = {
+        {0, 0},
+        {5, 0},
+        {10, 0}
+    };
+    std::vector<Point> approx_curve;
+
+    approxPolyDP(curve, approx_curve, 0.1, false);
+
+    const std::vector<Point> expected = {
+        {0, 0},
+        {10, 0}
+    };
+    EXPECT_EQ(expected, approx_curve);
+}
+
+TEST(Geometry_ApproxPoly, removes_collinear_vertical_point)
+{
+    const std::vector<Point> curve = {
+        {0, 0},
+        {0, 5},
+        {0, 10}
+    };
+    std::vector<Point> approx_curve;
+
+    approxPolyDP(curve, approx_curve, 0.1, false);
+
+    const std::vector<Point> expected = {
+        {0, 0},
+        {0, 10}
+    };
+    EXPECT_EQ(expected, approx_curve);
+}
+
+TEST(Geometry_ApproxPoly, handles_repeated_points)
+{
+    const std::vector<Point> curve = {
+        {0, 0},
+        {0, 0},
+        {5, 0},
+        {10, 0},
+        {10, 0}
+    };
+    std::vector<Point> approx_curve;
+
+    EXPECT_NO_THROW(approxPolyDP(curve, approx_curve, 0.1, false));
+
+    ASSERT_EQ(2U, approx_curve.size());
+    EXPECT_EQ((Point{0, 0}), approx_curve.front());
+    EXPECT_EQ((Point{10, 0}), approx_curve.back());
+}
+
 struct ApproxPolyN: public testing::Test
 {
     void SetUp()
