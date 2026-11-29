@@ -1,9 +1,12 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html.
 #include "perf_precomp.hpp"
 
 namespace opencv_test
 {
 
-CV_ENUM(NPRFlags, 1, 2)
+CV_ENUM(NPRFlags, RECURS_FILTER, NORMCONV_FILTER)
 
 typedef tuple<Size, NPRFlags> Size_NPRFlags_t;
 typedef perf::TestBaseWithParam<Size_NPRFlags_t> Perf_EdgePreserving;

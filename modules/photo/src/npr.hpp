@@ -110,13 +110,12 @@ void Domain_Filter::getGradientx( const Mat &img, Mat &gx)
     int channel = img.channels();
 
     for(int i=0;i<h;i++)
-    {
-        const float* src = img.ptr<float>(i);
-        float* dst = gx.ptr<float>(i);
         for(int j=0;j<w;j++)
             for(int c=0;c<channel;++c)
-                dst[j*channel+c] = src[(j+1)*channel+c] - src[j*channel+c];
-    }
+            {
+                gx.at<float>(i,j*channel+c) =
+                    img.at<float>(i,(j+1)*channel+c) - img.at<float>(i,j*channel+c);
+            }
 }
 
 void Domain_Filter::getGradienty( const Mat &img, Mat &gy)
@@ -126,14 +125,13 @@ void Domain_Filter::getGradienty( const Mat &img, Mat &gy)
     int channel = img.channels();
 
     for(int i=0;i<h;i++)
-    {
-        const float* src0 = img.ptr<float>(i);
-        const float* src1 = img.ptr<float>(i+1);
-        float* dst = gy.ptr<float>(i);
         for(int j=0;j<w;j++)
             for(int c=0;c<channel;++c)
-                dst[j*channel+c] = src1[j*channel+c] - src0[j*channel+c];
-    }
+            {
+                gy.at<float>(i,j*channel+c) =
+                    img.at<float>(i+1,j*channel+c) - img.at<float>(i,j*channel+c);
+
+            }
 }
 
 void Domain_Filter::find_magnitude(Mat &img, Mat &mag)
@@ -227,86 +225,80 @@ void Domain_Filter::compute_boxfilter(Mat &output, Mat &hz, Mat &psketch, float 
     lower_idx = Mat::zeros(h,w,CV_32FC1);
     upper_idx = Mat::zeros(h,w,CV_32FC1);
 
-    std::vector<float> domain_row_buf(w+1);
-    std::vector<float> lower_pos_row(w);
-    std::vector<float> upper_pos_row(w);
-    std::vector<float> temp_lower_idx(w);
-    std::vector<float> temp_upper_idx(w);
+    parallel_for_(Range(0, h), [&](const Range& range) {
+        std::vector<float> domain_row_buf(w+1);
+        std::vector<float> temp_lower_idx(w);
+        std::vector<float> temp_upper_idx(w);
 
-    for(int i=0;i<h;i++)
-    {
-        const float* hzRow = hz.ptr<float>(i);
-        const float* lpRow = lower_pos.ptr<float>(i);
-        const float* upRow = upper_pos.ptr<float>(i);
-        float* liRow = lower_idx.ptr<float>(i);
-        float* uiRow = upper_idx.ptr<float>(i);
-
-        for(int j=0;j<w;j++)
-            domain_row_buf[j] = hzRow[j];
-        domain_row_buf[w] = (float) myinf;
-
-        for(int j=0;j<w;j++)
+        for(int i = range.start; i < range.end; i++)
         {
-            lower_pos_row[j] = lpRow[j];
-            upper_pos_row[j] = upRow[j];
-        }
+            const float* hzRow = hz.ptr<float>(i);
+            const float* lower_pos_row = lower_pos.ptr<float>(i);
+            const float* upper_pos_row = upper_pos.ptr<float>(i);
+            float* liRow = lower_idx.ptr<float>(i);
+            float* uiRow = upper_idx.ptr<float>(i);
 
-        std::fill(temp_lower_idx.begin(), temp_lower_idx.end(), 0.0f);
-        std::fill(temp_upper_idx.begin(), temp_upper_idx.end(), 0.0f);
+            for(int j=0;j<w;j++)
+                domain_row_buf[j] = hzRow[j];
+            domain_row_buf[w] = (float) myinf;
 
-        for(int j=0;j<w;j++)
-        {
-            if(domain_row_buf[j] > lower_pos_row[0])
+            temp_lower_idx[0] = 0.0f;
+            temp_upper_idx[0] = 0.0f;
+
+            for(int j=0;j<w;j++)
             {
-                temp_lower_idx[0] = (float) j;
-                break;
-            }
-        }
-        for(int j=0;j<w;j++)
-        {
-            if(domain_row_buf[j] > upper_pos_row[0])
-            {
-                temp_upper_idx[0] = (float) j;
-                break;
-            }
-        }
-
-        int temp_val = 0;
-        for(int j=1;j<w;j++)
-        {
-            int count=0;
-            for(int k=(int) temp_lower_idx[j-1];k<w+1;k++)
-            {
-                if(domain_row_buf[k] > lower_pos_row[j])
+                if(domain_row_buf[j] > lower_pos_row[0])
                 {
-                    temp_val = count;
+                    temp_lower_idx[0] = (float) j;
                     break;
                 }
-                count++;
             }
-
-            temp_lower_idx[j] = temp_lower_idx[j-1] + temp_val;
-
-            count = 0;
-            for(int k=(int) temp_upper_idx[j-1];k<w+1;k++)
+            for(int j=0;j<w;j++)
             {
-                if(domain_row_buf[k] > upper_pos_row[j])
+                if(domain_row_buf[j] > upper_pos_row[0])
                 {
-                    temp_val = count;
+                    temp_upper_idx[0] = (float) j;
                     break;
                 }
-                count++;
             }
 
-            temp_upper_idx[j] = temp_upper_idx[j-1] + temp_val;
-        }
+            int temp_val = 0;
+            for(int j=1;j<w;j++)
+            {
+                int count=0;
+                for(int k=(int) temp_lower_idx[j-1];k<w+1;k++)
+                {
+                    if(domain_row_buf[k] > lower_pos_row[j])
+                    {
+                        temp_val = count;
+                        break;
+                    }
+                    count++;
+                }
 
-        for(int j=0;j<w;j++)
-        {
-            liRow[j] = temp_lower_idx[j] + 1;
-            uiRow[j] = temp_upper_idx[j] + 1;
+                temp_lower_idx[j] = temp_lower_idx[j-1] + temp_val;
+
+                count = 0;
+                for(int k=(int) temp_upper_idx[j-1];k<w+1;k++)
+                {
+                    if(domain_row_buf[k] > upper_pos_row[j])
+                    {
+                        temp_val = count;
+                        break;
+                    }
+                    count++;
+                }
+
+                temp_upper_idx[j] = temp_upper_idx[j-1] + temp_val;
+            }
+
+            for(int j=0;j<w;j++)
+            {
+                liRow[j] = temp_lower_idx[j] + 1;
+                uiRow[j] = temp_upper_idx[j] + 1;
+            }
         }
-    }
+    });
     psketch = upper_idx - lower_idx;
 }
 
@@ -335,41 +327,19 @@ void Domain_Filter::compute_NCfilter(Mat &output, Mat &hz, Mat &psketch, float r
     Mat final = Mat::zeros(h,w,CV_32FC3);
 
     // Compute the box filter using a summed area table.
-    int hw1 = h * (w+1);
-    for(int c=0;c<channel;c++)
+    for(int i=0;i<h;i++)
     {
-        int channel_offset = c * hw1;
-
-        for(int i=0;i<h;i++)
+        const float* liRow = lower_idx.ptr<float>(i);
+        const float* uiRow = upper_idx.ptr<float>(i);
+        const float* bfRow = box_filter.ptr<float>(i);
+        float* finRow = final.ptr<float>(i);
+        for(int j=0;j<w;j++)
         {
-            const float* liRow  = lower_idx.ptr<float>(i);
-            const float* uiRow  = upper_idx.ptr<float>(i);
-            float* finRow = final.ptr<float>(i);
-            int row_idx = i + 1;
-
-            for(int j=0;j<w;j++)
-            {
-                int aval = channel_offset + ((int)liRow[j] - 1) * h + row_idx;
-                int bval = channel_offset + ((int)uiRow[j] - 1) * h + row_idx;
-
-                int r   = bval / hw1;
-                int rem = bval - r * hw1;
-                int q   = rem / h;
-                int p   = rem - q * h;
-                if(q==0) { p=h; q=w; r=r-1; }
-                if(p==0) { p=h; q=q-1; }
-
-                int r1   = aval / hw1;
-                int rem1 = aval - r1 * hw1;
-                int q1   = rem1 / h;
-                int p1   = rem1 - q1 * h;
-                if(p1==0) { p1=h; q1=q1-1; }
-
-                const float* bfp  = box_filter.ptr<float>(p-1);
-                const float* bfp1 = box_filter.ptr<float>(p1-1);
-                float denom = uiRow[j] - liRow[j];
-                finRow[j*channel+2-c] = (bfp[q*channel+(2-r)] - bfp1[q1*channel+(2-r1)]) / denom;
-            }
+            const int q = (int) uiRow[j] - 1;
+            const int q1 = (int) liRow[j] - 1;
+            const float denom = uiRow[j] - liRow[j];
+            for(int c=0;c<channel;c++)
+                finRow[j*channel+c] = (bfRow[q*channel+c] - bfRow[q1*channel+c]) / denom;
         }
     }
 
