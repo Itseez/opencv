@@ -798,8 +798,8 @@ static bool ocl_morphOp(InputArray _src, OutputArray _dst, InputArray _kernel,
     Size ksize = !kernel.empty() ? kernel.size() : Size(3, 3), ssize = _src.size();
 
     bool doubleSupport = dev.doubleFPConfig() > 0;
-    // ocl::typeToStr() has no mapping for CV_Bool, so fall back to the CPU path
-    if ((depth == CV_64F && !doubleSupport) || borderType != BORDER_CONSTANT || depth == CV_Bool)
+    // ocl::typeToStr() has no mapping for CV_Bool, and no kernel handles CV_16F, so fall back to the CPU path
+    if ((depth == CV_64F && !doubleSupport) || borderType != BORDER_CONSTANT || depth == CV_Bool || depth == CV_16F)
         return false;
 
     bool haveExtraMat = !_extraMat.empty();
