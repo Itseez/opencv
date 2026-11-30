@@ -506,7 +506,7 @@ static Point2d weightedCentroid(InputArray _src, cv::Point peakLocation, cv::Siz
     if(response)
         *response = sumIntensity;
 
-    if (!std::isfinite(sumIntensity))
+    if (!std::isfinite(sumIntensity) || sumIntensity < 0.0)
         return peakLocation;
     if (sumIntensity == 0.0)
     {

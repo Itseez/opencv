@@ -303,6 +303,19 @@ TEST_P(Imgproc_PhaseCorrelatorTest_Refinement, signed_centroid_stays_local)
     EXPECT_LT(cv::norm(shift - expected), 0.75);
 }
 
+TEST_P(Imgproc_PhaseCorrelatorTest_Refinement, negative_weight_falls_back_to_peak)
+{
+    const Point2d expected(3.25, -2);
+    const Mat src = phaseCorrelationPattern(GetParam(), 13, 17, Point2d());
+    const Mat dst = phaseCorrelationPattern(GetParam(), 13, 17, expected);
+    double response = 0;
+    const Point2d shift = phaseCorrelate(src, dst, noArray(), &response);
+    // The sampled shift is (3, -2). The signed centroid moves away from
+    // the true shift by about 1.47 pixels, within the two-pixel radius.
+    EXPECT_EQ(Point2d(3, -2), shift);
+    EXPECT_NEAR(-0.0986, response, 1e-4);
+}
+
 TEST_P(Imgproc_PhaseCorrelatorTest_Refinement, weak_integer_shift)
 {
     const int type = GetParam();
