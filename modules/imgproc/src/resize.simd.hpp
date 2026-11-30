@@ -3164,7 +3164,7 @@ static void area_hpass_32f(float* D, const float* S, const AreaXPlan& p, int cn)
             for( int t = 0; t < p.cnt[e]; t++ )
             {
                 const size_t o = (size_t)t * width + e;
-                acc = v_muladd(v_load(S + p.idx[o]), v_setall_f32(p.w[o]), acc);
+                acc = v_add(acc, v_mul(v_load(S + p.idx[o]), v_setall_f32(p.w[o])));
             }
             v_store(D + e, acc);
         }
@@ -3183,7 +3183,7 @@ static void area_hpass_32f(float* D, const float* S, const AreaXPlan& p, int cn)
                 const size_t o = (size_t)t * width + e;
                 const v_float32 s = vx_lut(S, p.idx + o);
                 const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), cnt));
-                acc = v_select(m, v_muladd(s, vx_load(p.w + o), acc), acc);
+                acc = v_select(m, v_add(acc, v_mul(s, vx_load(p.w + o))), acc);
             }
             v_store(D + e, acc);
         }
