@@ -193,8 +193,8 @@ void launch_eltwise_op_bcast(
             array<size_type, Rank> xS, yS;
             for (std::size_t j = 0; j + 1 < Rank; ++j) {
                 outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                xS[j] = xb_last ? inStride1[j] : (inStride1[j] / V);
-                yS[j] = yb_last ? inStride2[j] : (inStride2[j] / V);
+                xS[j] = static_cast<size_type>(xb_last ? inStride1[j] : (inStride1[j] / V));
+                yS[j] = static_cast<size_type>(yb_last ? inStride2[j] : (inStride2[j] / V));
             }
             outDm[Rank - 1] = fast_divmod(1);
             xS[Rank - 1] = 1;

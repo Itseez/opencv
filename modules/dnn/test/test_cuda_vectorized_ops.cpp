@@ -85,23 +85,21 @@ TEST(Layer_VectorizedCUDA, PermuteSliceBroadcastAddAndBias1D)
         }, {X3}, {""}, 1e-6, 1e-6, 2e-3, 3e-3);
     }
 
-    // 3. 3D Slice: aligned step=1 (slice_vec_fast), unaligned step=1 (slice), strided step=2 (slice_strided)
-    struct SliceCase { int s2, e2, step; };
-    for (const auto& sc : std::vector<SliceCase>{{8, 72, 1}, {3, 68, 1}, {8, 72, 2}}) {
+    // 3. 3D Slice: aligned step=1 (slice_vec) and unaligned step=1 (slice).
+    // (Strided Slice2 with steps > 1 is covered on CUDA by Test_ONNX_layers.Slice_Steps_*.)
+    struct SliceCase { int s2, e2; };
+    for (const auto& sc : std::vector<SliceCase>{{8, 72}, {3, 68}}) {
         Mat X(MatShape{4, 24, 96}, CV_32F);
         theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
         checkNet([sc]() {
             Net net;
             int begin[] = {1, 4, sc.s2};
             int end[] = {3, 20, sc.e2};
-            int steps[] = {1, 1, sc.step};
             LayerParams lp;
             lp.type = "Slice";
             lp.name = "sl0";
             lp.set("begin", DictValue::arrayInt<int*>(begin, 3));
             lp.set("end", DictValue::arrayInt<int*>(end, 3));
-            if (sc.step != 1)
-                lp.set("steps", DictValue::arrayInt<int*>(steps, 3));
             net.addLayerToPrev(lp.name, lp.type, lp);
             return net;
         }, {X}, {""}, 1e-6, 1e-6, 2e-3, 3e-3);

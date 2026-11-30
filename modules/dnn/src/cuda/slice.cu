@@ -55,7 +55,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         }
 
         template <class T, std::size_t V, std::size_t Rank>
-        __global__ void slice_vec_fast(
+        __global__ void slice_vec(
             T* output, array<fast_divmod, Rank> out_dm,
             const T* input, array<size_type, Rank> in_strides_v, array<index_type, Rank> in_offset,
             int total_vecs)
@@ -133,14 +133,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 array<index_type, Rank> inOff_v;
                 for (std::size_t j = 0; j + 1 < Rank; ++j) {
                     outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                    inS_v[j] = inStride[j] / V;
-                    inOff_v[j] = inOffset[j];
+                    inS_v[j] = static_cast<size_type>(inStride[j] / V);
+                    inOff_v[j] = static_cast<index_type>(inOffset[j]);
                 }
                 outDm[Rank - 1] = fast_divmod(1);
                 inS_v[Rank - 1] = 1;
-                inOff_v[Rank - 1] = inOffset[Rank - 1] / V;
+                inOff_v[Rank - 1] = static_cast<index_type>(inOffset[Rank - 1] / V);
                 const int total_vecs = static_cast<int>(total_elems / V);
-                auto kernel = raw::slice_vec_fast<T, V, Rank>;
+                auto kernel = raw::slice_vec<T, V, Rank>;
                 auto policy = make_policy(kernel, total_vecs, 0, stream);
                 launch_kernel(kernel, policy, output.data().get(), outDm, input.data().get(), inS_v, inOff_v, total_vecs);
                 return;

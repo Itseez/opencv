@@ -10,14 +10,14 @@ namespace opencv_test {
 #ifdef HAVE_CUDA
 namespace {
 
-static Net makePermuteChainNet(const std::vector<int>& order, int depth)
+Net makePermuteChainNet(const std::vector<int>& order, int depth)
 {
     Net net;
     for (int i = 0; i < depth; ++i) {
         LayerParams lp;
         lp.name = cv::format("perm%d", i);
         lp.type = "Permute";
-        lp.set("order", DictValue::arrayInt<const int*>(order.data(), order.size()));
+        lp.set("order", DictValue::arrayInt<const int*>(order.data(), static_cast<int>(order.size())));
         net.addLayerToPrev(lp.name, lp.type, lp);
 
         LayerParams rp;
@@ -28,7 +28,7 @@ static Net makePermuteChainNet(const std::vector<int>& order, int depth)
     return net;
 }
 
-static Net makeBroadcastAddChainNet(int depth)
+Net makeBroadcastAddChainNet(int depth)
 {
     Net net;
     for (int i = 0; i < depth; ++i) {
@@ -43,7 +43,7 @@ static Net makeBroadcastAddChainNet(int depth)
     return net;
 }
 
-static Net makeSliceChainNet(int B, int S, int C_out, int depth)
+Net makeSliceChainNet(int B, int S, int C_out, int depth)
 {
     const int C_in = C_out + depth * 8;
     Net net;
@@ -60,16 +60,16 @@ static Net makeSliceChainNet(int B, int S, int C_out, int depth)
     return net;
 }
 
-} // anonymous namespace
-
-typedef TestBaseWithParam<Target> Layer_VectorizedCUDA_Perf;
-
-static void requireCudaTargetV(Target target)
+void requireCudaTargetV(Target target)
 {
     const auto targets = getAvailableTargets(DNN_BACKEND_CUDA);
     if (std::find(targets.begin(), targets.end(), target) == targets.end())
         throw SkipTestException("Requested CUDA DNN target is not available");
 }
+
+} // anonymous namespace
+
+typedef TestBaseWithParam<Target> Layer_VectorizedCUDA_Perf;
 
 PERF_TEST_P_(Layer_VectorizedCUDA_Perf, Transpose4DChain)
 {

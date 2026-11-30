@@ -199,7 +199,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 array<size_type, Rank> inS_v;
                 for (std::size_t j = 0; j + 1 < Rank; ++j) {
                     outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                    inS_v[j] = inStride[j] / V;
+                    inS_v[j] = static_cast<size_type>(inStride[j] / V);
                 }
                 outDm[Rank - 1] = fast_divmod(1);
                 inS_v[Rank - 1] = 1;

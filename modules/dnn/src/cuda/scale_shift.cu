@@ -117,6 +117,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const T* weights, const T* bias,
             int rows, int cols_vec)
         {
+            static_assert(HasWeights || HasBias, "scale_shift_inner1_vec requires weights or bias");
             using vector_type = get_vector_type_t<T, N>;
             const int vc = blockIdx.x * blockDim.x + threadIdx.x;
             if (vc >= cols_vec)
