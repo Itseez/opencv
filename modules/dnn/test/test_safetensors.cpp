@@ -347,34 +347,56 @@ TEST(Test_Safetensors, malformed_header_raises)
     const std::string weightsPath = cv::tempfile("opencv_test_safetensors_malformed.safetensors");
 
     {
-        // tensor record without the mandatory "data_offsets" field
-        std::ostringstream header;
-        header << "{\"w\": {\"dtype\": \"F32\", \"shape\": [1]}}";
-        std::string headerStr = header.str();
-        while (headerStr.size() % 8 != 0)
-            headerStr += ' ';
-        std::ofstream wf(weightsPath.c_str(), std::ios::binary);
-        ASSERT_TRUE(wf.is_open());
-        uint64_t headerLen = headerStr.size();
-        wf.write(reinterpret_cast<const char*>(&headerLen), 8);
-        wf.write(headerStr.data(), headerLen);
-        const float dummy = 1.f;
-        wf.write(reinterpret_cast<const char*>(&dummy), sizeof(dummy));
-    }
-    {
         std::ofstream gf(graphPath.c_str(), std::ios::binary);
         gf << makeGraphJson();
     }
 
-    try
+    // Writes a weights file made of the given header JSON and a 4-byte
+    // payload, then returns true when readNetFromSafetensors() accepts it.
+    auto writeWeightsAndLoad = [&](const char* headerJson) -> bool
     {
-        EXPECT_ANY_THROW(cv::dnn::readNetFromSafetensors(graphPath, weightsPath, cv::dnn::ENGINE_OPENCV));
-    }
-    catch (const Exception& e)
+        std::string headerStr = headerJson;
+        while (headerStr.size() % 8 != 0)
+            headerStr += ' ';
+        {
+            std::ofstream wf(weightsPath.c_str(), std::ios::binary);
+            if (!wf.is_open())
+                return false;
+            const uint64_t headerLen = headerStr.size();
+            wf.write(reinterpret_cast<const char*>(&headerLen), 8);
+            wf.write(headerStr.data(), headerLen);
+            const float dummy = 1.f;
+            wf.write(reinterpret_cast<const char*>(&dummy), sizeof(dummy));
+        }
+        try
+        {
+            cv::dnn::readNetFromSafetensors(graphPath, weightsPath, cv::dnn::ENGINE_OPENCV);
+            return true;
+        }
+        catch (const Exception& e)
+        {
+            if (missingProtobuf(e))
+                throw SkipTestException("OpenCV built without Protobuf");
+            return false;
+        }
+    };
+
+    // control: a schema-valid single-tensor header is accepted, so the
+    // rejections below can only come from the header validation
+    ASSERT_TRUE(writeWeightsAndLoad("{\"w\": {\"dtype\": \"F32\", \"shape\": [1], \"data_offsets\": [0, 4]}}"));
+
+    // every header below violates the safetensors schema: a mandatory field
+    // is missing, or a shape / data_offsets member is real-valued instead of
+    // an integer
+    static const char* const badHeaders[] = {
+        "{\"w\": {\"dtype\": \"F32\", \"shape\": [1]}}",
+        "{\"w\": {\"dtype\": \"F32\", \"shape\": [1.4], \"data_offsets\": [0, 4]}}",
+        "{\"w\": {\"dtype\": \"F32\", \"shape\": [1], \"data_offsets\": [0.5, 4.5]}}",
+    };
+    for (size_t i = 0; i < sizeof(badHeaders) / sizeof(badHeaders[0]); ++i)
     {
-        if (missingProtobuf(e))
-            throw SkipTestException("OpenCV built without Protobuf");
-        throw;
+        EXPECT_FALSE(writeWeightsAndLoad(badHeaders[i]))
+            << "malformed header #" << i << " was accepted: " << badHeaders[i];
     }
 
     std::remove(graphPath.c_str());

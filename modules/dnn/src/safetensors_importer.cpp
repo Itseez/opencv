@@ -111,6 +111,17 @@ struct SafetensorsTensorInfo {
     uint64_t data_end = 0;
 };
 
+// True when every member of the sequence node is an integer value.
+static bool isIntSequence(const FileNode& node)
+{
+    for (FileNodeIterator it = node.begin(); it != node.end(); ++it)
+    {
+        if (!(*it).isInt())
+            return false;
+    }
+    return true;
+}
+
 // Parse safetensors header JSON using cv::FileStorage (memory mode).
 // Returns false on failure.
 static bool parseSafetensorsHeader(const std::string& header_json,
@@ -142,6 +153,15 @@ static bool parseSafetensorsHeader(const std::string& header_json,
             CV_LOG_ERROR(NULL, "DNN/Safetensors: tensor '" << name
                          << "' must provide a string dtype, a shape sequence and a "
                             "2-element data_offsets sequence");
+            return false;
+        }
+        // the schema also requires every shape and data_offsets member to be
+        // an integer; a real-valued member would otherwise be rounded by the
+        // conversions below and accepted as a different shape or span
+        if (!isIntSequence(shape_node) || !isIntSequence(off))
+        {
+            CV_LOG_ERROR(NULL, "DNN/Safetensors: tensor '" << name
+                         << "' has a non-integer shape or data_offsets entry");
             return false;
         }
         info.dtype = (std::string)dtype_node;
