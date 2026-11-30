@@ -97,6 +97,19 @@ struct BlurTiledWork
     int kxn, kyn;
 };
 
+/** @brief What a pass's selection knows of the work (Workload::detail): its taps. */
+struct BlurPassWork
+{
+    int taps;
+};
+
+/** @brief What the choice of algorithm knows of the work (Workload::detail): the taps, and whether the output is the
+input's buffer, which the tiled pass cannot write. */
+struct GaussianBlurWork
+{
+    int kxn, kyn, inPlace;
+};
+
 /** @brief The tiled pass as selection and its launch see it: a block filters a tile of blockDim.x * PX x blockDim.y * PY
 output pixels. It keeps the tile's rows, filtered along x, in dynamic shared memory, with as many rows above and below
 as the y taps reach, in the depth of the row buffer (CV_16U for CV_8U, else 32 bits). */

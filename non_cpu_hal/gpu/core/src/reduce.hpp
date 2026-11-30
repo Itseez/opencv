@@ -46,10 +46,11 @@ struct ReduceArgs
     float scale;
 };
 
-/** @brief What reduce's selection knows of the work (Workload::detail). */
+/** @brief What reduce's selection knows of the work (Workload::detail): the direction, the operation and the length
+reduced into each output element. */
 struct ReduceWork
 {
-    int dim, op;
+    int dim, op, length;
 };
 
 /** @brief reduce as selection and its launch see it: an output element per thread of 1-D blocks, or per block with

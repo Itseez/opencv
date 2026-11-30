@@ -78,7 +78,7 @@ import cv2 # variables set after this may not have effect
 | OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT | num | 1 << 30 | bytes of freed memory a `cv::accel` device that shares host memory (integrated GPU) keeps for reuse, 0 to free at once |
 | OPENCV_ACCEL_CUDA_TUNING | string | | how the `cv::accel` CUDA kernels are launched, `kernel[@type]:key=value,...;...` (see the non-CPU HAL documentation) |
 | OPENCV_ACCEL_HIP_TUNING | string | | the same for the HIP kernels |
-| OPENCV_ACCEL_CUDA_POLICY | string | | the selection policy of the `cv::accel` CUDA kernels where no tuning applies, `name[:config]` (`default`, `table:<tuning>`) |
+| OPENCV_ACCEL_CUDA_POLICY | string | | the selection policy of the `cv::accel` CUDA kernels where no tuning applies, `name[:config]` (`default`, `table:<tuning>`, `heuristic[:settings]`) |
 | OPENCV_ACCEL_HIP_POLICY | string | | the same for the HIP kernels |
 | OPENCV_KMEANS_PARALLEL_GRANULARITY | num | 1000 | tune algorithm parallel work distribution parameter `parallel_for_(..., ..., ..., granularity)` |
 | OPENCV_DUMP_ERRORS | bool | true (Debug or Android), false (others) | print extra information on exception (log to Android) |

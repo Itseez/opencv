@@ -94,6 +94,7 @@ struct Workload
 {
     int rows = 0, cols = 0, type = -1;
     const void* detail = 0;
+    int detailBytes = 0;        // sizeof(*detail), so selection can tell two works apart; 0 when unknown
 };
 
 /** @brief The derived parameters of a launch: its grid and block, and its dynamic shared memory per block. */

@@ -13,6 +13,8 @@
 #include <climits>
 #include <tuple>
 
+#include "heuristic/cost.hpp"
+
 namespace cv { namespace accel { namespace CV_GPU_NS {
 
 namespace {
@@ -29,11 +31,12 @@ struct DeviceInfo
     std::string arch;                   // "sm_89", "gfx1151"
     int computeMajor = 0, computeMinor = 0;
     int computeUnits = 0;               // multiprocessors or compute units
+    int clockKHz = 0;                   // the peak clock of the compute units
     int warpSize = 32;
     int maxThreadsPerBlock = MAX_BLOCK_THREADS;
     int maxBlock[3] = { MAX_BLOCK_THREADS, MAX_BLOCK_THREADS, 64 };
     int maxGrid[3] = { INT_MAX, 65535, 65535 };
-    int maxThreadsPerComputeUnit = 0;
+    int maxThreadsPerComputeUnit = 0, maxBlocksPerComputeUnit = 0;
     int registersPerBlock = 0, registersPerComputeUnit = 0;
     size_t sharedMemPerBlock = 0, sharedMemPerComputeUnit = 0;
     size_t totalMemory = 0, l2CacheBytes = 0;
@@ -60,6 +63,19 @@ struct TunableKernel
     bool (*accepts)(const kernels::KernelChoice& c, const DeviceInfo& d, const kernels::Workload& w) = 0;
     //! the temporary device memory a launch needs, NULL when none
     size_t (*workspace)(const kernels::KernelChoice& c, const kernels::Workload& w) = 0;
+
+    // what the selection heuristic (heuristic/policy.hpp) knows of the kernel; it leaves a kernel without them alone
+
+    //! the work of variant @p id launched as @p l, shaped @p s, for @p w on @p d
+    KernelCost (*cost)(int id, const kernels::Workload& w, const kernels::LaunchConfig& l,
+                       const kernels::LaunchShape& s, const DeviceInfo& d) = 0;
+    //! the run-time configurations worth pricing for @p w on @p d, at most @p capacity into @p out; how many
+    int (*candidates)(const DeviceInfo& d, const kernels::Workload& w, kernels::LaunchConfig* out, int capacity) = 0;
+    //! for a choice of algorithm, which launches nothing itself: what algorithm @p id runs for @p w, false when it
+    //! cannot run it
+    bool (*plan)(int id, const kernels::Workload& w, AlgorithmPlan& out) = 0;
+    //! whether variants @p a and @p b compute the same results, NULL when all do
+    bool (*sameResults)(int a, int b) = 0;
 };
 
 template<typename Variants>
@@ -532,8 +548,8 @@ public:
         const TuningTable::Entry* e = t.manual ? t.manual->find(k, w.type, device) : 0;
         if (e)
         {
-            const std::string why = invalid(k, e->choice, d, w);
-            if (!why.empty())
+            std::string why;
+            if (!valid(k, e->choice, d, w, &why))
                 tuningError(k.name, why + " on " + d.name);
             CV_LOG_DEBUG(NULL, "accel(" CV_GPU_RUNTIME "): " << describeChoice(k, e->choice) << " on " << d.name
                          << ", tuned");
@@ -545,8 +561,8 @@ public:
             kernels::KernelChoice c = k.defaults;
             if (t.policy->choose(k, d, w, c))
             {
-                const std::string why = invalid(k, c, d, w);
-                if (why.empty())
+                std::string why;
+                if (valid(k, c, d, w, &why))
                 {
                     out = c;
                     return true;
@@ -555,8 +571,8 @@ public:
                              << d.name << " cannot run (" << why << "); the default runs");
             }
         }
-        const std::string why = invalid(k, k.defaults, d, w);
-        if (!why.empty())
+        std::string why;
+        if (!valid(k, k.defaults, d, w, &why))
         {
             CV_LOG_DEBUG(NULL, "accel(" CV_GPU_RUNTIME "): the default " << describeChoice(k, k.defaults) << " on "
                          << d.name << " cannot run (" << why << "); the operation runs another way or on the CPU");
@@ -627,49 +643,61 @@ private:
         return s;
     }
 
-    /* Empty when @p c can run @p k on @p d for @p w, else why not. A choice from any source is checked the same way:
-       positive block dimensions within the device's, which are checked before they are multiplied; the kernel's
-       run-time parameters within their ranges; the kernel's own rules; the grid within the device's; and the threads
-       and the shared memory within what the compiled instance and the device allow. */
-    static std::string invalid(const TunableKernel& k, const kernels::KernelChoice& c, const DeviceInfo& d,
-                               const kernels::Workload& w)
+public:
+    /* Whether @p c can run @p k on @p d for @p w, and in @p why, when given, why not. A choice from any source is
+       checked the same way: positive block dimensions within the device's, which are checked before they are
+       multiplied; the kernel's run-time parameters within their ranges; the kernel's own rules; the grid within the
+       device's; and the threads and the shared memory within what the compiled instance and the device allow. */
+    static bool valid(const TunableKernel& k, const kernels::KernelChoice& c, const DeviceInfo& d,
+                      const kernels::Workload& w, std::string* why = 0)
     {
         const kernels::LaunchConfig& l = c.launch;
         if (c.variant < 0 || c.variant >= k.variantCount)
-            return "no such variant";
+            return refuse(why, "no such variant");
         if (l.blockX < 1 || l.blockY < 1 || l.blockZ < 1)
-            return "a block dimension below 1";
+            return refuse(why, "a block dimension below 1");
         if (l.blockX > d.maxBlock[0] || l.blockY > d.maxBlock[1] || l.blockZ > d.maxBlock[2])
-            return cv::format("block %dx%dx%d beyond the device's limits", l.blockX, l.blockY, l.blockZ);
+            return why ? refuse(why, cv::format("block %dx%dx%d beyond the device's limits", l.blockX, l.blockY,
+                                                l.blockZ)) : false;
         const long long threads = (long long)l.blockX * l.blockY * l.blockZ;
         if (threads > d.maxThreadsPerBlock)
-            return cv::format("%lld threads per block, beyond the device's %d", threads, d.maxThreadsPerBlock);
+            return why ? refuse(why, cv::format("%lld threads per block, beyond the device's %d", threads,
+                                                d.maxThreadsPerBlock)) : false;
         for (int i = 0; i < k.runtimeParamCount; i++)
             if (l.params[i] < k.runtimeParams[i].minValue || l.params[i] > k.runtimeParams[i].maxValue)
-                return cv::format("%s=%d outside %d to %d", k.runtimeParams[i].name, l.params[i],
-                                  k.runtimeParams[i].minValue, k.runtimeParams[i].maxValue);
+                return why ? refuse(why, cv::format("%s=%d outside %d to %d", k.runtimeParams[i].name, l.params[i],
+                                                    k.runtimeParams[i].minValue, k.runtimeParams[i].maxValue)) : false;
         if (k.accepts && !k.accepts(c, d, w))
-            return "the kernel does not run this configuration";
+            return refuse(why, "the kernel does not run this configuration");
         const kernels::LaunchShape s = k.shape(c.variant, w, l);
         for (int i = 0; i < 3; i++)
             if (s.grid[i] < 1 || s.grid[i] > (unsigned)d.maxGrid[i])
-                return cv::format("grid %ux%ux%u beyond the device's limits", s.grid[0], s.grid[1], s.grid[2]);
+                return why ? refuse(why, cv::format("grid %ux%ux%u beyond the device's limits", s.grid[0], s.grid[1],
+                                                    s.grid[2])) : false;
         size_t staticShared = 0;
         kernels::KernelResources r;
         if (k.resources && k.resources(w.type, c.variant, d.index, r))
         {
             if (threads > r.maxThreadsPerBlock)
-                return cv::format("%lld threads per block, beyond the %d its compiled instance takes", threads,
-                                  r.maxThreadsPerBlock);
+                return why ? refuse(why, cv::format("%lld threads per block, beyond the %d its compiled instance "
+                                                    "takes", threads, r.maxThreadsPerBlock)) : false;
             if (s.sharedBytes > (size_t)r.maxDynamicSharedBytes)
-                return cv::format("%zu bytes of dynamic shared memory, beyond the instance's %d", s.sharedBytes,
-                                  r.maxDynamicSharedBytes);
+                return why ? refuse(why, cv::format("%zu bytes of dynamic shared memory, beyond the instance's %d",
+                                                    s.sharedBytes, r.maxDynamicSharedBytes)) : false;
             staticShared = r.staticSharedBytes;
         }
         if (d.sharedMemPerBlock && staticShared + s.sharedBytes > d.sharedMemPerBlock)
-            return cv::format("%zu bytes of shared memory per block, beyond the device's %zu",
-                              staticShared + s.sharedBytes, d.sharedMemPerBlock);
-        return std::string();
+            return why ? refuse(why, cv::format("%zu bytes of shared memory per block, beyond the device's %zu",
+                                                staticShared + s.sharedBytes, d.sharedMemPerBlock)) : false;
+        return true;
+    }
+
+private:
+    static bool refuse(std::string* why, const std::string& reason)
+    {
+        if (why)
+            *why = reason;
+        return false;
     }
 
     std::mutex mutex_;                                      // guards the registries and replacing snapshot_
@@ -735,6 +763,8 @@ void describeDevice(int index, const cvGpuDeviceProp& p)
     d.computeMajor = p.major;
     d.computeMinor = p.minor;
     d.computeUnits = p.multiProcessorCount;
+    d.clockKHz = deviceAttribute(CV_GPU_ATTR_CLOCK_RATE, index);
+    d.maxBlocksPerComputeUnit = deviceAttribute(CV_GPU_ATTR_MAX_BLOCKS_PER_CU, index);
     d.warpSize = p.warpSize;
     d.maxThreadsPerBlock = p.maxThreadsPerBlock;
     for (int j = 0; j < 3; j++)

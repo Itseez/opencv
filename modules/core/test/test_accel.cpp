@@ -1273,6 +1273,28 @@ TEST_P(Core_Accel_GPU, reduce_falls_back_and_checks_its_tuning)
     EXPECT_THROW(accel::setTuning(d.backend(), "reduceToRow:algo=2"), cv::Exception);
 }
 
+TEST_P(Core_Accel_GPU, heuristic_keeps_reduce_results)
+{
+    // the heuristic tunes the block, never the algorithm, so a sum into a row keeps the CPU's order and results
+    const accel::Device d = gpuDevice(GetParam());
+    accel::setSelectionPolicy(d.backend(), "heuristic", "trust=all");
+    for (int cn : { 1, 4 })
+        for (Size sz : { Size(131, 97), Size(1280, 720), Size(7, 3000) })
+        {
+            const Mat src = randomMat(sz, CV_32FC(cn));
+            UMat dst;
+            cv::reduce(src.upload(d), dst, 0, REDUCE_SUM, CV_32F);
+            EXPECT_TRUE(writtenByDevice(dst));
+            Mat expected;
+            cv::reduce(src, expected, 0, REDUCE_SUM, CV_32F);
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << sz << " cn " << cn;
+            cv::reduce(src.upload(d), dst, 1, REDUCE_SUM, CV_32F);
+            cv::reduce(src, expected, 1, REDUCE_SUM, CV_32F);
+            EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), reduceTolerance(expected, REDUCE_SUM)) << sz;
+        }
+    accel::setSelectionPolicy(d.backend(), "default");
+}
+
 #ifdef HAVE_CUDA
 INSTANTIATE_TEST_CASE_P(CUDA, Core_Accel_GPU, testing::Values(std::string("cuda")));
 #endif

@@ -241,11 +241,10 @@ device and a compiled variant must exist, checked where it is set or at the firs
 variable.
 
 A selection policy is chosen by name with `cv::accel::setSelectionPolicy("hip", name, config)` or
-`OPENCV_ACCEL_HIP_POLICY="name[:config]"`. This version has `default` (the kernels' defaults) and `table`,
+`OPENCV_ACCEL_HIP_POLICY="name[:config]"`. This version has `default` (the kernels' defaults); `table`,
 a tuning table in the syntax above, such as one tuned offline per GPU, which is lenient: an entry for a
-kernel, variant or key the build lacks is skipped. A heuristic is another policy: a `SelectionPolicy` that
-registers its factory (`KernelTuning::addPolicy`) and picks among the compiled variants from `DeviceInfo`,
-the `Workload` and `KernelResources`, without benchmarking. A choice that outlives the process is named by
+kernel, variant or key the build lacks is skipped; and `heuristic`, which predicts (below). Another policy is a
+`SelectionPolicy` that registers its factory (`KernelTuning::addPolicy`). A choice that outlives the process is named by
 `stableKey()`, the kernel, the version of its variant list and the variant's parameters, never by position.
 
 An operation takes one view of the tuning and the policy for all its launches, without locking, so a change
@@ -266,6 +265,50 @@ configuration was chosen. To make a kernel tunable, its family:
 4. in `<family>.ops.hpp`, describes it with `tunableKernel<Kernel>(name, runtime parameters, resources,
    accepts)`, registers that when its operations are created, and calls `selectLaunch()` with the
    operation's `currentTuning()`.
+
+### The selection heuristic
+
+The policy `heuristic` (`non_cpu_hal/gpu/heuristic/`) picks a launch by predicting its time, without compiling,
+launching or measuring anything. For a kernel it takes every compiled variant under the run-time configurations its
+family offers, drops those that fail the validation every choice passes, prices the rest and keeps the fastest; the
+kernel's default stays unless another is predicted faster by a margin. For a choice of algorithm, such as
+GaussianBlur's, it prices each algorithm's whole plan: its launches at their best, plus taking its workspace, within a
+workspace budget, and never the tiled pass for an output that is the input.
+
+A family describes what a launch costs, `KernelCost` (`<family>.cost.hpp`): its arithmetic, global loads and stores and
+the cache lines they touch, its distinct DRAM bytes, shared-memory traffic, barriers, and the loads a thread waits for
+in turn. The model (`model.hpp`) turns that into time on a device: its theoretical throughputs (compute units, clock,
+memory bus, the lanes of its architecture), the launch's residency (blocks per compute unit as threads, registers and
+shared memory allow, how evenly the blocks spread, idle units), a roofline of DRAM, cache, load/store, shared-memory
+and arithmetic time softened so that more than the slowest counts, and the costs of launching, starting blocks and
+barriers. Occupancy is an input, not the objective.
+
+The model's coefficients and a factor per compiled variant, for what the model does not see (registers, the
+parallelism of a larger patch), are fitted per architecture to measurements and shipped in `profiles.hpp`, with the
+kernels the heuristic is trusted with on it: those for which, on sizes and kernels the fit never saw, it was no worse
+than the defaults. The other kernels, and every kernel of a GPU without a row, keep their defaults.
+`non_cpu_hal/gpu/heuristic/calibration/` measures, fits, validates and writes a row. Fitted on 25,000 timed launches
+per GPU and measured end to end on held-out cases, the heuristic's choices are, against the fastest measured
+candidate, 6.2% slower in the median and 17.6% at the 95th percentile on an RTX 4080 (the defaults: 8.4% and 30.0%),
+and 4.7% and 36.2% on a Radeon 8060S (the defaults: 11.5% and 43.3%). A choice is kept per thread and work, so a
+repeated call costs a lookup, about 0.1 us; the first call of a GaussianBlur workload prices about 240 candidates in
+about 50 us.
+
+Its settings follow its name, `heuristic:key=value,...`:
+
+| Setting | Meaning |
+|---|---|
+| `trust=all` | choose for every kernel, not only those its architecture's row trusts |
+| `exact=0` | allow variants that compute other results than the default's, such as reduce's block algorithm into a row |
+| `margin=0.02` | how much faster than the default another choice must be predicted |
+| `workspaceMB=N` | the most temporary memory a plan may take (a quarter of the device's by default) |
+| `reuse=0` | price every call again instead of keeping choices |
+| `dump=<file>` | append every priced candidate and its features to a file, for calibration and diagnostics |
+| `<coefficient>=v` | replace a coefficient of the architecture's row, such as `dram=0.8`, for calibration runs |
+
+To let the heuristic choose for a kernel, its family gives the `TunableKernel` a `cost` (`variantCost<Kernel, Model>`
+of a model with a `cost<Config>()`), the `candidates` worth pricing, and, where they apply, a `plan` per algorithm and
+`sameResults`; a new kernel is then calibrated as above.
 
 Adding an operation
 -------------------

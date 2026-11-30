@@ -30,6 +30,9 @@ TunableKernel makeReduceTunable(const char* name, int algorithm)
 {
     TunableKernel k = tunableKernel<kernels::ReduceKernel>(name, 0, 0, &kernels::reduceResources,
                                                            &reduceLaunchAccepted);
+    k.cost = &variantCost<kernels::ReduceKernel, ReduceCost>;
+    k.candidates = &reduceCandidates;
+    k.sameResults = &reduceSameResults;
     k.defaults.variant = algorithm;
     k.defaults.launch.blockX = 256;
     k.defaults.launch.blockY = 1;
@@ -75,12 +78,13 @@ bool GpuReduceOps<Base>::reduce(const UMat& src, UMat& dst, int dim, int op, Str
         return false;
     GpuStream& s = gpuStreamOf(stream);
     DeviceGuard g(s.device_);
-    const kernels::ReduceWork work = { dim, op };
+    const kernels::ReduceWork work = { dim, op, dim == 0 ? src.rows : src.cols };
     kernels::Workload w;
     w.rows = dst.rows;
     w.cols = dst.cols;
     w.type = src.type();
     w.detail = &work;
+    w.detailBytes = (int)sizeof(work);
     kernels::KernelChoice c;
     if (!selectLaunch(currentTuning(), dim == 0 ? reduceToRowTunable() : reduceToColumnTunable(), s.device_, w, c))
         return false;

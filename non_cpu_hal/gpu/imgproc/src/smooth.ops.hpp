@@ -54,12 +54,6 @@ Mat cpuTaps(const Mat& k, int depth)
     return taps;
 }
 
-/** @brief What a pass's selection knows of the work (Workload::detail): its taps. */
-struct BlurPassWork
-{
-    int taps;
-};
-
 //! the row buffer both passes use: an image of the taps' depth
 size_t blurBufferBytes(const kernels::KernelChoice&, const kernels::Workload& w)
 {
@@ -70,7 +64,7 @@ size_t blurBufferBytes(const kernels::KernelChoice&, const kernels::Workload& w)
 
 TunableKernel makeBlurRowsTunable()
 {
-    TunableKernel k = patchTunable<kernels::BlurRowsKernel>("blurRows", &kernels::blurRowsResources);
+    TunableKernel k = patchTunable<kernels::BlurRowsKernel, BlurRowsCost>("blurRows", &kernels::blurRowsResources);
     k.workspace = &blurBufferBytes;
     return k;
 }
@@ -85,13 +79,13 @@ const TunableKernel& blurRowsTunable()
 //! GaussianBlur's column pass, as tunings name it
 const TunableKernel& blurColsTunable()
 {
-    static const TunableKernel k = patchTunable<kernels::BlurColsKernel>("blurCols", &kernels::blurColsResources);
+    static const TunableKernel k = patchTunable<kernels::BlurColsKernel, BlurColsCost>("blurCols", &kernels::blurColsResources);
     return k;
 }
 
 TunableKernel makeBlurTiledTunable()
 {
-    TunableKernel k = patchTunable<kernels::BlurTiledKernel>("blurTiled", &kernels::blurTiledResources);
+    TunableKernel k = patchTunable<kernels::BlurTiledKernel, BlurTiledCost>("blurTiled", &kernels::blurTiledResources);
     k.defaults.launch.blockX = k.defaults.launch.blockY = 16;      // tiles of 32x64 pixels
     return k;
 }
@@ -103,10 +97,33 @@ const TunableKernel& blurTiledTunable()
     return k;
 }
 
+/* What GaussianBlur's algorithm @p id runs for @p w (detail: GaussianBlurWork), for the heuristic: the tiled pass,
+   which cannot write the input's buffer, or both passes and their row buffer. */
+bool gaussianBlurPlan(int id, const kernels::Workload& w, AlgorithmPlan& out)
+{
+    const kernels::GaussianBlurWork* g = (const kernels::GaussianBlurWork*)w.detail;
+    if (!g)
+        return false;
+    if (kernels::variantInfo(kernels::BlurAlgorithms(), id).params[0].value == kernels::BLUR_TILED)
+    {
+        const kernels::BlurTiledWork taps = { g->kxn, g->kyn };
+        if (g->inPlace)
+            return false;
+        out.add(blurTiledTunable(), w, taps);
+        return true;
+    }
+    const kernels::BlurPassWork rows = { g->kxn }, cols = { g->kyn };
+    out.add(blurRowsTunable(), w, rows);
+    out.add(blurColsTunable(), w, cols);
+    out.workspaceBytes = blurBufferBytes(kernels::KernelChoice(), w);
+    return true;
+}
+
 TunableKernel makeGaussianBlurTunable()
 {
     TunableKernel k = tunableKernel<kernels::GaussianBlurAlgorithm>("gaussianBlur", 0, 0, 0, 0);
     k.defaults.variant = kernels::BLUR_TILED;
+    k.plan = &gaussianBlurPlan;
     return k;
 }
 
@@ -172,13 +189,17 @@ bool GpuSmoothOps<Base>::gaussianBlur(const UMat& src, UMat& dst, const Mat& kx6
     a.ky = ky.ptr();
     a.kyn = (int)ky.total();
     a.border = borderType;
+    const kernels::GaussianBlurWork blur = { a.kxn, a.kyn, src.u == dst.u };
+    w.detail = &blur;
+    w.detailBytes = (int)sizeof(blur);
     kernels::KernelChoice algorithm;
     if (selectLaunch(tuning, gaussianBlurTunable(), s.device_, w, algorithm) && src.u != dst.u &&
         kernels::variantInfo(kernels::BlurAlgorithms(), algorithm.variant).params[0].value == kernels::BLUR_TILED &&
         runTiled(src, dst, a, tuning, w, s, stream))
         return true;
-    BlurPassWork rowWork = { a.kxn }, colWork = { a.kyn };
+    const kernels::BlurPassWork rowWork = { a.kxn }, colWork = { a.kyn };
     w.detail = &rowWork;
+    w.detailBytes = (int)sizeof(rowWork);
     kernels::KernelChoice rowPass, colPass;
     if (!selectLaunch(tuning, blurRowsTunable(), s.device_, w, rowPass))
         return false;
@@ -209,6 +230,7 @@ bool GpuSmoothOps<Base>::runTiled(const UMat& src, const UMat& dst, kernels::Gau
 {
     const kernels::BlurTiledWork taps = { a.kxn, a.kyn };
     w.detail = &taps;
+    w.detailBytes = (int)sizeof(taps);
     kernels::KernelChoice c;
     if (!selectLaunch(tuning, blurTiledTunable(), s.device_, w, c))
         return false;

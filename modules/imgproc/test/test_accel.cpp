@@ -7,6 +7,7 @@
 // Non-CPU HAL: imgproc functions on the accelerator devices of the build (CUDA, HIP), against the CPU.
 
 #include "test_precomp.hpp"
+#include <fstream>
 #include "opencv2/core/accel.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
 
@@ -425,6 +426,83 @@ struct InjectionReset
     ~InjectionReset() { accel::injectLaunchFailure(backend_, 0); }
     String backend_;
 };
+
+TEST(Imgproc_Accel, heuristic_choices_match_cpu)
+{
+    // every kernel trusted, so GaussianBlur's algorithm and each launch are the heuristic's; sizes that are not a
+    // multiple of any tile, and kernels from 1 tap to wide ones
+    const Size sizes[] = { Size(203, 131), Size(640, 17), Size(37, 480) };
+    const int types[] = { CV_8UC1, CV_8UC3, CV_16UC1, CV_32FC4 };
+    const Size ksizes[] = { Size(3, 3), Size(7, 1), Size(15, 9) };
+    for (const accel::Device& d : devices())
+    {
+        PolicyReset reset(d.backend());
+        accel::setSelectionPolicy(d.backend(), "heuristic", "trust=all");
+        for (Size sz : sizes)
+            for (int type : types)
+            {
+                const Mat src = randomImage(sz, type);
+                const UMat u = src.upload(d);
+                for (Size k : ksizes)
+                {
+                    UMat dst;
+                    cv::GaussianBlur(u, dst, k, 0, 0, BORDER_REFLECT_101);
+                    EXPECT_TRUE(writtenByDevice(dst));
+                    Mat expected;
+                    cv::GaussianBlur(src, expected, k, 0, 0, BORDER_REFLECT_101);
+                    EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(CV_MAT_DEPTH(type)))
+                        << d.name() << " " << typeToString(type) << " " << sz << " ksize " << k;
+                }
+                UMat in = u.clone();
+                cv::GaussianBlur(in, in, Size(5, 5), 0);     // in place: the tiled pass cannot, two passes run
+                Mat expected;
+                cv::GaussianBlur(src, expected, Size(5, 5), 0);
+                EXPECT_LE(cvtest::norm(expected, toHost(in), NORM_INF), blurTolerance(CV_MAT_DEPTH(type)))
+                    << d.name() << " in place " << typeToString(type) << " " << sz;
+                const Mat M = getRotationMatrix2D(Point2f(sz.width / 2.f, sz.height / 2.f), 30., 0.9);
+                for (int inter : { INTER_NEAREST, INTER_LINEAR })
+                {
+                    UMat dst;
+                    cv::warpAffine(u, dst, M, sz, inter, BORDER_REFLECT);
+                    EXPECT_TRUE(writtenByDevice(dst));
+                    cv::warpAffine(src, expected, M, sz, inter, BORDER_REFLECT);
+                    EXPECT_LE(warpMismatches(expected, toHost(dst)), 1e-3)
+                        << d.name() << " warp " << typeToString(type) << " " << sz << " " << inter;
+                }
+            }
+    }
+}
+
+TEST(Imgproc_Accel, heuristic_settings_are_checked_and_its_dump_written)
+{
+    for (const accel::Device& d : devices())
+    {
+        PolicyReset reset(d.backend());
+        for (const char* bad : { "nosuch=1", "margin=2", "dram=-1", "reuse=2", "trust=some", "margin" })
+            EXPECT_THROW(accel::setSelectionPolicy(d.backend(), "heuristic", bad), cv::Exception) << bad;
+        const std::string path = cv::tempfile(".tsv");
+        accel::setSelectionPolicy(d.backend(), "heuristic", "trust=all,reuse=0,margin=0.05,dram=0.9,dump=" + path);
+        const Mat src = randomImage(Size(99, 77), CV_8UC1);
+        UMat dst;
+        cv::GaussianBlur(src.upload(d), dst, Size(5, 5), 0);
+        Mat expected;
+        cv::GaussianBlur(src, expected, Size(5, 5), 0);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << d.name();
+        std::ifstream dump(path);
+        std::string header, line;
+        ASSERT_TRUE((bool)std::getline(dump, header)) << d.name() << " no dump at " << path;
+        EXPECT_EQ(0u, header.find("kind\tkernel\t"));
+        int plans = 0, launches = 0;
+        while (std::getline(dump, line))
+        {
+            plans += line.compare(0, 5, "plan\t") == 0;
+            launches += line.compare(0, 7, "launch\t") == 0;
+        }
+        EXPECT_EQ(2, plans) << d.name();         // tiled and two passes, priced whole
+        EXPECT_GT(launches, 10) << d.name();
+        remove(path.c_str());
+    }
+}
 
 TEST(Imgproc_Accel, failed_launches_are_errors_and_never_run_on_the_cpu)
 {

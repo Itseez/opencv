@@ -46,6 +46,7 @@ bool runnable(const UMat& src, const UMat& dst)
 
 #include "flip.ops.hpp"
 #include "transpose.ops.hpp"
+#include "reduce.cost.hpp"
 #include "reduce.ops.hpp"
 
 namespace cv { namespace accel { namespace CV_GPU_NS {

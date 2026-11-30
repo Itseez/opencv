@@ -33,6 +33,15 @@ struct WarpAffineArgs
     int interpolation, border;
 };
 
+/** @brief What warpAffine's selection knows of the work (Workload::detail): the interpolation, the border, the
+input's size, and how far the inverse map moves in the input per output step, |M[0]|, |M[1]|, |M[3]| and |M[4]| in
+eighths, which a repeated transform keeps the same. */
+struct WarpWork
+{
+    int interpolation, border, srows, scols;
+    int step[4];
+};
+
 /** @brief warpAffine as selection and its launch see it: a patch kernel over the output (Workload: the output). */
 struct WarpAffineKernel
 {

@@ -12,6 +12,7 @@
 
 #include "common.hpp"
 #include "tuning.ops.hpp"
+#include "heuristic/policy.hpp"
 
 namespace cv { namespace accel { namespace CV_GPU_NS {
 

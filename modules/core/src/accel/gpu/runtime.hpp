@@ -23,6 +23,8 @@
 #  define CV_GPU_ATTR_L2_CACHE_SIZE hipDeviceAttributeL2CacheSize
 #  define CV_GPU_ATTR_MEMORY_CLOCK hipDeviceAttributeMemoryClockRate
 #  define CV_GPU_ATTR_MEMORY_BUS_WIDTH hipDeviceAttributeMemoryBusWidth
+#  define CV_GPU_ATTR_CLOCK_RATE hipDeviceAttributeClockRate
+#  define CV_GPU_ATTR_MAX_BLOCKS_PER_CU hipDeviceAttributeMaxBlocksPerMultiProcessor
 #  define CV_GPU_ERROR_OUT_OF_MEMORY hipErrorOutOfMemory
 #  define CV_GPU_ERROR_NO_KERNEL_IMAGE hipErrorNoBinaryForGpu
 #  define CV_GPU_ATTR_MEMORY_POOLS hipDeviceAttributeMemoryPoolsSupported
@@ -45,6 +47,8 @@ typedef hipDeviceAttribute_t cvGpuDeviceAttr;
 #  define CV_GPU_ATTR_L2_CACHE_SIZE cudaDevAttrL2CacheSize
 #  define CV_GPU_ATTR_MEMORY_CLOCK cudaDevAttrMemoryClockRate
 #  define CV_GPU_ATTR_MEMORY_BUS_WIDTH cudaDevAttrGlobalMemoryBusWidth
+#  define CV_GPU_ATTR_CLOCK_RATE cudaDevAttrClockRate
+#  define CV_GPU_ATTR_MAX_BLOCKS_PER_CU cudaDevAttrMaxBlocksPerMultiprocessor
 #  define CV_GPU_ERROR_OUT_OF_MEMORY cudaErrorMemoryAllocation
 #  define CV_GPU_ERROR_NO_KERNEL_IMAGE cudaErrorNoKernelImageForDevice
 #  define CV_GPU_ATTR_MEMORY_POOLS cudaDevAttrMemoryPoolsSupported

@@ -16,16 +16,10 @@ namespace {
 // cv::InterpolationFlags and cv::WarpPolynomial values that core does not see
 enum { INTER_AREA = 3, INTER_MAX = 7, WARP_INVERSE_MAP = 16 };
 
-/** @brief What warpAffine's selection knows of the work (Workload::detail). */
-struct WarpWork
-{
-    int interpolation, border;
-};
-
 //! warpAffine's kernel, as tunings name it
 const TunableKernel& warpAffineTunable()
 {
-    static const TunableKernel k = patchTunable<kernels::WarpAffineKernel>("warpAffine", &kernels::warpAffineResources);
+    static const TunableKernel k = patchTunable<kernels::WarpAffineKernel, WarpAffineCost>("warpAffine", &kernels::warpAffineResources);
     return k;
 }
 
@@ -80,12 +74,16 @@ bool GpuWarpOps<Base>::warpAffine(const UMat& src, UMat& dst, InputArray M0, int
                   : depth == CV_16U ? saturate_cast<ushort>(borderValue[c]) : (float)borderValue[c];
     GpuStream& s = gpuStreamOf(stream);
     DeviceGuard g(s.device_);
-    const WarpWork work = { interpolation, borderType };
+    kernels::WarpWork work = { interpolation, borderType, src.rows, src.cols, { 0, 0, 0, 0 } };
+    const int entries[] = { 0, 1, 3, 4 };
+    for (int i = 0; i < 4; i++)
+        work.step[i] = (int)std::min(std::abs(M[entries[i]]) * 8 + 0.5, 1024.);
     kernels::Workload w;
     w.rows = dst.rows;
     w.cols = dst.cols;
     w.type = src.type();
     w.detail = &work;
+    w.detailBytes = (int)sizeof(work);
     kernels::KernelChoice c;
     if (!selectLaunch(currentTuning(), warpAffineTunable(), s.device_, w, c))
         return false;
