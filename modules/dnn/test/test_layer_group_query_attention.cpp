@@ -235,4 +235,211 @@ TEST(AttentionOnnxAiLayer, Guard_RejectsNonBroadcastableMask)
     EXPECT_ANY_THROW(net.forward());
 }
 
+static Net makeNonpadAttentionNet(int qHeads, int kvHeads, bool hasMask, bool isCausal,
+                                    bool withPast = false, int presentOutIdx = -1)
+{
+    LayerParams lp;
+    lp.type = "AttentionOnnxAi";
+    lp.name = "attn_nonpad";
+    lp.set("q_num_heads", qHeads);
+    lp.set("kv_num_heads", kvHeads);
+    lp.set("has_attn_mask", hasMask ? 1 : 0);
+    lp.set("has_past", withPast ? 1 : 0);
+    lp.set("has_nonpad_kv_seqlen", 1);
+    if (isCausal)
+        lp.set("is_causal", true);
+
+    std::vector<String> names{"query", "key", "value"};
+    if (hasMask) names.push_back("attn_mask");
+    if (withPast) { names.push_back("past_key"); names.push_back("past_value"); }
+    names.push_back("nonpad_kv_seqlen");
+
+    Net net;
+    int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    for (size_t i = 0; i < names.size(); ++i)
+        net.connect(0, (int)i, id, (int)i);
+    if (presentOutIdx >= 0)
+    {
+        LayerParams sinkLp;
+        sinkLp.type = "Relu";
+        sinkLp.name = "present_sink";
+        int sid = net.addLayer(sinkLp.name, sinkLp.type, sinkLp);
+        net.connect(id, presentOutIdx, sid, 0);
+    }
+    net.setInputsNames(names);
+    return net;
+}
+
+TEST(AttentionOnnxAiLayer, Guard_AcceptsShortMaskAndMasksPaddedKV)
+{
+    const int B = 2, nh = 2, Sq = 4, Skv = 6, maskKv = 4, D = 8;
+    Mat Q(std::vector<int>{B, nh, Sq, D}, CV_32F);
+    Mat K(std::vector<int>{B, nh, Skv, D}, CV_32F);
+    Mat V(std::vector<int>{B, nh, Skv, D}, CV_32F);
+    Mat mask(std::vector<int>{B, nh, Sq, maskKv}, CV_32F);
+    theRNG().fill(Q, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(K, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(V, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(mask, RNG::UNIFORM, -2.f, 0.f);
+
+    // Poison padded KV positions; nonpad_kv_seqlen must ignore them completely.
+    K(std::vector<Range>{Range(0, 1), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(1e4f));
+    V(std::vector<Range>{Range(0, 1), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(1e4f));
+    K(std::vector<Range>{Range(1, 2), Range::all(), Range(4, Skv), Range::all()}).setTo(Scalar(1e4f));
+    V(std::vector<Range>{Range(1, 2), Range::all(), Range(4, Skv), Range::all()}).setTo(Scalar(1e4f));
+
+    Mat nonpad(std::vector<int>{B}, CV_64S);
+    nonpad.ptr<int64_t>()[0] = 3;
+    nonpad.ptr<int64_t>()[1] = 4;
+
+    Net net = makeNonpadAttentionNet(nh, nh, /*hasMask=*/true, /*isCausal=*/false);
+    net.setInput(Q, "query");
+    net.setInput(K, "key");
+    net.setInput(V, "value");
+    net.setInput(mask, "attn_mask");
+    net.setInput(nonpad, "nonpad_kv_seqlen");
+    Mat out = net.forward().clone();
+
+    // Reference: run each batch sample truncated to its nonpad_kv_seqlen.
+    for (int b = 0; b < B; ++b)
+    {
+        const int vlen = (int)nonpad.at<int64_t>(b);
+        LayerParams lp;
+        lp.type = "AttentionOnnxAi";
+        lp.name = "ref";
+        lp.set("q_num_heads", nh);
+        lp.set("kv_num_heads", nh);
+        lp.set("has_attn_mask", 1);
+        lp.set("has_past", 0);
+        Net rnet;
+        int rid = rnet.addLayerToPrev(lp.name, lp.type, lp);
+        for (int i = 0; i < 4; ++i)
+            rnet.connect(0, i, rid, i);
+        rnet.setInputsNames(std::vector<String>{"query", "key", "value", "attn_mask"});
+        rnet.setInput(Q.rowRange(b, b + 1).clone(), "query");
+        rnet.setInput(K(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "key");
+        rnet.setInput(V(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "value");
+        rnet.setInput(mask(std::vector<Range>{Range(b, b + 1), Range::all(), Range::all(), Range(0, vlen)}).clone(), "attn_mask");
+        Mat refOut = rnet.forward();
+        normAssert(refOut, out.rowRange(b, b + 1), format("batch_%d", b).c_str(), 1e-5, 1e-5);
+    }
+
+    // Zero nonpad_kv_seqlen in batch 0 and causal alignment when nonpad < Sq.
+    Mat nonpadZeroCausal(std::vector<int>{B}, CV_64S);
+    nonpadZeroCausal.ptr<int64_t>()[0] = 0;
+    nonpadZeroCausal.ptr<int64_t>()[1] = 3;
+    Net causalNet = makeNonpadAttentionNet(nh, nh, /*hasMask=*/false, /*isCausal=*/true);
+    causalNet.setInput(Q, "query");
+    causalNet.setInput(K, "key");
+    causalNet.setInput(V, "value");
+    causalNet.setInput(nonpadZeroCausal, "nonpad_kv_seqlen");
+    Mat causalOut = causalNet.forward();
+    normAssert(Mat(std::vector<int>{1, nh, Sq, D}, CV_32F, Scalar(0.f)), causalOut.rowRange(0, 1), "zero_nonpad", 0, 0);
+    // Batch 1 (nonpad = 3 < Sq = 4): compare all rows against an explicit bottom-right causal mask.
+    const int causalLen = (int)nonpadZeroCausal.ptr<int64_t>()[1];
+    Mat brMask(std::vector<int>{1, 1, Sq, causalLen}, CV_32F, Scalar(-std::numeric_limits<float>::infinity()));
+    for (int i = 0; i < Sq; ++i)
+        for (int j = 0; j < causalLen && j <= i + causalLen - Sq; ++j)
+            brMask.ptr<float>(0, 0, i)[j] = 0.f;
+    LayerParams clp;
+    clp.type = "AttentionOnnxAi";
+    clp.name = "ref_causal";
+    clp.set("q_num_heads", nh);
+    clp.set("kv_num_heads", nh);
+    clp.set("has_attn_mask", 1);
+    clp.set("has_past", 0);
+    Net crnet;
+    int crid = crnet.addLayerToPrev(clp.name, clp.type, clp);
+    for (int i = 0; i < 4; ++i)
+        crnet.connect(0, i, crid, i);
+    crnet.setInputsNames(std::vector<String>{"query", "key", "value", "attn_mask"});
+    crnet.setInput(Q.rowRange(1, 2).clone(), "query");
+    crnet.setInput(K(std::vector<Range>{Range(1, 2), Range::all(), Range(0, causalLen), Range::all()}).clone(), "key");
+    crnet.setInput(V(std::vector<Range>{Range(1, 2), Range::all(), Range(0, causalLen), Range::all()}).clone(), "value");
+    crnet.setInput(brMask, "attn_mask");
+    Mat refCausal = crnet.forward();
+    normAssert(refCausal, causalOut.rowRange(1, 2), "causal_nonpad_lt_sq", 1e-5, 1e-5);
+}
+
+TEST(AttentionOnnxAiLayer, Guard_AcceptsBoolShortMaskWithNonpadKvSeqlen)
+{
+    const int B = 2, nh = 2, Sq = 2, Skv = 5, maskKv = 3, D = 4;
+    Mat Q(std::vector<int>{B, nh, Sq, D}, CV_32F, Scalar(0.25f));
+    Mat K(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(0.5f));
+    Mat V(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(1.0f));
+    K(std::vector<Range>{Range(0, 1), Range::all(), Range(2, Skv), Range::all()}).setTo(Scalar(1e4f));
+    V(std::vector<Range>{Range(0, 1), Range::all(), Range(2, Skv), Range::all()}).setTo(Scalar(99.f));
+    K(std::vector<Range>{Range(1, 2), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(1e4f));
+    V(std::vector<Range>{Range(1, 2), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(99.f));
+
+    Mat boolMask(std::vector<int>{B, 1, Sq, maskKv}, CV_Bool, Scalar(1));
+    Mat nonpad(std::vector<int>{B}, CV_64S);
+    nonpad.ptr<int64_t>()[0] = 2;
+    nonpad.ptr<int64_t>()[1] = 3;
+
+    Net net = makeNonpadAttentionNet(nh, nh, /*hasMask=*/true, /*isCausal=*/false);
+    net.setInput(Q, "query");
+    net.setInput(K, "key");
+    net.setInput(V, "value");
+    net.setInput(boolMask, "attn_mask");
+    net.setInput(nonpad, "nonpad_kv_seqlen");
+    Mat out = net.forward();
+    normAssert(Mat(std::vector<int>{1, nh, Sq, D}, CV_32F, Scalar(1.0f)), out.rowRange(0, 1), "bool_padded", 1e-5, 1e-5);
+    normAssert(Mat(std::vector<int>{1, nh, Sq, D}, CV_32F, Scalar(1.0f)), out.rowRange(1, 2), "bool_short_exact_nonpad", 1e-5, 1e-5);
+}
+
+struct NonpadGuardCase {
+    const char* name;
+    int npType;
+    std::vector<int> npShape;
+    std::vector<int64_t> npVals;
+    int maskKv;
+    bool withPast;
+    int presentOutIdx;
+};
+
+static std::ostream& operator<<(std::ostream& os, const NonpadGuardCase& c) { return os << c.name; }
+typedef testing::TestWithParam<NonpadGuardCase> AttentionOnnxAi_NonpadGuard;
+
+TEST_P(AttentionOnnxAi_NonpadGuard, RejectsInvalidConfig)
+{
+    const NonpadGuardCase& c = GetParam();
+    const int B = 2, nh = 2, Sq = 3, Skv = 5, D = 4;
+    Net net = makeNonpadAttentionNet(nh, nh, /*hasMask=*/!c.withPast, /*isCausal=*/false,
+                                     c.withPast, c.presentOutIdx);
+    net.setInput(Mat(std::vector<int>{B, nh, Sq, D}, CV_32F, Scalar(0.1f)), "query");
+    net.setInput(Mat(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(0.1f)), "key");
+    net.setInput(Mat(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(0.1f)), "value");
+    if (c.withPast)
+    {
+        net.setInput(Mat(std::vector<int>{B, nh, 1, D}, CV_32F, Scalar(0.1f)), "past_key");
+        net.setInput(Mat(std::vector<int>{B, nh, 1, D}, CV_32F, Scalar(0.1f)), "past_value");
+    }
+    else
+    {
+        net.setInput(Mat(std::vector<int>{B, 1, Sq, c.maskKv}, CV_32F, Scalar(0.f)), "attn_mask");
+    }
+    Mat np(c.npShape, c.npType);
+    if (c.npType == CV_64S)
+        for (size_t i = 0; i < c.npVals.size(); ++i)
+            np.ptr<int64_t>()[i] = c.npVals[i];
+    else
+        np.setTo(Scalar(2));
+    net.setInput(np, "nonpad_kv_seqlen");
+    EXPECT_ANY_THROW(net.forward());
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, AttentionOnnxAi_NonpadGuard, testing::Values(
+    NonpadGuardCase{"wrong_dtype_int32", CV_32S, {2}, {2, 3}, 5, false, -1},
+    NonpadGuardCase{"wrong_rank_2d", CV_64S, {1, 2}, {2, 3}, 5, false, -1},
+    NonpadGuardCase{"wrong_batch_len", CV_64S, {3}, {2, 3, 4}, 5, false, -1},
+    NonpadGuardCase{"negative_len", CV_64S, {2}, {-1, 3}, 5, false, -1},
+    NonpadGuardCase{"exceeds_kv_len", CV_64S, {2}, {2, 6}, 5, false, -1},
+    NonpadGuardCase{"short_mask_below_max_nonpad", CV_64S, {2}, {2, 4}, 3, false, -1},
+    NonpadGuardCase{"past_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, true, -1},
+    NonpadGuardCase{"present_key_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 1},
+    NonpadGuardCase{"present_value_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 2},
+    NonpadGuardCase{"present_and_qk_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 3}
+));
+
 }} // namespace opencv_test::(anonymous)

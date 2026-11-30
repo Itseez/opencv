@@ -12,7 +12,6 @@
 "test_ai_onnx_ml_label_encoder_tensor_value_only_mapping",
 "test_ai_onnx_ml_tree_ensemble_set_membership",
 "test_ai_onnx_ml_tree_ensemble_single_tree",
-"test_attention_4d_diff_heads_mask4d_padded_kv", // needs the nonpad_kv_seqlen input (padded-KV variant) which is not supported yet
 "test_averagepool_2d_ceil_last_window_starts_on_pad",
 "test_basic_deform_conv_with_padding",
 "test_basic_deform_conv_without_padding",
