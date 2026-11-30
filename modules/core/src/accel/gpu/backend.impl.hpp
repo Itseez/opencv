@@ -10,6 +10,7 @@
 // Non-CPU HAL: what the CUDA and HIP backends share. Their handles are addresses, so a handle plus
 // an offset is an address too.
 
+#include "opencv2/opencv_modules.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
 #include "opencv2/core/utils/configuration.private.hpp"
 #include "opencv2/core/utils/logger.hpp"
@@ -186,6 +187,10 @@ void setKernelSelectionPolicy(const String& name, const String& config);
 void describeDevice(int index, const cvGpuDeviceProp& p);
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
 
+class GpuBackend;
+//! the backend of this runtime, which its constructor sets
+GpuBackend*& gpuBackend();
+
 /** @brief Bytes of freed shared memory a device keeps for reuse: OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT,
 1 GiB by default, 0 to free every block at once. */
 size_t sharedPoolLimit()
@@ -247,6 +252,7 @@ public:
             devs_.push_back(std::move(d));
         }
         createModuleOps(ops_);
+        gpuBackend() = this;
     }
 
     int deviceCount() const CV_OVERRIDE { return (int)devs_.size(); }
@@ -357,6 +363,39 @@ public:
     void injectLaunchFailure(int n) CV_OVERRIDE
     {
         kernels::launchFailureCountdown().store(n < 0 ? 0 : n);
+    }
+
+    /** @brief @p size bytes of @p device, the current one, for work on @p s only: from the device's pool and ordered
+    on @p s, so neither this nor releaseOnStream() waits. NULL where the device has no pool (shared memory). */
+    void* allocateOnStream(int device, size_t size, CV_GPU(Stream_t) s)
+    {
+#ifdef CV_ACCEL_GPU_HAVE_POOLS
+        if (!usesPool(device))
+            return 0;
+        void* p = 0;
+        if (CV_GPU(MallocFromPoolAsync)(&p, size, devs_[device]->pool, s) == CV_GPU(Success))
+            return p;
+        (void)CV_GPU(GetLastError)();   // the caller falls back to a UMat, whose allocation trims the pool
+#else
+        CV_UNUSED(device); CV_UNUSED(size); CV_UNUSED(s);
+#endif
+        return 0;
+    }
+
+    //! gives back memory of allocateOnStream() once the work queued on @p s is done
+    void releaseOnStream(void* p, CV_GPU(Stream_t) s)
+    {
+#ifdef CV_ACCEL_GPU_HAVE_POOLS
+        const CV_GPU(Error_t) r = CV_GPU(FreeAsync)(p, s);
+        if (r != CV_GPU(Success))
+        {
+            (void)CV_GPU(GetLastError)();
+            CV_LOG_WARNING(NULL, "accel(" CV_GPU_RUNTIME "): freeing a workspace failed: "
+                           << CV_GPU(GetErrorString)(r));
+        }
+#else
+        CV_UNUSED(p); CV_UNUSED(s);
+#endif
     }
 
 protected:
@@ -520,6 +559,31 @@ private:
 
     std::map<std::string, Ptr<Ops> > ops_;     // each module's, by its name
 };
+
+} // namespace
+
+}}} // namespace cv::accel::CV_GPU_NS
+
+namespace cv { namespace accel { namespace CV_GPU_NS {
+
+namespace {
+
+GpuBackend*& gpuBackend()
+{
+    static GpuBackend* b = 0;
+    return b;
+}
+
+//! memory for one operation's work on @p s (GpuBackend::allocateOnStream), NULL where the device has no pool
+void* allocateWorkspace(int device, size_t size, CV_GPU(Stream_t) s)
+{
+    return gpuBackend() ? gpuBackend()->allocateOnStream(device, size, s) : 0;
+}
+
+void releaseWorkspace(void* p, CV_GPU(Stream_t) s)
+{
+    gpuBackend()->releaseOnStream(p, s);
+}
 
 } // namespace
 

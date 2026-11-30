@@ -2,8 +2,9 @@ Non-CPU HAL: accelerators behind cv:: functions {#non_cpu_hal}
 ===============================================
 
 UMat data can be placed on an accelerator, such as a discrete GPU, an integrated GPU or an NPU.
-A cv:: function with an accelerator hook (cv::flip and cv::transpose in this version) runs on the
-device of its input UMat if the device's backend implements it, and on the CPU otherwise. Either
+A cv:: function with an accelerator hook (cv::flip, cv::transpose, cv::GaussianBlur and
+cv::warpAffine in this version) runs on the device of its input UMat if the device's backend
+implements it, and on the CPU otherwise. Either
 way its output is created on the device, so a pipeline of such functions stays where its data
 is. Functions without a hook run on the CPU and create regular UMats for their outputs.
 
@@ -159,18 +160,22 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   use pinned host memory mapped into the GPU, which the CPU uses in place. Pinning and mapping a
   block costs milliseconds, so freed blocks are kept for reuse, up to
   `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (1 GiB by default), and a request takes
-  the smallest kept block that wastes less than an eighth. It implements `flip`
-  and `transpose`, in place too. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
+  the smallest kept block that wastes less than an eighth. Temporary memory of an operation (GaussianBlur's
+  row buffer) comes from the pool ordered on the operation's stream, so neither taking nor giving it back
+  waits for the device. It implements `flip` and `transpose`,
+  and for imgproc `GaussianBlur` (bit-exact with the CPU for 8U and 16U) and `warpAffine` with nearest
+  and linear interpolation. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
   CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
   `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
-  module (`flip`, `transpose`) has three files in its `src/`:
+  module (`flip`, `transpose`, `smooth`, `warp`) has three files in its `src/`:
   `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
   compiled in a translation unit of their own on the runtime (`src/cuda/accel_<module>_<family>.cu`,
   `src/hip/accel_<module>_<family>.hip`); and `<family>.ops.hpp`, its operation, compiled with the GPU
   backend as a mixin the module combines. A module's `src/common.hpp`, `kernels.hpp` and `ops.hpp`
   have what its families share, and its `ops.hpp` registers the module's operations, so the backend
   names no module; `non_cpu_hal/gpu/` has the same three for every module, `tuning*.hpp` (how tunable
-  kernels are selected and launched) and `primitives.hpp` (device helpers). A module's GPU code is built only when the module is, still into
+  kernels are selected and launched) and `primitives.hpp` (device helpers, and the differences between
+  the runtimes, in `ArchTraits`). A module's GPU code is built only when the module is, still into
   `opencv_core`, which holds the runtimes, devices and memory the operations need.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
   needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
@@ -184,7 +189,8 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
 
 ### Tuning the GPU kernels
 
-A launch of a tunable kernel has five kinds of parameters:
+A launch of a tunable kernel (GaussianBlur's passes `blurRows` and `blurCols`, and `warpAffine`) has five kinds
+of parameters:
 
 * compile-time tunables: a configuration type the kernel template takes. A kernel is compiled ahead of time
   for the few configurations it lists, its variants, each an instance per type; a parameter may be a number,
@@ -196,16 +202,29 @@ A launch of a tunable kernel has five kinds of parameters:
   output's size and type, and a struct of the kernel's own).
 * the device's properties, `DeviceInfo`, and what a compiled instance needs, `KernelResources`.
 
+| Kernel | Compile-time | Run-time | Default |
+|---|---|---|---|
+| `blurRows` | `px`, `py`: 1x1, 1x4 | `block`, `loopy` (patches a thread covers down the image) | 1x1, 32x8, 1 |
+| `blurCols` | `px`, `py`: 1x1, 4x1, 2x2, 1x4 | `block`, `loopy` | 1x1, 32x8, 1 |
+| `warpAffine` | `px`, `py`: 1x1, 2x1 | `block`, `loopy` | 1x1, 32x8, 1 |
+
+The patch shapes are those that win somewhere in sweeps on an RTX 4080 and a Radeon 8060S (gfx1151). The
+arithmetic, which keeps GaussianBlur's 8U and 16U bit-exact, is not tunable.
+
 A launch runs as a manual tuning says, else as a selection policy says, else as the kernel's default. Each
 choice is checked the same way, whatever chose it: positive block dimensions within the device's (checked
-one by one before they are multiplied), run-time parameters within their ranges, the kernel's own rules,
-the grid within the device's, and
+one by one before they are multiplied), run-time parameters within their ranges, the kernel's own rules
+(patch kernels take 2-D blocks), the grid within the device's, and
 the threads and shared memory within what the device and the compiled instance allow. A manual choice that
 fails is an error; a policy's runs the default instead; when not even the default can run, the CPU does.
 
 `OPENCV_ACCEL_CUDA_TUNING` and `OPENCV_ACCEL_HIP_TUNING` give a backend's manual tuning as
 `kernel[@type][#device]:key=value,...` entries separated by `;`. An entry for a type overrides one for a
-device, which overrides the kernel's.
+device, which overrides the kernel's:
+
+```
+OPENCV_ACCEL_HIP_TUNING="blurRows:block=64x4,py=4;blurCols@32FC1:px=2,py=2,loopy=2;warpAffine#0:px=2"
+```
 
 Tests and tuning runs call `cv::accel::setTuning("hip", spec)` (`opencv2/core/private/accel_backend.hpp`),
 and an empty spec goes back to the variable's. A manual tuning is strict: the kernel, its keys, values, the
@@ -243,7 +262,7 @@ Adding an operation
 -------------------
 
 1. Add a virtual method, returning false by default, to the module's interface (`CoreOps` for
-   core).
+   core, `ImgprocOps` for imgproc).
 2. Add the hook to the function, before `CV_OCL_RUN`:
 
 ```cpp
@@ -254,7 +273,7 @@ static bool accel_flip(InputArray _src, OutputArray _dst, int flipCode)
 
     const UMat src = _src.getUMat();
     accel::Device device = accel::getDevice(src);
-    if (device.empty() || !accelOutputUsable(_dst, device, src.size(), src.type()))
+    if (device.empty() || !accel::outputUsable(_dst, device, src.size(), src.type()))
         return false;
 
     UMat& dst = _dst.getUMatRef();
@@ -269,6 +288,16 @@ static bool accel_flip(InputArray _src, OutputArray _dst, int flipCode)
 ...
 if (accel_flip(_src, _dst, flip_mode))
     return;
+```
+
+   For a 2-D image, `cv::accel::run()` does all of this, so the hook is one statement that runs only
+   for a UMat input. The operation then takes the function's own arguments, as a CPU HAL function
+   does:
+
+```cpp
+CV_ACCEL_RUN(_src.isUMat() && borderType != BORDER_TRANSPARENT,
+             accel::run(&accel::ImgprocOps::warpAffine, "imgproc", _src, _dst, dsize.empty() ? _src.size() : dsize,
+                        _src.type(), _M0, flags, borderType, borderValue))
 ```
 
 3. Implement it in the backends that can. For the GPU backends, a new family has its three files in
@@ -292,4 +321,9 @@ transfers between devices. Its streams run work on a thread of their own, after 
 delay, so a missing wait shows up as wrong data, and work on freed memory or on another device's
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
 HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
-on the first CUDA or HIP device.
+on the first CUDA or HIP device. The
+`Imgproc_Accel` tests compare GaussianBlur and warpAffine with the CPU on every device of the build,
+for every compiled variant and type, manual tunings, selection policies, concurrent calls while the
+tuning changes, and launches made to fail. imgproc's `perf_accel.cpp` measures them on the first
+device, with the host's cost per call (16x16 images) and a pipeline waited for once; every perf test
+fails when the CPU ran instead of the device.

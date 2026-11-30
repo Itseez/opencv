@@ -29,5 +29,8 @@ const long long MAX_GRID_Y = 65535;
 
 #include "tuning.hpp"
 #include "core/src/common.hpp"
+#ifdef HAVE_OPENCV_IMGPROC
+#include "imgproc/src/common.hpp"
+#endif
 
 #endif // OPENCV_NON_CPU_HAL_GPU_COMMON_HPP
