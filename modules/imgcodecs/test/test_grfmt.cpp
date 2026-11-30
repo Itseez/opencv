@@ -712,42 +712,56 @@ TEST(Imgcodecs, imdecode_user_buffer)
     EXPECT_TRUE(result.empty());
 }
 
-
 #ifdef HAVE_IMGCODEC_PXM
-TEST(Imgcodecs_Pxm, binary_matches_ascii_maxval)
+typedef testing::TestWithParam<tuple<int, int, int> > Imgcodecs_Pxm_Maxval;
+
+TEST_P(Imgcodecs_Pxm_Maxval, binary_matches_ascii_maxval)
 {
-    const int maxima[] = {1, 15, 100, 255};
-    const int modes[] = {IMREAD_UNCHANGED, IMREAD_GRAYSCALE, IMREAD_COLOR, IMREAD_COLOR_RGB};
-    for (int channels : {1, 3})
+    const int channels = get<0>(GetParam());
+    const int maxval = get<1>(GetParam());
+    const int mode = get<2>(GetParam());
+
+    // The final sample exceeds maxval where an 8-bit value permits it.
+    const int samples[] = {0, maxval / 2, maxval, std::min(maxval + 1, 255)};
+    const uchar midpoint = maxval == 1 ? 0 : maxval == 15 ? 119 : 127;
+    const uchar expected[] = {0, midpoint, 255, 255};
+    const std::string header = cv::format("\n4 1\n%d\n", maxval);
+    std::string ascii = std::string(channels == 1 ? "P2" : "P3") + header;
+    const std::string binaryHeader = std::string(channels == 1 ? "P5" : "P6") + header;
+    std::vector<uchar> binary(binaryHeader.begin(), binaryHeader.end());
+
+    for (int x = 0; x < 4; ++x)
     {
-        for (int maxval : maxima)
+        for (int c = 0; c < channels; ++c)
         {
-            const std::string header = cv::format("\n3 1\n%d\n", maxval);
-            const std::string asciiHeader = std::string(channels == 1 ? "P2" : "P3") + header;
-            const std::string binaryHeader = std::string(channels == 1 ? "P5" : "P6") + header;
-            std::string ascii = asciiHeader;
-            std::vector<uchar> binary(binaryHeader.begin(), binaryHeader.end());
-            for (int i = 0; i < 3 * channels; ++i)
-            {
-                const int value = (i % 3 == 0) ? 0 : (i % 3 == 1) ? maxval / 2 : maxval;
-                ascii += cv::format("%d ", value);
-                binary.push_back(static_cast<uchar>(value));
-            }
-            const std::vector<uchar> plain(ascii.begin(), ascii.end());
-            for (int mode : modes)
-            {
-                const Mat expected = imdecode(plain, mode);
-                const Mat actual = imdecode(binary, mode);
-                ASSERT_FALSE(expected.empty());
-                ASSERT_FALSE(actual.empty());
-                ASSERT_EQ(expected.type(), actual.type());
-                ASSERT_EQ(expected.size(), actual.size());
-                EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF))
-                    << "channels=" << channels << " maxval=" << maxval << " mode=" << mode;
-            }
+            ascii += cv::format("%d ", samples[x]);
+            binary.push_back(static_cast<uchar>(samples[x]));
         }
     }
+
+    const std::vector<uchar> plain(ascii.begin(), ascii.end());
+    const Mat decoded[] = {imdecode(plain, mode), imdecode(binary, mode)};
+    const int outputChannels = mode == IMREAD_UNCHANGED ? channels :
+                               mode == IMREAD_GRAYSCALE ? 1 : 3;
+    for (int encoding = 0; encoding < 2; ++encoding)
+    {
+        SCOPED_TRACE(encoding == 0 ? "ASCII" : "binary");
+        const Mat& image = decoded[encoding];
+        ASSERT_FALSE(image.empty());
+        ASSERT_EQ(CV_MAKETYPE(CV_8U, outputChannels), image.type());
+        ASSERT_EQ(Size(4, 1), image.size());
+        for (int x = 0; x < 4; ++x)
+            for (int c = 0; c < outputChannels; ++c)
+                EXPECT_EQ(expected[x], image.ptr<uchar>(0)[x * outputChannels + c])
+                    << "x=" << x << " channel=" << c;
+    }
 }
+
+INSTANTIATE_TEST_CASE_P(Encodings, Imgcodecs_Pxm_Maxval,
+    testing::Combine(testing::Values(1, 3), testing::Values(1, 15, 100, 255),
+                     testing::Values(IMREAD_UNCHANGED, IMREAD_GRAYSCALE,
+                                     IMREAD_COLOR, IMREAD_COLOR_RGB)));
+
 #endif
 
 }} // namespace
