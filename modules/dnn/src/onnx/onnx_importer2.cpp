@@ -992,8 +992,18 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
     if (mainGraph_)
         for (int i = 0; i < graph_proto->output_size(); i++)
             graph_output_names.insert(remap(graph_proto->output(i).name()));
+    // Initializer names must be unique, but some exports repeat them; onnxruntime keeps the last.
+    std::map<std::string, int> last_initializer;
+    for (int i = 0; i < n_consts; i++)
+        last_initializer[graph_proto->initializer(i).name()] = i;
     for (int i = 0; i < n_consts; i++) {
         opencv_onnx::TensorProto* const_i = graph_proto->mutable_initializer(i);
+        if (last_initializer[const_i->name()] != i) {
+            CV_LOG_WARNING(NULL, "DNN/ONNX: initializer '" << const_i->name()
+                           << "' is defined more than once, the last definition is used");
+            releaseONNXTensor(*const_i);
+            continue;
+        }
         Mat t = parseTensor(*const_i);
         std::string name = remap(const_i->name());
         if (mainGraph_ && !graph_output_names.count(name))

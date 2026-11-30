@@ -835,6 +835,12 @@ TEST_P(Test_ONNX_layers, PowIntBaseScalarExponent)
     testONNXModels("pow_int_base_scalar_exp", npy, 0, 0, false, true, 1);
 }
 
+// A repeated initializer name must not abort the import; the last definition wins, as in onnxruntime.
+TEST_P(Test_ONNX_layers, DuplicateInitializer)
+{
+    testONNXModels("duplicate_initializer");
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
