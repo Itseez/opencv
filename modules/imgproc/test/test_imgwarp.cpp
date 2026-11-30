@@ -854,7 +854,7 @@ TEST(Resize, Area_fractional_shared_rows)
 
 TEST(Resize, Area_half)
 {
-    const int size = 1000;
+    const Size size(258, 130);
     int types[] = { CV_8UC1, CV_8UC4,
                     CV_16UC1, CV_16UC4,
                     CV_16SC1, CV_16SC3, CV_16SC4,
@@ -870,8 +870,8 @@ TEST(Resize, Area_half)
         SCOPED_TRACE(depth);
         SCOPED_TRACE(cn);
 
-        cv::Mat src(size, size, type), dst_actual(size >> 1, size >> 1, type),
-            dst_reference(size >> 1, size >> 1, type);
+        cv::Mat src(size, type), dst_actual(size.height >> 1, size.width >> 1, type),
+            dst_reference(size.height >> 1, size.width >> 1, type);
 
         rng.fill(src, cv::RNG::UNIFORM, -1000, 1000, true);
 
