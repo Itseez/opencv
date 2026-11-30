@@ -3897,12 +3897,13 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
     const bool is_area_fast = std::abs(scale_x - iscale_x) < DBL_EPSILON &&
                               std::abs(scale_y - iscale_y) < DBL_EPSILON;
     const bool halving = is_area_fast && iscale_x == 2 && iscale_y == 2;
+    const bool fullBlocks = (int64)dsize.width*2 <= ssize.width && (int64)dsize.height*2 <= ssize.height;
 
     if (interpolation == INTER_LINEAR_EXACT)
     {
-        // in case of inv_scale_x && inv_scale_y is equal to 0.5
-        // INTER_AREA (fast) is equal to bit exact INTER_LINEAR
-        if (halving && cn != 2)//Area resize implementation for 2-channel images isn't bit-exact
+        // For these types INTER_AREA rounds a whole 2x2 block as the bit-exact formula does.
+        if (halving && fullBlocks && (depth == CV_8U || depth == CV_16U || depth == CV_16S) &&
+            (cn == 1 || cn == 3 || cn == 4))
             interpolation = INTER_AREA;
         else
         {

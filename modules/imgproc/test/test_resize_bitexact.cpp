@@ -166,6 +166,38 @@ TEST(Resize_Bitexact, Linear8U)
         }
 }
 
+// At 2x, INTER_LINEAR_EXACT averages 2x2 blocks bit-exactly for every depth and channel count.
+TEST(Resize_Bitexact, LinearExactHalving)
+{
+    for (int depth : { CV_8U, CV_8S, CV_16U, CV_16S, CV_32S })
+        for (int cn : { 1, 2, 3, 4, 5 })
+            for (const Size& ssize : { Size(36, 10), Size(35, 11) })
+            {
+                Mat src(ssize, CV_MAKETYPE(depth, cn)), dst;
+                RNG rng(depth*16 + cn);
+                const double lo = depth == CV_8U || depth == CV_16U ? 0 : depth == CV_8S ? -128 : depth == CV_16S ? -32768 : -1e9;
+                const double hi = depth == CV_8U ? 256 : depth == CV_8S ? 128 : depth == CV_16U ? 65536 : depth == CV_16S ? 32768 : 1e9;
+                rng.fill(src, RNG::UNIFORM, lo, hi);
+                resize(src, dst, Size(), 0.5, 0.5, INTER_LINEAR_EXACT);
+                ASSERT_EQ(Size(cvRound(ssize.width*0.5), cvRound(ssize.height*0.5)), dst.size());
+
+                Mat s32, d32;
+                src.convertTo(s32, CV_32S);
+                dst.convertTo(d32, CV_32S);
+                for (int y = 0; y < dst.rows; y++)
+                    for (int x = 0; x < dst.cols; x++)
+                        for (int c = 0; c < cn; c++)
+                        {
+                            const int x0 = 2*x, x1 = std::min(2*x + 1, ssize.width - 1);
+                            const int y0 = 2*y, y1 = std::min(2*y + 1, ssize.height - 1);
+                            const int64 sum = (int64)s32.ptr<int>(y0)[x0*cn + c] + s32.ptr<int>(y0)[x1*cn + c] +
+                                              s32.ptr<int>(y1)[x0*cn + c] + s32.ptr<int>(y1)[x1*cn + c];
+                            ASSERT_EQ((sum + 2) >> 2, d32.ptr<int>(y)[x*cn + c])
+                                << typeToString(src.type()) << " " << ssize << " at (" << y << ", " << x << ") channel " << c;
+                        }
+            }
+}
+
 PARAM_TEST_CASE(Resize_Bitexact, int)
 {
 public:
