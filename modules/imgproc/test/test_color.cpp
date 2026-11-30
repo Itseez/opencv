@@ -1826,7 +1826,7 @@ TEST(Imgproc_ColorBayer, accuracy) { CV_ColorBayerTest test; test.safe_run(); }
 // and compare with a normal conversion over a range of widths that exercises the vector tails.
 static void checkGrayDstAliasesSrc(int srcType, int dstType, int code, double tol)
 {
-    RNG rng(0x5eed);
+    RNG& rng = theRNG();
     const int rows = 3;
     for (int width = 1; width <= 100; width++)
     {
