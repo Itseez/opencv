@@ -1099,6 +1099,8 @@ macro(_ocv_add_precompiled_headers the_target)
     SET(pch_path "test/test_")
   elseif("${the_target}" MATCHES "^opencv_perf_.*$")
     SET(pch_path "perf/perf_")
+  elseif("${the_target}" MATCHES "^opencv_fuzz_.*$")
+    SET(pch_path "fuzz/fuzz_")
   else()
     SET(pch_path "src/")
   endif()
@@ -1457,7 +1459,7 @@ function(ocv_add_fuzz_tests)
 
       set_target_properties(${the_target} PROPERTIES LABELS "${OPENCV_MODULE_${the_module}_LABEL};FuzzTest")
       set_source_files_properties(${OPENCV_FUZZ_${the_module}_SOURCES} ${${the_target}_pch}
-        PROPERTIES LABELS "${OPENCV_MODULE_${the_module}_LABEL};PerfTest")
+        PROPERTIES LABELS "${OPENCV_MODULE_${the_module}_LABEL};FuzzTest")
 
       # Additional target properties
       set_target_properties(${the_target} PROPERTIES
@@ -1481,12 +1483,13 @@ function(ocv_add_fuzz_tests)
       endif()
 
       ocv_add_test_from_target("${the_target}" "Fuzzing" "${the_target}")
+
+      if(INSTALL_TESTS)
+        install(TARGETS ${the_target} RUNTIME DESTINATION ${OPENCV_TEST_INSTALL_PATH} COMPONENT tests)
+      endif()
     else(OCV_DEPENDENCIES_FOUND)
       # TODO: warn about unsatisfied dependencies
     endif(OCV_DEPENDENCIES_FOUND)
-    if(INSTALL_TESTS)
-      install(TARGETS ${the_target} RUNTIME DESTINATION ${OPENCV_TEST_INSTALL_PATH} COMPONENT tests)
-    endif()
   endif()
 endfunction()
 

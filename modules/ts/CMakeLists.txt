@@ -1,6 +1,6 @@
 set(the_description "The ts module")
 
-if(NOT BUILD_opencv_ts AND NOT BUILD_TESTS AND NOT BUILD_PERF_TESTS)
+if(NOT BUILD_opencv_ts AND NOT BUILD_TESTS AND NOT BUILD_PERF_TESTS AND NOT BUILD_FUZZ_TESTS)
   ocv_module_disable(ts)
 endif()
 
@@ -62,24 +62,56 @@ endif()
 
 if(BUILD_FUZZ_TESTS)
   set(CAN_BUILD_FUZZ_TEST OFF)
-  if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fuzztest)
-    add_subdirectory(fuzztest)
-    set(CAN_BUILD_FUZZ_TEST ON)
-  elseif(${CMAKE_VERSION} VERSION_GREATER "3.11.0")
-    include(FetchContent)
-    FetchContent_Declare(fuzztest
-      GIT_REPOSITORY https://github.com/google/fuzztest.git
-      GIT_TAG 2026-06-29
-    )
+  if(NOT CMAKE_VERSION VERSION_LESS "3.19")
     set(BUILD_SHARED_LIBS_SAVED ${BUILD_SHARED_LIBS})
     set(BUILD_SHARED_LIBS OFF)
-    FetchContent_MakeAvailable(fuzztest)
+    set(CMAKE_SKIP_INSTALL_RULES_SAVED_DEFINED FALSE)
+    if(DEFINED CMAKE_SKIP_INSTALL_RULES)
+      set(CMAKE_SKIP_INSTALL_RULES_SAVED_DEFINED TRUE)
+      set(CMAKE_SKIP_INSTALL_RULES_SAVED "${CMAKE_SKIP_INSTALL_RULES}")
+    endif()
+    set(CMAKE_SKIP_INSTALL_RULES ON)
+
+    set(FUZZTEST_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(ANTLR_BUILD_CPP_TESTS OFF CACHE BOOL "" FORCE)
+    set(ANTLR_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ANTLR4_INSTALL OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+
+    if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fuzztest)
+      add_subdirectory(fuzztest EXCLUDE_FROM_ALL)
+      set(CAN_BUILD_FUZZ_TEST ON)
+    else()
+      include(FetchContent)
+      if(NOT CMAKE_VERSION VERSION_LESS "3.28")
+        FetchContent_Declare(fuzztest
+          GIT_REPOSITORY https://github.com/google/fuzztest.git
+          GIT_TAG 2026-06-29
+          EXCLUDE_FROM_ALL
+        )
+      else()
+        FetchContent_Declare(fuzztest
+          GIT_REPOSITORY https://github.com/google/fuzztest.git
+          GIT_TAG 2026-06-29
+        )
+      endif()
+      FetchContent_MakeAvailable(fuzztest)
+      if(CMAKE_VERSION VERSION_LESS "3.28" AND DEFINED fuzztest_SOURCE_DIR)
+        set_property(DIRECTORY "${fuzztest_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+      endif()
+      set(CAN_BUILD_FUZZ_TEST ON)
+    endif()
+
+    if(CMAKE_SKIP_INSTALL_RULES_SAVED_DEFINED)
+      set(CMAKE_SKIP_INSTALL_RULES "${CMAKE_SKIP_INSTALL_RULES_SAVED}")
+    else()
+      unset(CMAKE_SKIP_INSTALL_RULES)
+    endif()
     set(BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS_SAVED})
-    set(CAN_BUILD_FUZZ_TEST ON)
   endif()
 
   if(CAN_BUILD_FUZZ_TEST)
     ocv_target_compile_definitions(${the_module} PUBLIC OPENCV_BUILD_FUZZ_TESTS)
-    ocv_target_link_libraries(${the_module} PUBLIC fuzztest::fuzztest fuzztest::fuzztest_gtest_main)
+    ocv_target_link_libraries(${the_module} PRIVATE fuzztest::fuzztest)
   endif()
 endif(BUILD_FUZZ_TESTS)
