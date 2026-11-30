@@ -33,15 +33,15 @@ class Remap {
                     break;
                 case 1:
                     buffX[i*mapX.cols() + j] = j;
-                    buffY[i*mapY.cols() + j] = mapY.rows() - i;
+                    buffY[i*mapY.cols() + j] = mapY.rows() - 1 - i;
                     break;
                 case 2:
-                    buffX[i*mapX.cols() + j] = mapY.cols() - j;
+                    buffX[i*mapX.cols() + j] = mapX.cols() - 1 - j;
                     buffY[i*mapY.cols() + j] = i;
                     break;
                 case 3:
-                    buffX[i*mapX.cols() + j] = mapY.cols() - j;
-                    buffY[i*mapY.cols() + j] = mapY.rows() - i;
+                    buffX[i*mapX.cols() + j] = mapX.cols() - 1 - j;
+                    buffY[i*mapY.cols() + j] = mapY.rows() - 1 - i;
                     break;
                 default:
                     break;
