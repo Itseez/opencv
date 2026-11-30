@@ -579,7 +579,11 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_Int8_layers, dnnBackendsAndTargetsInt8());
 TEST(Layer_Test_DepthwiseConvInt8_dilation, accuracy)
 {
     const int channels = 2, inpZp = 3, outZp = -5;
-    const int widths[] = {20, 33}, heights[] = {1, 2, 3, 8};
+    // The AVX2 and LASX kernels run their 32 outputs vector loop only when at least 32 outputs are
+    // left after the first (padded) one, and finish with the scalar tail. 20 stays below that
+    // (scalar only), 40 and 71 run the vector loop (stride 1, and stride 2 with dilation_w 1)
+    // followed by the shifted last block or the scalar tail.
+    const int widths[] = {20, 40, 71}, heights[] = {1, 2, 3, 8};
     RNG rng(0x1234);
 
     for (int width : widths)
