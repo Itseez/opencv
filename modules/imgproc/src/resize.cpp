@@ -3310,8 +3310,7 @@ void resolveScales(Size ssize, Size dsize, const ResizeParams& params,
     CV_Assert(inv_scale_x > 0 && inv_scale_y > 0);
 }
 
-// dst -> src along one axis. ResizeCoord collapses into this at build time, so only the table
-// builders ever see the mode and no kernel does -- which is why every mode costs the same.
+// dst -> src along one axis for the separable kernels, which never see the mode itself.
 struct AxisMap
 {
     ResizeCoord mode;
@@ -3336,23 +3335,6 @@ struct AxisMap
             return (dst + 0.5)*scale - 0.5;
         }
     }
-
-    // Every mode above is affine, so src = dst*a + b too -- a form that vectorizes where
-    // operator() does not. Only INTER_NEAREST uses it; the separable kernels need operator()'s
-    // exact expression. Its PIXEL_CENTER becomes ASYMMETRIC, where b is 0.0 and this is exact.
-    void affine(double& a, double& b) const
-    {
-        a = degenerate ? 0.0 : scale;
-        switch (mode)
-        {
-        case ResizeCoord::ASYMMETRIC:
-        case ResizeCoord::ALIGN_CORNERS:        b = 0.0;                                  break;
-        case ResizeCoord::TF_HALF_PIXEL_FOR_NN: b = 0.5*scale;                            break;
-        case ResizeCoord::HALF_PIXEL_SYMMETRIC: b = symOffset + 0.5*scale - 0.5;          break;
-        case ResizeCoord::PYTORCH_HALF_PIXEL:   b = degenerate ? 0.0 : 0.5*scale - 0.5;   break;
-        default:                                b = 0.5*scale - 0.5;                      break;
-        }
-    }
 };
 
 // ALIGN_CORNERS divides by the integer output length, as the ONNX operator defines it, so it
@@ -3373,45 +3355,59 @@ AxisMap makeAxisMap(ResizeCoord mode, double scale, int inLen, int outLen)
     return m;
 }
 
-// Fills one axis of the INTER_NEAREST source-index table; mul turns an index into the byte offset
-// the x axis needs, or is 1 for y. ONNX nearest_mode is resolved before the loop, not per entry:
-// this table is built serially while the kernel that reads it runs on every thread.
-void buildNearestTab(int* tab, int outLen, int inLen, const AxisMap& map,
-                     ResizeNearest mode, int mul)
+/** @brief One axis of the classic INTER_NEAREST table: src = floor(dst*scale), multiplying by the
+reciprocal as classic resize always has. mul turns an index into the byte offset the x axis needs,
+or is 1 for y.
+*/
+void buildLegacyNearestTab(int* tab, int outLen, int inLen, double scale, int mul)
 {
-    double a, b;
-    map.affine(a, b);
-    const int last = inLen - 1;
+    const double last = inLen - 1;
+    for (int i = 0; i < outLen; i++)
+        tab[i] = (int)std::min(i*scale, last)*mul;
+}
 
-    // Clamping in double and then truncating vectorizes where cvFloor/cvCeil do not, and gives the
-    // same answer: over [0, last] a truncating cast is the floor, outside it the clamp decides.
-    // Clamping first also keeps the cast in range.
-    const double lastd = last;
+/** @brief ONNX Resize's source coordinate, dividing by the scale as the operator does: a coordinate
+that is exactly a half-integer is then computed exactly, whatever the scale's reciprocal rounds to.
+*/
+double onnxNearestCoord(ResizeCoord mode, int i, double invScale, int inLen, int outLen)
+{
     switch (mode)
     {
-    case ResizeNearest::FLOOR:
-        for (int i = 0; i < outLen; i++)
-            tab[i] = (int)std::min(std::max(i*a + b, 0.0), lastd)*mul;
-        break;
-    case ResizeNearest::CEIL:
-        for (int i = 0; i < outLen; i++)
-            tab[i] = (int)std::ceil(std::min(std::max(i*a + b, 0.0), lastd))*mul;
-        break;
-    default:
-        // The two round-to-nearest rules differ only in which way an exact .5 goes; the epsilon
-        // is what counts as exact, matching the ONNX Resize layer.
-        {
-            const int tie = mode == ResizeNearest::ROUND_PREFER_CEIL ? 1 : 0;
-            for (int i = 0; i < outLen; i++)
-            {
-                const double src = i*a + b;
-                const int f = cvFloor(src);
-                const int idx = std::abs(src - f - 0.5) <= 1e-6 ? f + tie : cvRound(src);
-                tab[i] = std::min(std::max(idx, 0), last)*mul;
-            }
-        }
-        break;
+    case ResizeCoord::ASYMMETRIC:
+        return i/invScale;
+    case ResizeCoord::TF_HALF_PIXEL_FOR_NN:
+        return (i + 0.5)/invScale;
+    case ResizeCoord::ALIGN_CORNERS:
+        return outLen > 1 ? (double)((int64)i*(inLen - 1))/(outLen - 1) : 0.0;
+    case ResizeCoord::PYTORCH_HALF_PIXEL:
+        return outLen > 1 ? (i + 0.5)/invScale - 0.5 : 0.0;
+    case ResizeCoord::HALF_PIXEL_SYMMETRIC:
+        return (inLen*0.5 - outLen*0.5/invScale) + (i + 0.5)/invScale - 0.5;
+    default:                                    // HALF_PIXEL
+        return (i + 0.5)/invScale - 0.5;
     }
+}
+
+// ONNX nearest_mode on the coordinate as computed: only an exact .5 fraction is a tie.
+int onnxNearestIndex(double x, ResizeNearest mode, int last)
+{
+    const double f = std::floor(x);
+    double idx = f;
+    if (mode == ResizeNearest::CEIL)
+        idx = std::ceil(x);
+    else if (mode == ResizeNearest::ROUND_PREFER_FLOOR)
+        idx += x - f > 0.5 ? 1 : 0;
+    else if (mode == ResizeNearest::ROUND_PREFER_CEIL)
+        idx += x - f >= 0.5 ? 1 : 0;
+    return (int)std::min(std::max(idx, 0.0), (double)last);
+}
+
+// One axis of the INTER_NEAREST table under an ONNX coordinate mode.
+void buildNearestTab(int* tab, int outLen, int inLen, double invScale,
+                     ResizeCoord coord, ResizeNearest mode, int mul)
+{
+    for (int i = 0; i < outLen; i++)
+        tab[i] = onnxNearestIndex(onnxNearestCoord(coord, i, invScale, inLen, outLen), mode, inLen - 1)*mul;
 }
 
 // ONNX exclude_outside: zero the taps that fall off the edge and renormalise the rest. The taps
@@ -3450,15 +3446,24 @@ protected:
 class NearestKernel CV_FINAL : public ResizeKernel
 {
 public:
-    NearestKernel(int _type, Size _ssize, Size _dsize,
-                  const AxisMap& mapX, const AxisMap& mapY, ResizeNearest rounding)
+    NearestKernel(int _type, Size _ssize, Size _dsize, double inv_scale_x, double inv_scale_y,
+                  ResizeCoord coord, ResizeNearest rounding)
         : ResizeKernel(_type, _ssize, _dsize, 1)
     {
+        const int esz = (int)CV_ELEM_SIZE(type);
         buf.allocate(dsize.width + dsize.height);
         xofs = buf.data();
         yofs = xofs + dsize.width;
-        buildNearestTab(xofs, dsize.width,  ssize.width,  mapX, rounding, (int)CV_ELEM_SIZE(type));
-        buildNearestTab(yofs, dsize.height, ssize.height, mapY, rounding, 1);
+        if (coord == ResizeCoord::PIXEL_CENTER)
+        {
+            buildLegacyNearestTab(xofs, dsize.width,  ssize.width,  1./inv_scale_x, esz);
+            buildLegacyNearestTab(yofs, dsize.height, ssize.height, 1./inv_scale_y, 1);
+        }
+        else
+        {
+            buildNearestTab(xofs, dsize.width,  ssize.width,  inv_scale_x, coord, rounding, esz);
+            buildNearestTab(yofs, dsize.height, ssize.height, inv_scale_y, coord, rounding, 1);
+        }
     }
 
 protected:
@@ -3913,16 +3918,8 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
     }
 
     if (interpolation == INTER_NEAREST)
-    {
-        // Classic INTER_NEAREST samples at dst*scale and rounds down, which is exactly ONNX's
-        // asymmetric coordinate mode with nearest_mode=floor.
-        const ResizeCoord nnCoord = classicCoord ? ResizeCoord::ASYMMETRIC : params.coordMode;
-        const ResizeNearest nnRound = classicCoord ? ResizeNearest::FLOOR : params.nearestMode;
-        return slot.emplace<NearestKernel>(type, ssize, dsize,
-                                           makeAxisMap(nnCoord, scale_x, ssize.width,  dsize.width),
-                                           makeAxisMap(nnCoord, scale_y, ssize.height, dsize.height),
-                                           nnRound);
-    }
+        return slot.emplace<NearestKernel>(type, ssize, dsize, inv_scale_x, inv_scale_y,
+                                           params.coordMode, params.nearestMode);
 
     if (interpolation == INTER_NEAREST_EXACT)
         return slot.emplace<NearestExactKernel>(type, ssize, dsize);

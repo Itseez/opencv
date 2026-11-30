@@ -2172,6 +2172,11 @@ enum class ResizeCoord
 Applies when @ref cv::ResizeParams::coordMode "ResizeParams::coordMode" is not
 #ResizeCoord::PIXEL_CENTER; matches ONNX Resize's `nearest_mode` attribute. #ResizeCoord::PIXEL_CENTER
 always rounds down, which is what classic #resize does.
+
+The source coordinate is computed as ONNX Resize defines it, dividing by the scale, and a tie is
+only a coordinate whose fractional part is exactly 0.5: with `f = floor(x)`,
+#ResizeNearest::ROUND_PREFER_FLOOR picks `f + (x - f > 0.5)` and #ResizeNearest::ROUND_PREFER_CEIL
+picks `f + (x - f >= 0.5)`. The index is then clamped to the image.
 */
 enum class ResizeNearest
 {
