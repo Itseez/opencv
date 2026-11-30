@@ -441,14 +441,14 @@ static void histAccuracyValueRange(int depth, double& lo, double& hi)
     else                      { lo = -1000; hi = 1000; }
 }
 
-static void generateHistAccuracyParams(RNG& rng, int depth, int dims, HistAccuracyParams& p)
+static void generateHistAccuracyParams(RNG& rng, int depth, int dims, bool uniform, HistAccuracyParams& p)
 {
     static const int maxBins[] = { 0, 300, 40, 12, 6 };
     double vlo, vhi;
     histAccuracyValueRange(depth, vlo, vhi);
 
     p.dims = dims;
-    p.uniform = rng.uniform(0, 2) != 0;
+    p.uniform = uniform;
     p.histSize.resize(dims);
     p.edges.resize(dims);
     p.ranges.resize(dims);
@@ -492,7 +492,7 @@ static void generateHistAccuracyParams(RNG& rng, int depth, int dims, HistAccura
     }
 }
 
-static Mat generateHistAccuracyImage(RNG& rng, int depth, int cn)
+static Mat generateHistAccuracyImage(int depth, int cn, Size sz, bool roi)
 {
     double vlo, vhi;
     histAccuracyValueRange(depth, vlo, vhi);
@@ -502,9 +502,8 @@ static Mat generateHistAccuracyImage(RNG& rng, int depth, int cn)
         vhi += 100;
     }
 
-    Size sz(rng.uniform(1, 200), rng.uniform(1, 200));
     Mat img;
-    if (rng.uniform(0, 2))
+    if (roi)
     {
         // non-continuous ROI
         Mat big(sz.height + 2, sz.width + 3, CV_MAKETYPE(depth, cn));
@@ -621,53 +620,73 @@ static std::vector<int> randomHistChannels(RNG& rng, int cn, int dims)
     std::vector<int> channels(cn);
     for (int i = 0; i < cn; i++)
         channels[i] = i;
-    for (int i = cn - 1; i > 0; i--)
-        std::swap(channels[i], channels[rng.uniform(0, i + 1)]);
+    randShuffle(channels, 1., &rng);
     channels.resize(dims);
     return channels;
 }
 
-TEST(Imgproc_Hist_Calc, accuracy)
+// Parameters: depth, number of histogram dimensions, uniform bins, mask
+typedef testing::TestWithParam< testing::tuple<perf::MatDepth, int, bool, bool> > Imgproc_Hist_Calc_Accuracy;
+
+TEST_P(Imgproc_Hist_Calc_Accuracy, accuracy)
 {
+    const int depth = testing::get<0>(GetParam());
+    const int dims = testing::get<1>(GetParam());
+    const bool uniform = testing::get<2>(GetParam());
+    const bool useMask = testing::get<3>(GetParam());
     RNG& rng = cvtest::TS::ptr()->get_rng();
-    const int depths[] = { CV_8U, CV_16U, CV_32F };
-    for (int depth : depths)
-    for (int dims = 1; dims <= 4; dims++)
-    for (int iter = 0; iter < 10; iter++)
+
+    // The image layouts are not random, so that every run covers the same code paths,
+    // e.g. the SIMD path of 1D uniform histograms for single-channel 16U images without mask:
+    // even iterations use dims channels, odd iterations one extra channel; iterations 2, 3 use a
+    // non-continuous ROI. Iterations 0-3 are wide enough for any SIMD width, 4-5 can be tiny.
+    for (int iter = 0; iter < 6; iter++)
     {
+        const int cn = std::min(dims + (iter & 1), 4);
+        const bool roi = iter == 2 || iter == 3;
+        const int minSize = iter < 4 ? 64 : 1;
+        const Size sz(rng.uniform(minSize, 200), rng.uniform(minSize, 200));
+
         HistAccuracyParams p;
-        generateHistAccuracyParams(rng, depth, dims, p);
-        int cn = std::min(dims + rng.uniform(0, 2), 4);
-        Mat img = generateHistAccuracyImage(rng, depth, cn);
+        generateHistAccuracyParams(rng, depth, dims, uniform, p);
+        Mat img = generateHistAccuracyImage(depth, cn, sz, roi);
         std::vector<int> channels = randomHistChannels(rng, cn, dims);
         injectHistBoundaryValues(rng, img, channels, p);
         Mat mask;
-        if (rng.uniform(0, 2))
+        if (useMask)
         {
             mask.create(img.size(), CV_8U);
             randu(mask, Scalar::all(0), Scalar::all(2)); // ~50% of pixels are masked out
         }
-        SCOPED_TRACE(cv::format("depth=%d dims=%d iter=%d uniform=%d cn=%d size=%dx%d mask=%d",
-                                depth, dims, iter, (int)p.uniform, cn, img.cols, img.rows, (int)!mask.empty()));
+        SCOPED_TRACE(cv::format("iter=%d cn=%d size=%dx%d roi=%d", iter, cn, img.cols, img.rows, (int)roi));
 
         Mat ref = refCalcHist(img, channels, mask, p);
 
         Mat hist;
-        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], p.uniform, false);
+        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
         expectHistEqual(ref, hist, "dense");
 
         // accumulate=true adds to the existing histogram
-        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], p.uniform, true);
+        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, true);
         expectHistEqual(ref * 2, hist, "dense, accumulated");
 
         SparseMat shist;
-        calcHist(&img, 1, &channels[0], mask, shist, dims, &p.histSize[0], &p.ranges[0], p.uniform, false);
+        calcHist(&img, 1, &channels[0], mask, shist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
         ASSERT_EQ(dims, shist.dims());
         Mat shistDense;
         shist.convertTo(shistDense, CV_32F);
         expectHistEqual(ref, shistDense, "sparse");
     }
 }
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Hist_Calc_Accuracy,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Values(1, 2, 3, 4),
+        testing::Bool(),  // uniform
+        testing::Bool()   // mask
+    )
+);
 
 }} // namespace
 /* End Of File */
