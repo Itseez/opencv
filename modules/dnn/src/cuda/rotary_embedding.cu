@@ -16,7 +16,6 @@
 
 #include <opencv2/core.hpp>
 
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 

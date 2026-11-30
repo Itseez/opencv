@@ -1445,10 +1445,18 @@ struct Layer_RotaryEmbedding : public TestBaseWithParam<tuple<Backend, Target> >
 {
     void test_chain(int B, int H, int S, int D)
     {
+        const Backend backend = get<0>(GetParam());
+        const Target target = get<1>(GetParam());
+        const bool supported = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+                               (backend == DNN_BACKEND_CUDA &&
+                                (target == DNN_TARGET_CUDA || target == DNN_TARGET_CUDA_FP16));
+        if (!supported)
+            throw SkipTestException("Backend/target is not supported by the new graph engine");
+
         const std::string model = findDataFile("dnn/onnx/models/rotary_embedding_chain_16.onnx", true);
         Net net = readNetFromONNX(model, ENGINE_OPENCV);
-        net.setPreferableBackend(get<0>(GetParam()));
-        net.setPreferableTarget(get<1>(GetParam()));
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
 
         Mat X(MatShape{B, H, S, D}, CV_32F), C(MatShape{S, D / 2}, CV_32F), Sn(MatShape{S, D / 2}, CV_32F);
         Mat Pos(MatShape{B, S}, CV_64S);
@@ -1463,7 +1471,8 @@ struct Layer_RotaryEmbedding : public TestBaseWithParam<tuple<Backend, Target> >
         net.setInput(C, "COS");
         net.setInput(Sn, "SIN");
         net.setInput(Pos, "POS");
-        net.forward();
+        net.forward(); // eager warmup
+        net.forward(); // CUDA Graph capture warmup
 
         TEST_CYCLE()
         {
@@ -1486,6 +1495,14 @@ PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_4x16x1024x64)
     test_chain(4, 16, 1024, 64);
 }
 
-INSTANTIATE_TEST_CASE_P(/**/, Layer_RotaryEmbedding, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_RotaryEmbedding,
+                        dnnBackendsAndTargets(/* withInferenceEngine= */ false,
+                                              /* withHalide= */          false,
+                                              /* withCpuOCV= */          true,
+                                              /* withVkCom= */           false,
+                                              /* withCUDA= */            true,
+                                              /* withNgraph= */          false,
+                                              /* withWebnn= */           false,
+                                              /* withCann= */            false));
 
 } // namespace
