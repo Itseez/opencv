@@ -91,7 +91,10 @@ is not downloaded.
 
 Memory the CPU addresses (an integrated GPU's, when the backend says so with
 `Backend::hostAddress()`) is used in place: `getMat()` waits for the thread's device work and
-returns the device's own bytes.
+returns the device's own bytes. On an integrated GPU a kernel that reads lines the CPU still caches
+runs up to three times as slow, read after read. Uploads therefore write this memory past the CPU
+caches. What the CPU writes through a Mat view is flushed from its caches before the device's third
+read, because a flush costs about two such reads, so data read once or twice is cheaper left alone.
 
 Writing a backend
 -----------------
@@ -153,12 +156,18 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
 * CUDA (`src/accel/backend_cuda.cpp`), built in when OpenCV is built with CUDA. Discrete GPUs use
   device memory from a stream-ordered pool of the backend's own, which keeps freed memory for reuse
   while the pool holds less than a quarter of the device's memory; integrated GPUs from Xavier on
-  use pinned host memory mapped into the GPU, which the CPU uses in place. It implements `flip`
+  use pinned host memory mapped into the GPU, which the CPU uses in place. Pinning and mapping a
+  block costs milliseconds, so freed blocks are kept for reuse, up to
+  `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (1 GiB by default), and a request takes
+  the smallest kept block that wastes less than an eighth. It implements `flip`
   and `transpose`, in place too. Its kernels and runtime calls (`src/accel/gpu/`) are written
   once for the CUDA and HIP runtimes.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
   needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
-  wherever that build runs. It has the operations of the CUDA backend, from the same sources. By
+  wherever that build runs. It has the operations of the CUDA backend, from the same sources.
+  Integrated GPUs use pinned host memory as on CUDA, allocated coarse-grained: on fine-grained
+  memory every GPU access looks into the CPU caches, up to ten times slower, while the CPU and the
+  GPU need to agree only when a stream is synchronized, which is when the CPU may use the data. By
   default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
   the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
   On a GPU the build has no code for, operations run on the CPU.
