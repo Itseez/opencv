@@ -28,7 +28,7 @@ PERF_TEST_P_(Layer_RMSNormCUDA_Perf, Chain)
     randu(X, -1.f, 1.f);
     randu(scale, 0.5f, 1.5f);
 
-    Net net = readNetFromONNX(modelPath);
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
     net.setPreferableBackend(DNN_BACKEND_CUDA);
     net.setPreferableTarget(target);
     net.setInput(X, "X");
@@ -37,8 +37,6 @@ PERF_TEST_P_(Layer_RMSNormCUDA_Perf, Chain)
 
     TEST_CYCLE()
     {
-        net.setInput(X, "X");
-        net.setInput(scale, "S");
         Mat out = net.forward();
     }
     SANITY_CHECK_NOTHING();

@@ -13,6 +13,8 @@
 #include "../cuda4dnn/csl/span.hpp"
 #include "../cuda4dnn/kernels/rms_norm.hpp"
 
+#include <opencv2/core.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -162,8 +164,8 @@ void fused_rmsnorm(const Stream& stream, Span<T> output, View<T> input,
         return;
 
     CV_Assert(output.size() == input.size());
-    CV_Assert(input.size() == loops * norm_size);
-    CV_Assert(scale.size() == norm_size);
+    CV_Assert(input.size() >= 0 && static_cast<std::size_t>(input.size()) == loops * norm_size);
+    CV_Assert(scale.size() >= 0 && static_cast<std::size_t>(scale.size()) == norm_size);
 
     T* out_p = output.data().get();
     const T* in_p = input.data().get();

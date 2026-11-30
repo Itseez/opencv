@@ -16,7 +16,7 @@ TEST(Layer_RMSNormCUDA, AccuracyAllPathsAndSimplified)
 
     auto checkModel = [&](const std::string& modelRelPath, const Mat& X, const Mat& S) {
         const std::string modelPath = findDataFile(modelRelPath, true);
-        Net cpu = readNetFromONNX(modelPath);
+        Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
         cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
         cpu.setPreferableTarget(DNN_TARGET_CPU);
         cpu.setInput(X, "X");
@@ -24,7 +24,8 @@ TEST(Layer_RMSNormCUDA, AccuracyAllPathsAndSimplified)
         Mat ref = cpu.forward().clone();
 
         for (Target target : targets) {
-            Net gpu = readNetFromONNX(modelPath);
+            SCOPED_TRACE(testing::Message() << modelRelPath << " target=" << static_cast<int>(target));
+            Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
             gpu.setPreferableBackend(DNN_BACKEND_CUDA);
             gpu.setPreferableTarget(target);
             gpu.setInput(X, "X");
@@ -39,11 +40,19 @@ TEST(Layer_RMSNormCUDA, AccuracyAllPathsAndSimplified)
     };
 
     // Covers norm_size=1, reg-cached vectorized MAX_VECS=1 (768), scalar unaligned (771),
-    // FP32 MAX_VECS=4 / FP16 MAX_VECS=1 (2048), FP32 MAX_VECS=4 / FP16 MAX_VECS=2 (4096),
-    // and 2-pass streaming >4096 (5120).
-    for (int C : {1, 768, 771, 2048, 4096, 5120}) {
+    // FP32-vec / FP16-scalar split (772), FP32 MAX_VECS=4 / FP16 MAX_VECS=1 (2048),
+    // FP32 MAX_VECS=4 / FP16 MAX_VECS=2 (4096), and 2-pass streaming >4096 (5120).
+    for (int C : {1, 768, 771, 772, 2048, 4096, 5120}) {
         SCOPED_TRACE(testing::Message() << "RMSNormalization C=" << C);
         Mat X(MatShape{2, 8, C}, CV_32F), S(MatShape{C}, CV_32F);
+        theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+        theRNG().fill(S, RNG::UNIFORM, 0.5f, 1.5f);
+        checkModel("dnn/onnx/models/rms_norm_3d_last_axis.onnx", X, S);
+    }
+
+    // Odd loops (3 rows) with 16-byte-aligned row width.
+    {
+        Mat X(MatShape{3, 1, 768}, CV_32F), S(MatShape{768}, CV_32F);
         theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
         theRNG().fill(S, RNG::UNIFORM, 0.5f, 1.5f);
         checkModel("dnn/onnx/models/rms_norm_3d_last_axis.onnx", X, S);
