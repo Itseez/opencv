@@ -647,7 +647,7 @@ public:
 
     virtual void operator() (const Range& range) const CV_OVERRIDE
     {
-        AutoBuffer<fixedpoint> linebuf(interp_y_len * dst_width * cn);
+        AutoBuffer<fixedpoint> linebuf((size_t)interp_y_len * dst_width * cn);
         int last_eval = - interp_y_len;
         int evalbuf_start = 0;
         int rmin_y = max(min_y, range.start);
@@ -791,6 +791,7 @@ public:
     {
         const int src_width = ssize.width, src_height = ssize.height;
         const int dst_width = dsize.width, dst_height = dsize.height;
+        CV_Assert((int64)std::max(src_width, dst_width)*CV_MAT_CN(type)*interpolation::len <= INT_MAX);
         switch (CV_MAT_CN(type))
         {
         case  1: hResize = src_width > interpolation::len ? hlineResizeCn<ET, fixedpoint, interpolation::len, true, 1> : hlineResizeCn<ET, fixedpoint, interpolation::len, false, 1>; break;
@@ -3451,7 +3452,8 @@ public:
         : ResizeKernel(_type, _ssize, _dsize, 1)
     {
         const int esz = (int)CV_ELEM_SIZE(type);
-        buf.allocate(dsize.width + dsize.height);
+        CV_Assert((int64)ssize.width*esz <= INT_MAX);
+        buf.allocate((size_t)dsize.width + dsize.height);
         xofs = buf.data();
         yofs = xofs + dsize.width;
         if (coord == ResizeCoord::PIXEL_CENTER)
@@ -3524,12 +3526,13 @@ public:
         CV_Assert( func != 0 );
 
         const int cn = CV_MAT_CN(type), area = iscale_x*iscale_y;
-        buf.allocate(area + dsize.width*cn);
+        buf.allocate((size_t)area + (size_t)dsize.width*cn);
         ofs = buf.data();
         xofs = ofs + area;
 
         // The source step is baked into ofs, which is why the batch cache keys on it.
         const size_t srcstep = srcStep / CV_ELEM_SIZE1(type);
+        CV_Assert((int64)(iscale_y - 1)*srcstep + (int64)iscale_x*cn <= INT_MAX);
         int k = 0;
         for( int sy = 0; sy < iscale_y; sy++ )
             for( int sx = 0; sx < iscale_x; sx++ )
@@ -3575,9 +3578,9 @@ public:
         func = area_tab[CV_MAT_DEPTH(type)];
         CV_Assert( func != 0 );
 
-        buf.allocate((ssize.width + ssize.height)*2);
+        buf.allocate(((size_t)ssize.width + ssize.height)*2);
         xtab = buf.data();
-        ytab = xtab + ssize.width*2;
+        ytab = xtab + (size_t)ssize.width*2;
 
         xtab_size = computeResizeAreaTab(ssize.width, dsize.width, cn, scale_x, xtab);
         ytab_size = computeResizeAreaTab(ssize.height, dsize.height, 1, scale_y, ytab);
@@ -3735,6 +3738,9 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     const double scale_x = 1./inv_scale_x, scale_y = 1./inv_scale_y;
     int k, sx, sy, dx, dy;
+    // The tables and row kernels index samples times taps with int.
+    CV_Assert((int64)dsize.width*cn*separableTaps(interpolation) <= INT_MAX &&
+              (int64)ssize.width*cn <= INT_MAX);
     int width = dsize.width*cn;
     bool area_mode = interpolation == INTER_AREA;
     bool fixpt = depth == CV_8U;
@@ -3754,13 +3760,13 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
 
     CV_Assert( func != 0 );
 
-    buf.allocate((width + dsize.height)*(sizeof(int) + sizeof(float)*ksize));
+    buf.allocate(((size_t)width + dsize.height)*(sizeof(int) + sizeof(float)*ksize));
     xofs = (int*)buf.data();
     yofs = xofs + width;
     float* alphaf = (float*)(yofs + dsize.height);
     short* ialpha = (short*)alphaf;
-    float* betaf = alphaf + width*ksize;
-    short* ibeta = ialpha + width*ksize;
+    float* betaf = alphaf + (size_t)width*ksize;
+    short* ibeta = ialpha + (size_t)width*ksize;
     float cbuf[MAX_ESIZE] = {0};
 
     for( dx = 0; dx < dsize.width; dx++ )
@@ -3928,7 +3934,8 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
     // which is what the INTER_AREA fast kernel does, as long as every block keeps a pixel inside the
     // image (an fx/fy given next to a larger dsize can push blocks out). The modes that sample
     // anywhere else do not average, so they keep the linear kernel.
-    const bool blocksInside = dsize.width*2 <= ssize.width + 1 && dsize.height*2 <= ssize.height + 1;
+    const bool blocksInside = (int64)dsize.width*2 <= (int64)ssize.width + 1 &&
+                              (int64)dsize.height*2 <= (int64)ssize.height + 1;
     if (interpolation == INTER_LINEAR && halving && blocksInside &&
         (classicCoord || params.coordMode == ResizeCoord::HALF_PIXEL))
         interpolation = INTER_AREA;
