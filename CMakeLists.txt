@@ -459,6 +459,11 @@ if(BUILD_FUZZ_TESTS AND NOT (CV_CLANG AND UNIX AND NOT APPLE AND NOT ANDROID AND
   message(STATUS "BUILD_FUZZ_TESTS requires a native non-Apple/non-Android Unix Clang build with CMake >= 3.19. Disabling BUILD_FUZZ_TESTS.")
   set(BUILD_FUZZ_TESTS OFF CACHE BOOL "Build fuzz tests" FORCE)
 endif()
+if(BUILD_FUZZ_TESTS AND (FUZZTEST_FUZZING_MODE OR FUZZTEST_COMPATIBILITY_MODE STREQUAL "libfuzzer"))
+  if(NOT DEFINED OPENCV_SKIP_LINK_NO_UNDEFINED)
+    set(OPENCV_SKIP_LINK_NO_UNDEFINED ON)
+  endif()
+endif()
 OCV_OPTION(BUILD_PERF_TESTS         "Build performance tests"                     NOT INSTALL_CREATE_DISTRIB  IF (NOT APPLE_FRAMEWORK) )
 OCV_OPTION(BUILD_TESTS              "Build accuracy & regression tests"           NOT INSTALL_CREATE_DISTRIB  IF (NOT APPLE_FRAMEWORK) )
 OCV_OPTION(BUILD_WITH_DEBUG_INFO    "Include debug info into release binaries ('OFF' means default settings)" OFF )
@@ -1079,8 +1084,17 @@ include(cmake/OpenCVExtraTargets.cmake)
 # opencv.hpp and legacy headers
 add_subdirectory(include)
 
+# FuzzTest dependency (added before module compiler options and fuzzing flags)
+if(BUILD_FUZZ_TESTS)
+  include(cmake/OpenCVFindFuzzTest.cmake)
+endif()
+
 # Enable compiler options for OpenCV modules/apps/samples only (ignore 3rdparty)
 ocv_add_modules_compiler_options()
+
+if(HAVE_FUZZTEST)
+  fuzztest_setup_fuzzing_flags()
+endif()
 
 # OpenCV modules
 ocv_register_modules()

@@ -1156,6 +1156,9 @@ endif()
 if(DEFINED OPENCV_BUILD_PERF_TEST_MODULES_LIST)
   string(REPLACE "," ";" OPENCV_BUILD_PERF_TEST_MODULES_LIST "${OPENCV_BUILD_PERF_TEST_MODULES_LIST}")  # support comma-separated list (,) too
 endif()
+if(DEFINED OPENCV_BUILD_FUZZ_TEST_MODULES_LIST)
+  string(REPLACE "," ";" OPENCV_BUILD_FUZZ_TEST_MODULES_LIST "${OPENCV_BUILD_FUZZ_TEST_MODULES_LIST}")  # support comma-separated list (,) too
+endif()
 
 # auxiliary macro to parse arguments of ocv_add_accuracy_tests and ocv_add_perf_tests commands
 macro(__ocv_parse_test_sources tests_type)
@@ -1385,12 +1388,8 @@ endfunction()
 function(ocv_add_fuzz_tests)
   ocv_debug_message("ocv_add_fuzz_tests(" ${ARGN} ")")
 
-  if(WINRT)
-    set(OPENCV_DEBUG_POSTFIX "")
-  endif()
-
   set(fuzz_path "${CMAKE_CURRENT_LIST_DIR}/fuzz")
-  if(BUILD_FUZZ_TESTS
+  if(BUILD_FUZZ_TESTS AND HAVE_FUZZTEST
       AND (NOT DEFINED OPENCV_BUILD_FUZZ_TEST_MODULES_LIST
           OR OPENCV_BUILD_FUZZ_TEST_MODULES_LIST STREQUAL "all"
           OR ";${OPENCV_BUILD_FUZZ_TEST_MODULES_LIST};" MATCHES ";${name};"
@@ -1413,13 +1412,34 @@ function(ocv_add_fuzz_tests)
         set(fuzz_py_exe "python3")
       endif()
 
+      set(fuzz_defs_file "${OpenCV_BINARY_DIR}/fuzz_preprocessor_defs.json")
+      get_property(_fuzz_defs_ready GLOBAL PROPERTY OPENCV_FUZZ_DEFS_GENERATED)
+      if(NOT _fuzz_defs_ready)
+        include("${OpenCV_SOURCE_DIR}/cmake/OpenCVBindingsPreprocessorDefinitions.cmake")
+        ocv_bindings_generator_populate_preprocessor_definitions(
+          OPENCV_MODULES_BUILD
+          fuzz_preprocessor_defs
+        )
+        set(__fuzz_defs_str "{\n${fuzz_preprocessor_defs}\n}\n")
+        set(__fuzz_defs_existing "")
+        if(EXISTS "${fuzz_defs_file}")
+          file(READ "${fuzz_defs_file}" __fuzz_defs_existing)
+        endif()
+        if(NOT "${__fuzz_defs_existing}" STREQUAL "${__fuzz_defs_str}")
+          file(WRITE "${fuzz_defs_file}" "${__fuzz_defs_str}")
+        endif()
+        set_property(GLOBAL PROPERTY OPENCV_FUZZ_DEFS_GENERATED TRUE)
+      endif()
+
       set(fuzz_generated_src "${CMAKE_CURRENT_BINARY_DIR}/fuzz_generated.cpp")
       add_custom_command(
         OUTPUT "${fuzz_generated_src}"
         COMMAND "${fuzz_py_exe}" "${OpenCV_SOURCE_DIR}/modules/ts/src/fuzz_generator.py"
+                "--defs" "${fuzz_defs_file}"
                 "${name}" "${fuzz_generated_src}" ${OPENCV_MODULE_${the_module}_HEADERS}
         DEPENDS "${OpenCV_SOURCE_DIR}/modules/ts/src/fuzz_generator.py"
                 "${OpenCV_SOURCE_DIR}/modules/python/src2/hdr_parser.py"
+                "${fuzz_defs_file}"
                 ${OPENCV_MODULE_${the_module}_HEADERS}
         COMMENT "Generating fuzz tests for ${name}"
       )
@@ -1451,10 +1471,6 @@ function(ocv_add_fuzz_tests)
       ocv_target_include_modules(${the_target} ${fuzz_deps})
       ocv_target_link_libraries(${the_target} PRIVATE ${fuzz_deps} fuzztest::fuzztest fuzztest::fuzztest_gtest_main ${OPENCV_MODULE_${the_module}_DEPS} ${OPENCV_LINKER_LIBS} ${OPENCV_FUZZ_${the_module}_DEPS})
 
-      if(CV_CLANG)
-        target_compile_options(${the_target} PRIVATE -fsanitize-coverage=inline-8bit-counters -fsanitize-coverage=trace-cmp)
-      endif()
-
       add_dependencies(opencv_fuzz_tests ${the_target})
 
       set_target_properties(${the_target} PROPERTIES LABELS "${OPENCV_MODULE_${the_module}_LABEL};FuzzTest")
@@ -1468,14 +1484,6 @@ function(ocv_add_fuzz_tests)
       )
       if(ENABLE_SOLUTION_FOLDERS)
         set_target_properties(${the_target} PROPERTIES FOLDER "tests with fuzzing")
-      endif()
-
-      if(WINRT)
-        # removing APPCONTAINER from tests to run from console
-        # look for detailed description inside of ocv_create_module macro above
-        add_custom_command(TARGET "opencv_fuzz_${name}"
-                           POST_BUILD
-                           COMMAND link.exe /edit /APPCONTAINER:NO $(TargetPath))
       endif()
 
       if(NOT BUILD_opencv_world)
