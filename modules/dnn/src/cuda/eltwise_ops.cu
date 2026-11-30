@@ -49,32 +49,6 @@ namespace raw {
 
     template <class T, class EltwiseOp, std::size_t Rank>
     __global__ void eltwise_op_bcast(
-        Span<T> output, array<size_type, Rank> out_strides,
-        View<T> x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
-        View<T> y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
-        const typename EltwiseOp::Params params) {
-        EltwiseOp eltwise_op(params);
-
-        for (auto i : grid_stride_range(output.size())) {
-            index_type out_index = i / out_strides[0];
-            index_type x_index = x_bcast[0] ? 0 : out_index * x_strides[0];
-            index_type y_index = y_bcast[0] ? 0 : out_index * y_strides[0];
-
-            for (int j = 1; j < Rank; j++)
-            {
-                out_index = (i % out_strides[j - 1]) / out_strides[j];
-                if (!x_bcast[j])
-                    x_index += out_index * x_strides[j];
-                if (!y_bcast[j])
-                    y_index += out_index * y_strides[j];
-            }
-
-            output[i] = eltwise_op(x[x_index], y[y_index]);
-        }
-    }
-
-    template <class T, class EltwiseOp, std::size_t Rank>
-    __global__ void eltwise_op_bcast_fast(
         Span<T> output, array<fast_divmod, Rank> out_dm,
         View<T> x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
         View<T> y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
@@ -192,8 +166,7 @@ void launch_eltwise_op_bcast(
     CV_Assert(inBcast1.size() == Rank);
     CV_Assert(inBcast2.size() == Rank);
 
-    array<size_type, Rank> outStride_k, inStride1_k, inStride2_k;
-    outStride_k.assign(std::begin(outStride), std::end(outStride));
+    array<size_type, Rank> inStride1_k, inStride2_k;
     inStride1_k.assign(std::begin(inStride1), std::end(inStride1));
     inStride2_k.assign(std::begin(inStride2), std::end(inStride2));
 
@@ -202,9 +175,8 @@ void launch_eltwise_op_bcast(
     inBcast2_k.assign(std::begin(inBcast2), std::end(inBcast2));
 
     const std::size_t total_elems = output.size();
-    const bool can_fast = (total_elems <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
-    if (can_fast && Rank >= 2) {
+    if (Rank >= 2) {
         constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
         const bool xb_last = inBcast1[Rank - 1] != 0;
         const bool yb_last = inBcast2[Rank - 1] != 0;
@@ -238,25 +210,19 @@ void launch_eltwise_op_bcast(
         }
     }
 
-    if (can_fast) {
-        array<fast_divmod, Rank> outDm;
-        for (std::size_t j = 0; j < Rank; ++j)
-            outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
-        auto kernel = raw::eltwise_op_bcast_fast<T, EltwiseOp, Rank>;
-        auto policy = make_policy(kernel, total_elems, 0, stream);
-        launch_kernel(kernel, policy, output, outDm, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
-        return;
-    }
-
+    array<fast_divmod, Rank> outDm;
+    for (std::size_t j = 0; j < Rank; ++j)
+        outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
     auto kernel = raw::eltwise_op_bcast<T, EltwiseOp, Rank>;
     auto policy = make_policy(kernel, total_elems, 0, stream);
-    launch_kernel(kernel, policy, output, outStride_k, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
+    launch_kernel(kernel, policy, output, outDm, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
 }
 
 GENERATE_KERNEL_DISPATCHER_2TP(eltwise_op_bcast_dispatcher, launch_eltwise_op_bcast);
 
 template <class T, class EltwiseOp> static
 void eltwise_op(const Stream& stream, TensorSpan<T> output, TensorView<T> x, TensorView<T> y, const typename EltwiseOp::Params& params = {}) {
+    CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
     if (is_shape_same(output, x) && is_shape_same(output, y))
     {
         /* no broadcasting; use fast path */
