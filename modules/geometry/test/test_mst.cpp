@@ -407,11 +407,14 @@ TEST(MSTInvalidInput, negativeNodeIndex)
         {{0, 1, 1.0}, {-1, 2, 1.0}, {1, 2, 0.5}},  // negative source
     };
 
-    for (const auto& edges : graphs)
+    for (size_t i = 0; i < graphs.size(); i++)
     {
-        std::vector<MSTEdge> mst;
-        EXPECT_FALSE(buildMST(3, edges, mst, MST_PRIM, 0));
-        EXPECT_FALSE(buildMST(3, edges, mst, MST_KRUSKAL, 0));
+        std::vector<MSTEdge> primMST, kruskalMST;
+        bool resultPrim = buildMST(3, graphs[i], primMST, MST_PRIM, 0);
+        bool resultKruskal = buildMST(3, graphs[i], kruskalMST, MST_KRUSKAL, 0);
+
+        EXPECT_FALSE(resultPrim) << "Prim's algorithm should reject graph " << i;
+        EXPECT_FALSE(resultKruskal) << "Kruskal's algorithm should reject graph " << i;
     }
 }
 
