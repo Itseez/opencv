@@ -1787,19 +1787,35 @@ INSTANTIATE_TEST_CASE_P(Core_MinMaxLoc, ElemWiseTest, ::testing::Values(ElemWise
 INSTANTIATE_TEST_CASE_P(Core_reduceArgMinMax, ElemWiseTest, ::testing::Values(ElemWiseOpPtr(new reduceArgMinMaxOp)));
 INSTANTIATE_TEST_CASE_P(Core_CartToPolarToCart, ElemWiseTest, ::testing::Values(ElemWiseOpPtr(new CartToPolarToCartOp)));
 
-TEST(Core_ReduceSum, wideAccumulatorFor8u)
+TEST(Core_Reduce, wideAccumulatorFor8u)
 {
-    const int length = INT_MAX / UCHAR_MAX + 1;
-    const int64 expected = static_cast<int64>(length) * UCHAR_MAX;
+    const int sumLength = INT_MAX / UCHAR_MAX + 1;
+    const int sum2Length = INT_MAX / (UCHAR_MAX * UCHAR_MAX) + 1;
+    const int64 sum = static_cast<int64>(sumLength) * UCHAR_MAX;
+    const int64 sum2 = static_cast<int64>(sum2Length) * UCHAR_MAX * UCHAR_MAX;
     for (int dim = 0; dim < 2; ++dim)
     {
         SCOPED_TRACE(dim);
-        const Mat src(dim == 0 ? length : 1, dim == 0 ? 1 : length, CV_8U, Scalar::all(UCHAR_MAX));
+        const Mat src(dim == 0 ? sumLength : 1, dim == 0 ? 1 : sumLength, CV_8U, Scalar::all(UCHAR_MAX));
         Mat dst;
         cv::reduce(src, dst, dim, REDUCE_SUM, CV_32F);
-        EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+        EXPECT_EQ(static_cast<float>(sum), dst.at<float>(0, 0));
         cv::reduce(src, dst, dim, REDUCE_SUM, CV_64F);
-        EXPECT_EQ(static_cast<double>(expected), dst.at<double>(0, 0));
+        EXPECT_EQ(static_cast<double>(sum), dst.at<double>(0, 0));
+
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32F);
+        EXPECT_NEAR(UCHAR_MAX, dst.at<float>(0, 0), 1e-3);
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_64F);
+        EXPECT_NEAR(UCHAR_MAX, dst.at<double>(0, 0), 1e-9);
+        cv::reduce(src, dst, dim, REDUCE_AVG);
+        ASSERT_EQ(CV_8UC1, dst.type());
+        EXPECT_EQ(UCHAR_MAX, dst.at<uchar>(0, 0));
+
+        const Mat src2 = dim == 0 ? src.rowRange(0, sum2Length) : src.colRange(0, sum2Length);
+        cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_32F);
+        EXPECT_EQ(static_cast<float>(sum2), dst.at<float>(0, 0));
+        cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_64F);
+        EXPECT_EQ(static_cast<double>(sum2), dst.at<double>(0, 0));
     }
 }
 
