@@ -10,17 +10,20 @@
 #include "../csl/stream.hpp"
 #include "../csl/cublas.hpp"
 #include "../csl/cudnn.hpp"
-#include "../csl/cudnn/sdpa.hpp"
+#include "../csl/cudnn/graph.hpp"
 #include "../csl/tensor.hpp"
 #include "../csl/workspace.hpp"
 
+#include "../kernels/permute.hpp"
 #include "../kernels/softmax.hpp"
 
 #include <opencv2/core.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -41,7 +44,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
      *  producing Y [B, Sq, H*Dv].
      *
      *  FP16 uses cuDNN 9+ Graph-API FlashAttention (O(S) memory, direct BSHD output);
-     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS + single-pass/online softmax + scatter.
+     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS + kernels::softmax + scatter.
      */
     template <class T>
     class SDPAOp final : public CUDABackendNode {
@@ -80,7 +83,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             csl::WorkspaceBuilder builder;
             if (use_cudnn_sdpa) {
-                builder.require<T>(B * H * S_kv * D); // K transposed from K^T [B,H,D,Skv] -> [B,H,Skv,D]
+                builder.require<T>(B * H * S_kv * D); // K permuted from K^T [B,H,D,Skv] -> [B,H,Skv,D]
                 if (sdpaGraph.get_workspace_size() > 0)
                     builder.require(sdpaGraph.get_workspace_size());
             } else if (B > 0 && H > 0 && S_q > 0 && S_kv > 0 && D > 0 && D_v > 0) {
@@ -91,6 +94,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     const std::size_t fitted = max_score_bytes / row_bytes;
                     q_tile = std::min<std::size_t>(S_q, std::max<std::size_t>(1, fitted));
                 }
+                CV_Assert(S_kv <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+                CV_Assert(B * H * q_tile <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
                 builder.require<T>(B * H * q_tile * S_kv); // scores_tile
                 builder.require<T>(B * H * q_tile * D_v);  // ctx_tile
             }
@@ -123,15 +128,15 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             csl::WorkspaceAllocator allocator(workspace);
 
             if (use_cudnn_sdpa) {
-                auto K_buf = allocator.get_span<T>(B * H * S_kv * D);
-                kernels::transpose_last2<T>(stream, K_buf, csl::View<T>(KT),
-                                            static_cast<int>(B * H), static_cast<int>(D), static_cast<int>(S_kv));
+                const std::array<std::size_t, 4> k_shape = { B, H, S_kv, D };
+                auto K_buf = allocator.get_tensor_span<T>(k_shape.begin(), k_shape.end());
+                kernels::permute<T>(stream, K_buf, KT, { 0, 1, 3, 2 });
 
                 void* sdpa_ws = nullptr;
                 if (sdpaGraph.get_workspace_size() > 0)
                     sdpa_ws = allocator.get_instance(sdpaGraph.get_workspace_size()).get().get();
 
-                csl::DevicePtr<const T> k_ptr(K_buf.data().get());
+                csl::DevicePtr<const T> k_ptr(K_buf.get().get());
                 sdpaGraph.execute(cudnnHandle, Q.get(), k_ptr, V.get(), Y.get(), sdpa_ws);
                 return;
             }
@@ -157,10 +162,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 const std::size_t tile_scores_elems = B * H * qlen * S_kv;
                 csl::Span<T> scores_span(scores_tile.data(), tile_scores_elems);
                 csl::View<T> scores_view(scores_tile.data(), tile_scores_elems);
-                kernels::row_softmax<T>(
+                kernels::softmax<T>(
                     stream, scores_span, scores_view,
-                    static_cast<std::int64_t>(B * H) * static_cast<std::int64_t>(qlen),
-                    static_cast<int>(S_kv));
+                    static_cast<int>(S_kv), static_cast<int>(B * H * qlen), 1, false);
 
                 // scores_tile [B*H, qlen, S_kv] @ V [B*H, S_kv, D_v] -> ctx_tile [B*H, qlen, D_v]
                 csl::cublas::gemmStridedBatched<T>(

@@ -10,6 +10,7 @@
 #include "limits.hpp"
 #include "vector_traits.hpp"
 #include "fast_divmod.hpp"
+#include "execution.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -609,229 +610,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace attn_detail {
 
-        template <class T>
-        __device__ __forceinline__ float to_float(T x);
-        template <>
-        __device__ __forceinline__ float to_float<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <>
-        __device__ __forceinline__ float to_float<__half>(__half x) { return __half2float(x); }
-#endif
-
-        template <class T>
-        __device__ __forceinline__ T from_float(float x);
-        template <>
-        __device__ __forceinline__ float from_float<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <>
-        __device__ __forceinline__ __half from_float<__half>(float x) { return __float2half_rn(x); }
-#endif
-
-        template <class T, int MAX_ELEMS_PER_THREAD>
-        __global__ void row_softmax_warp_kernel(
-            T* output, const T* input, std::int64_t total_rows, int row_len)
-        {
-            const std::int64_t warp_id = (static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
-            const int lane = threadIdx.x & 31;
-            const std::int64_t total_warps = (static_cast<std::int64_t>(gridDim.x) * blockDim.x) >> 5;
-
-            for (std::int64_t row = warp_id; row < total_rows; row += total_warps) {
-                const std::int64_t row_off = row * row_len;
-                const T* row_in = input + row_off;
-                T* row_out = output + row_off;
-
-                float buf[MAX_ELEMS_PER_THREAD];
-                float tmax = -INFINITY;
-#pragma unroll
-                for (int i = 0; i < MAX_ELEMS_PER_THREAD; ++i) {
-                    const int k = lane + i * 32;
-                    if (k < row_len) {
-                        const float v = to_float(row_in[k]);
-                        buf[i] = v;
-                        tmax = fmaxf(tmax, v);
-                    }
-                }
-#pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    tmax = fmaxf(tmax, WARP_SHFL_XOR(tmax, off));
-
-                float tsum = 0.0f;
-#pragma unroll
-                for (int i = 0; i < MAX_ELEMS_PER_THREAD; ++i) {
-                    const int k = lane + i * 32;
-                    if (k < row_len) {
-                        const float e = expf(buf[i] - tmax);
-                        buf[i] = e;
-                        tsum += e;
-                    }
-                }
-#pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    tsum += WARP_SHFL_XOR(tsum, off);
-
-                const float inv_sum = 1.0f / tsum;
-#pragma unroll
-                for (int i = 0; i < MAX_ELEMS_PER_THREAD; ++i) {
-                    const int k = lane + i * 32;
-                    if (k < row_len)
-                        row_out[k] = from_float<T>(buf[i] * inv_sum);
-                }
-            }
-        }
-
-        template <class T>
-        __global__ void row_softmax_smem_kernel(
-            T* output, const T* input, std::int64_t total_rows, int row_len)
-        {
-            extern __shared__ float smem[];
-            __shared__ float warp_buf[32];
-            __shared__ float block_stat;
-
-            const int tid = threadIdx.x;
-            const int lane = tid & 31;
-            const int wid = tid >> 5;
-            const int nwarps = blockDim.x >> 5;
-
-            for (std::int64_t row = blockIdx.x; row < total_rows; row += gridDim.x) {
-                const std::int64_t row_off = row * row_len;
-                const T* row_in = input + row_off;
-                T* row_out = output + row_off;
-
-                float tmax = -INFINITY;
-                for (int k = tid; k < row_len; k += blockDim.x) {
-                    const float v = to_float(row_in[k]);
-                    smem[k] = v;
-                    tmax = fmaxf(tmax, v);
-                }
-
-#pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    tmax = fmaxf(tmax, WARP_SHFL_XOR(tmax, off));
-                if (lane == 0)
-                    warp_buf[wid] = tmax;
-                __syncthreads();
-
-                if (wid == 0) {
-                    float v = (lane < nwarps) ? warp_buf[lane] : -INFINITY;
-#pragma unroll
-                    for (int off = 16; off > 0; off >>= 1)
-                        v = fmaxf(v, WARP_SHFL_XOR(v, off));
-                    if (lane == 0)
-                        block_stat = v;
-                }
-                __syncthreads();
-                const float bmax = block_stat;
-                __syncthreads();
-
-                float tsum = 0.0f;
-                for (int k = tid; k < row_len; k += blockDim.x) {
-                    const float e = expf(smem[k] - bmax);
-                    smem[k] = e;
-                    tsum += e;
-                }
-
-#pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    tsum += WARP_SHFL_XOR(tsum, off);
-                if (lane == 0)
-                    warp_buf[wid] = tsum;
-                __syncthreads();
-
-                if (wid == 0) {
-                    float v = (lane < nwarps) ? warp_buf[lane] : 0.0f;
-#pragma unroll
-                    for (int off = 16; off > 0; off >>= 1)
-                        v += WARP_SHFL_XOR(v, off);
-                    if (lane == 0)
-                        block_stat = 1.0f / v;
-                }
-                __syncthreads();
-                const float inv_sum = block_stat;
-
-                for (int k = tid; k < row_len; k += blockDim.x)
-                    row_out[k] = from_float<T>(smem[k] * inv_sum);
-                __syncthreads();
-            }
-        }
-
-        __device__ __forceinline__ void online_combine(float& m1, float& d1, float m2, float d2) {
-            if (m2 > m1) {
-                d1 = (m1 > -INFINITY ? d1 * expf(m1 - m2) : 0.0f) + d2;
-                m1 = m2;
-            } else if (m2 > -INFINITY) {
-                d1 += d2 * expf(m2 - m1);
-            }
-        }
-
-        template <class T>
-        __global__ void row_softmax_online_kernel(
-            T* output, const T* input, std::int64_t total_rows, int row_len)
-        {
-            __shared__ float sm_m[32];
-            __shared__ float sm_d[32];
-
-            const int tid = threadIdx.x;
-            const int lane = tid & 31;
-            const int wid = tid >> 5;
-            const int nwarps = blockDim.x >> 5;
-
-            for (std::int64_t row = blockIdx.x; row < total_rows; row += gridDim.x) {
-                const std::int64_t row_off = row * row_len;
-                const T* row_in = input + row_off;
-                T* row_out = output + row_off;
-
-                float m = -INFINITY;
-                float d = 0.0f;
-                for (int k = tid; k < row_len; k += blockDim.x) {
-                    const float v = to_float(row_in[k]);
-                    if (v > m) {
-                        d = (m > -INFINITY) ? (d * expf(m - v) + 1.0f) : 1.0f;
-                        m = v;
-                    } else if (v > -INFINITY) {
-                        d += expf(v - m);
-                    }
-                }
-
-#pragma unroll
-                for (int off = 16; off > 0; off >>= 1) {
-                    float om = WARP_SHFL_XOR(m, off);
-                    float od = WARP_SHFL_XOR(d, off);
-                    online_combine(m, d, om, od);
-                }
-                if (lane == 0) {
-                    sm_m[wid] = m;
-                    sm_d[wid] = d;
-                }
-                __syncthreads();
-
-                if (wid == 0) {
-                    float bm = (lane < nwarps) ? sm_m[lane] : -INFINITY;
-                    float bd = (lane < nwarps) ? sm_d[lane] : 0.0f;
-#pragma unroll
-                    for (int off = 16; off > 0; off >>= 1) {
-                        float om = WARP_SHFL_XOR(bm, off);
-                        float od = WARP_SHFL_XOR(bd, off);
-                        online_combine(bm, bd, om, od);
-                    }
-                    if (lane == 0) {
-                        sm_m[0] = bm;
-                        sm_d[0] = 1.0f / bd;
-                    }
-                }
-                __syncthreads();
-
-                const float global_m = sm_m[0];
-                const float inv_d = sm_d[0];
-                for (int k = tid; k < row_len; k += blockDim.x) {
-                    const float v = to_float(row_in[k]);
-                    row_out[k] = from_float<T>(expf(v - global_m) * inv_d);
-                }
-                __syncthreads();
-            }
-        }
-
         template <class T, int V>
-        __global__ void scatter_ctx_tile_vec_kernel(
+        __global__ void scatter_ctx_tile_kernel(
             T* output, const T* ctx_tile,
             int B, int N, int S_q, int q_start, int qlen,
             int dV_v, int total_v, device::fast_divmod dV_dm)
@@ -855,103 +635,23 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             }
         }
 
-        template <class T>
-        __global__ void scatter_ctx_tile_scalar_kernel(
-            T* output, const T* ctx_tile,
-            int B, int N, int S_q, int q_start, int qlen,
-            int dV, int total_c, device::fast_divmod dV_dm)
+        template <class T, int V>
+        void launch_scatter_ctx_tile(const Stream& stream, T* dst, const T* src,
+                                     int B, int N, int S_q, int q_start, int qlen, int dV)
         {
-            const int c = blockIdx.x * blockDim.x + threadIdx.x;
-            if (c >= total_c)
-                return;
-            int h = 0, d = 0;
-            dV_dm.divmod(c, h, d);
-            for (int b = blockIdx.z; b < B; b += gridDim.z) {
-                const std::int64_t src_head = (static_cast<std::int64_t>(b) * N + h) * qlen * dV + d;
-                const std::int64_t dst_batch = static_cast<std::int64_t>(b) * S_q * total_c;
-                for (int qi = blockIdx.y; qi < qlen; qi += gridDim.y) {
-                    output[dst_batch + static_cast<std::int64_t>(q_start + qi) * total_c + c] =
-                        ctx_tile[src_head + static_cast<std::int64_t>(qi) * dV];
-                }
-            }
-        }
-
-        template <class T>
-        __global__ void transpose_last2_kernel(
-            T* output, const T* input,
-            int batch, int rows, int cols)
-        {
-            __shared__ T tile[32][33];
-            const int x_in = blockIdx.x * 32 + threadIdx.x;
-            const int y_out = blockIdx.x * 32 + threadIdx.y;
-            const std::int64_t mat_elems = static_cast<std::int64_t>(rows) * cols;
-
-            for (int tile_y = blockIdx.y * 32; tile_y < rows; tile_y += gridDim.y * 32) {
-                const int y_in = tile_y + threadIdx.y;
-                const int x_out = tile_y + threadIdx.x;
-                for (int b = blockIdx.z; b < batch; b += gridDim.z) {
-                    const T* src = input + static_cast<std::int64_t>(b) * mat_elems;
-                    T* dst = output + static_cast<std::int64_t>(b) * mat_elems;
-#pragma unroll
-                    for (int j = 0; j < 32; j += 8) {
-                        if (x_in < cols && (y_in + j) < rows)
-                            tile[threadIdx.y + j][threadIdx.x] = src[static_cast<std::int64_t>(y_in + j) * cols + x_in];
-                    }
-                    __syncthreads();
-#pragma unroll
-                    for (int j = 0; j < 32; j += 8) {
-                        if (x_out < rows && (y_out + j) < cols)
-                            dst[static_cast<std::int64_t>(y_out + j) * rows + x_out] = tile[threadIdx.x][threadIdx.y + j];
-                    }
-                    __syncthreads();
-                }
-            }
+            constexpr unsigned int BLOCK = 256;
+            const int dV_v = dV / V;
+            const int total_v = N * dV_v;
+            const dim3 grid(static_cast<unsigned int>((static_cast<std::size_t>(total_v) + BLOCK - 1) / BLOCK),
+                            static_cast<unsigned int>(std::min(qlen, 65535)),
+                            static_cast<unsigned int>(std::min(B, 65535)));
+            auto policy = execution_policy(grid, dim3(BLOCK), stream);
+            auto kernel = scatter_ctx_tile_kernel<T, V>;
+            launch_kernel(kernel, policy, dst, src, B, N, S_q, q_start, qlen,
+                          dV_v, total_v, device::fast_divmod(dV_v));
         }
 
     } /* namespace attn_detail */
-
-    template <class T>
-    void row_softmax(const Stream& stream,
-        Span<T> output, View<T> input,
-        std::int64_t total_rows, int row_len)
-    {
-        if (total_rows <= 0 || row_len <= 0)
-            return;
-        CV_Assert(output.size() == input.size());
-        CV_Assert(static_cast<std::int64_t>(output.size()) >= total_rows * row_len);
-
-        T* dst = output.data().get();
-        const T* src = input.data().get();
-
-        if (row_len <= 1024) {
-            constexpr int WARPS_PER_BLOCK = 4;
-            constexpr int BLOCK = WARPS_PER_BLOCK * 32;
-            const unsigned int blocks = static_cast<unsigned int>(
-                std::min<std::int64_t>((total_rows + WARPS_PER_BLOCK - 1) / WARPS_PER_BLOCK, 65535));
-            if (row_len <= 32) {
-                attn_detail::row_softmax_warp_kernel<T, 1><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            } else if (row_len <= 64) {
-                attn_detail::row_softmax_warp_kernel<T, 2><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            } else if (row_len <= 128) {
-                attn_detail::row_softmax_warp_kernel<T, 4><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            } else if (row_len <= 256) {
-                attn_detail::row_softmax_warp_kernel<T, 8><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            } else if (row_len <= 512) {
-                attn_detail::row_softmax_warp_kernel<T, 16><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            } else {
-                attn_detail::row_softmax_warp_kernel<T, 32><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-            }
-        } else if (row_len <= 8192) {
-            const int BLOCK = (row_len > 2048) ? 512 : 256;
-            const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>(total_rows, 65535));
-            const std::size_t smem_bytes = static_cast<std::size_t>(row_len) * sizeof(float);
-            attn_detail::row_softmax_smem_kernel<T><<<blocks, BLOCK, smem_bytes, stream.get()>>>(dst, src, total_rows, row_len);
-        } else {
-            constexpr int BLOCK = 512;
-            const unsigned int blocks = static_cast<unsigned int>(std::min<std::int64_t>(total_rows, 65535));
-            attn_detail::row_softmax_online_kernel<T><<<blocks, BLOCK, 0, stream.get()>>>(dst, src, total_rows, row_len);
-        }
-    }
 
     template <class T>
     void scatter_attention_ctx_tile(const Stream& stream,
@@ -960,49 +660,20 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     {
         if (B <= 0 || N <= 0 || qlen <= 0 || dV <= 0)
             return;
-        T* dst = output.data().get();
-        const T* src = ctx_tile.data().get();
-        constexpr int V16 = 16 / static_cast<int>(sizeof(T));
-        const bool aligned16 = (dV % V16 == 0) &&
-                               (reinterpret_cast<std::uintptr_t>(dst) % 16 == 0) &&
-                               (reinterpret_cast<std::uintptr_t>(src) % 16 == 0);
-        constexpr int BLOCK = 256;
-        const int gy = std::min(qlen, 65535);
-        const int gz = std::min(B, 65535);
-        if (aligned16) {
-            const int dV_v = dV / V16;
-            const int total_v = N * dV_v;
-            const dim3 grid(static_cast<unsigned int>((static_cast<std::size_t>(total_v) + BLOCK - 1) / BLOCK), gy, gz);
-            attn_detail::scatter_ctx_tile_vec_kernel<T, V16><<<grid, BLOCK, 0, stream.get()>>>(
-                dst, src, B, N, S_q, q_start, qlen, dV_v, total_v, device::fast_divmod(dV_v));
+        constexpr std::size_t V16 = 16 / sizeof(T);
+        if ((dV % static_cast<int>(V16) == 0) &&
+            is_fully_aligned<T>(output, V16) && is_fully_aligned<T>(ctx_tile, V16)) {
+            attn_detail::launch_scatter_ctx_tile<T, static_cast<int>(V16)>(
+                stream, output.data().get(), ctx_tile.data().get(), B, N, S_q, q_start, qlen, dV);
         } else {
-            const int total_c = N * dV;
-            const dim3 grid(static_cast<unsigned int>((static_cast<std::size_t>(total_c) + BLOCK - 1) / BLOCK), gy, gz);
-            attn_detail::scatter_ctx_tile_scalar_kernel<T><<<grid, BLOCK, 0, stream.get()>>>(
-                dst, src, B, N, S_q, q_start, qlen, dV, total_c, device::fast_divmod(dV));
+            attn_detail::launch_scatter_ctx_tile<T, 1>(
+                stream, output.data().get(), ctx_tile.data().get(), B, N, S_q, q_start, qlen, dV);
         }
     }
 
-    template <class T>
-    void transpose_last2(const Stream& stream, Span<T> output, View<T> input, int batch, int rows, int cols) {
-        if (batch <= 0 || rows <= 0 || cols <= 0)
-            return;
-        const dim3 block(32, 8);
-        const unsigned int gx = static_cast<unsigned int>((static_cast<std::size_t>(cols) + 31) / 32);
-        const unsigned int gy = static_cast<unsigned int>(std::min<std::size_t>((static_cast<std::size_t>(rows) + 31) / 32, 65535));
-        const unsigned int gz = static_cast<unsigned int>(std::min(batch, 65535));
-        const dim3 grid(gx, gy, gz);
-        attn_detail::transpose_last2_kernel<T><<<grid, block, 0, stream.get()>>>(
-            output.data().get(), input.data().get(), batch, rows, cols);
-    }
-
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-    template void row_softmax(const Stream&, Span<__half>, View<__half>, std::int64_t, int);
     template void scatter_attention_ctx_tile(const Stream&, Span<__half>, View<__half>, int, int, int, int, int, int);
-    template void transpose_last2(const Stream&, Span<__half>, View<__half>, int, int, int);
 #endif
-    template void row_softmax(const Stream&, Span<float>, View<float>, std::int64_t, int);
     template void scatter_attention_ctx_tile(const Stream&, Span<float>, View<float>, int, int, int, int, int, int);
-    template void transpose_last2(const Stream&, Span<float>, View<float>, int, int, int);
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
