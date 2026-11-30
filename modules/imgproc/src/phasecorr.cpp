@@ -377,7 +377,7 @@ static void fftShift(InputOutputArray _out)
 
     if(is_1d)
     {
-        const int length = out.rows + out.cols - 1;
+        const int length = out.cols == 1 ? out.rows : out.cols;
         const int mid = length / 2;
         const int firstLength = length - mid;
 
