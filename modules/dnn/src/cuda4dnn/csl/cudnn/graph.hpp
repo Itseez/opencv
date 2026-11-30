@@ -213,7 +213,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             CV_LOG_ONCE_WARNING(NULL, "DNN/CUDA: cuDNN JIT has no exact FP32 engine for some " << what << " layers, using TF32 for them");
 
         if (!executionPlan)
-            CV_Error(cv::Error::GpuApiCallError, cv::format("cuDNN JIT did not produce an execution plan for the %s.", what));
+            CV_Error(cv::Error::GpuApiCallError, cv::format("cuDNN did not produce an execution plan for the %s.", what));
 
         int64_t count = 0;
         CUDA4DNN_CHECK_CUDNN(cudnnBackendGetAttribute(
@@ -228,6 +228,53 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         std::vector<cudnnBackendDescriptor_t> ops = { op.get() };
         buildExecutionPlan(handle, ops, what, strictFP32, opGraph, engineConfig, executionPlan, workspace_size);
     }
+
+    /** Cached cuDNN variant pack: rebuilt only when the bound pointers or workspace change. */
+    template <std::size_t MaxPtrs>
+    class VariantPackCache {
+    public:
+        VariantPackCache() = default;
+        VariantPackCache(const VariantPackCache&) = delete;
+        VariantPackCache(VariantPackCache&&) = default;
+        VariantPackCache& operator=(const VariantPackCache&) = delete;
+        VariantPackCache& operator=(VariantPackCache&&) = default;
+
+        void reset() noexcept {
+            variantPack = BackendDescriptor();
+            cachedPointers.fill(nullptr);
+            cachedWorkspace = nullptr;
+            cachedCount = 0;
+        }
+
+        cudnnBackendDescriptor_t get(int64_t n, void* const* ptrs, const int64_t* uids, void* workspace) {
+            CV_Assert(n >= 0 && static_cast<std::size_t>(n) <= MaxPtrs);
+            bool match = static_cast<bool>(variantPack) && cachedCount == n && cachedWorkspace == workspace;
+            for (int64_t i = 0; match && i < n; ++i)
+                match = (cachedPointers[static_cast<std::size_t>(i)] == ptrs[i]);
+
+            if (!match) {
+                BackendDescriptor newVariantPack(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, n, ptrs);
+                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS,    CUDNN_TYPE_INT64,    n, uids);
+                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE,     CUDNN_TYPE_VOID_PTR, 1, &workspace);
+                newVariantPack.finalize();
+
+                variantPack = std::move(newVariantPack);
+                cachedPointers.fill(nullptr);
+                for (int64_t i = 0; i < n; ++i)
+                    cachedPointers[static_cast<std::size_t>(i)] = ptrs[i];
+                cachedWorkspace = workspace;
+                cachedCount = n;
+            }
+            return variantPack.get();
+        }
+
+    private:
+        BackendDescriptor variantPack;
+        std::array<void*, MaxPtrs> cachedPointers{};
+        void* cachedWorkspace = nullptr;
+        int64_t cachedCount = 0;
+    };
 
     /** cuDNN graph convolution (NCHW data and OIHW filter, or NHWC/KRSC with channels_last); the plan is built once at construction */
     template <class T>
@@ -315,27 +362,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             CV_Assert(executionPlan);
 
             void* pointers[3] = { const_cast<T*>(input.get()), const_cast<T*>(filter.get()), output.get() };
+            const int64_t uids[3] = { 'x', 'w', 'y' };
             void* workspace = static_cast<void*>(scratchpad.get());
-
-            if (!variantPack || pointers[0] != cachedPointers[0] || pointers[1] != cachedPointers[1] ||
-                pointers[2] != cachedPointers[2] || workspace != cachedPointers[3])
-            {
-                int64_t uids[3] = { 'x', 'w', 'y' };
-
-                BackendDescriptor newVariantPack(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, 3, pointers);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS,    CUDNN_TYPE_INT64,    3, uids);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE,     CUDNN_TYPE_VOID_PTR, 1, &workspace);
-                newVariantPack.finalize();
-
-                variantPack = std::move(newVariantPack);
-                cachedPointers[0] = pointers[0];
-                cachedPointers[1] = pointers[1];
-                cachedPointers[2] = pointers[2];
-                cachedPointers[3] = workspace;
-            }
-
-            CUDA4DNN_CHECK_CUDNN(cudnnBackendExecute(handle.get(), executionPlan.get(), variantPack.get()));
+            cudnnBackendDescriptor_t pack = variantPackCache.get(3, pointers, uids, workspace);
+            CUDA4DNN_CHECK_CUDNN(cudnnBackendExecute(handle.get(), executionPlan.get(), pack));
         }
 
     private:
@@ -345,9 +375,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         BackendDescriptor engineConfig, executionPlan;
         int64_t workspace_size = 0;
 
-        /* cached variant pack: rebuilt only when the bound pointers actually change */
-        BackendDescriptor variantPack;
-        void* cachedPointers[4] = { nullptr, nullptr, nullptr, nullptr };
+        VariantPackCache<3> variantPackCache;
     };
 
     namespace sdpa_detail {
@@ -463,7 +491,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             if (!std::is_same<T, half>::value || !handle)
                 return false;
 
-            const size_t runtime_ver = cudnnGetVersion();
+            const std::size_t runtime_ver = cudnnGetVersion();
             // cuDNN 9.10.0 / 9.10.1 had Fused Flash Attention fprop hang/deadlock issues fixed in 9.10.2:
             // https://docs.nvidia.com/deeplearning/cudnn/backend/latest/release-notes.html#cudnn-9-10-2
             // Decline 9.10.0 / 9.10.1 and fall back cleanly; remove once cuDNN < 9.10.2 is dropped.
@@ -554,7 +582,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                     curScore = scaledRaw;
                 }
 
-                // 3. Composite softmax (required by cuDNN 9.0..9.20 FMHA pattern matcher):
+                // 3. Composite softmax (required by cuDNN 9+ FMHA pattern matcher):
                 //    Max -> Sub -> Exp -> Sum -> (Log + Add -> virtual Stats) + Div -> P (HALF)
                 cudnnBackendDescriptor_t maxRaw = addTensor(
                     nextVirtualUid++, CUDNN_DATA_FLOAT, statDim, statStride, 16, true, false);
@@ -619,43 +647,24 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                 ptrs[n] = &scaleVal;           uids[n] = 5; ++n;
             }
 
-            bool match = static_cast<bool>(variantPack) && cachedPointers[5] == workspace;
-            for (int64_t i = 0; match && i < n; ++i)
-                match = (cachedPointers[i] == ptrs[i]);
-
-            if (!match) {
-                BackendDescriptor newVariantPack(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, n, ptrs);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS,    CUDNN_TYPE_INT64,    n, uids);
-                newVariantPack.set(CUDNN_ATTR_VARIANT_PACK_WORKSPACE,     CUDNN_TYPE_VOID_PTR, 1, &workspace);
-                newVariantPack.finalize();
-
-                variantPack = std::move(newVariantPack);
-                cachedPointers.fill(nullptr);
-                for (int64_t i = 0; i < n; ++i)
-                    cachedPointers[i] = ptrs[i];
-                cachedPointers[5] = workspace;
-            }
-
-            CUDA4DNN_CHECK_CUDNN(cudnnBackendExecute(handle.get(), executionPlan.get(), variantPack.get()));
+            cudnnBackendDescriptor_t pack = variantPackCache.get(n, ptrs, uids, workspace);
+            CUDA4DNN_CHECK_CUDNN(cudnnBackendExecute(handle.get(), executionPlan.get(), pack));
         }
 
     private:
         void reset() noexcept {
-            variantPack = BackendDescriptor();
+            variantPackCache.reset();
             executionPlan = BackendDescriptor();
             engineConfig = BackendDescriptor();
             opGraph = BackendDescriptor();
             descs.clear();
-            cachedPointers.fill(nullptr);
             workspace_size = 0;
             hasScale = false;
         }
 
         std::vector<BackendDescriptor> descs;
         BackendDescriptor opGraph, engineConfig, executionPlan;
-        BackendDescriptor variantPack;
-        std::array<void*, 6> cachedPointers{};
+        VariantPackCache<5> variantPackCache;
         int64_t workspace_size = 0;
         float scaleVal = 1.0f;
         bool hasScale = false;

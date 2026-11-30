@@ -117,8 +117,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::size_t D = config.head_dim_qk;
             const std::size_t D_v = config.head_dim_v;
 
-            if (B == 0 || H == 0 || S_q == 0 || S_kv == 0 || D == 0 || D_v == 0)
+            if (B == 0 || H == 0 || S_q == 0 || D_v == 0)
                 return;
+            CV_Assert(S_kv > 0 && D > 0);
 
             auto Q = csl::viewOf<T>(inputs[0]);
             auto KT = csl::viewOf<T>(inputs[1]);

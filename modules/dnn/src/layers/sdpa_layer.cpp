@@ -43,6 +43,7 @@ public:
         return backendId == DNN_BACKEND_OPENCV;
     }
 
+#ifdef HAVE_CUDA
     virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays) CV_OVERRIDE {
         std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
@@ -59,7 +60,6 @@ public:
         cuda_Dv = static_cast<size_t>(V.size[3]);
     }
 
-#ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void* context_,
                               InputArrayOfArrays,
                               InputArrayOfArrays) CV_OVERRIDE
@@ -191,7 +191,9 @@ public:
 
 private:
     float scale;
+#ifdef HAVE_CUDA
     size_t cuda_B = 0, cuda_H = 0, cuda_Sq = 0, cuda_Skv = 0, cuda_D = 0, cuda_Dv = 0;
+#endif
     std::vector<unsigned char> flash_scratch;
 };
 
