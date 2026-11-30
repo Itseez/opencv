@@ -383,7 +383,9 @@ public:
             if (weights.empty())
                 return Quality::getInliers(error, best_model, inliers, inlier_threshold_sqr);
             const int count = weight_fnc->getInliersWeights(error->getErrors(best_model), inliers, weights);
-            // The sampler permutes inliers, so store each weight under its point ID.
+            // Non-minimal solvers expect weights[i] to correspond to sample[i].
+            // The full inlier weights can be misaligned with a random subset even on the first draw.
+            // Store weights by point ID so they can be gathered in sample order.
             for (int i = 0; i < count; ++i)
                 weights_by_point[inliers[i]] = weights[i];
             return count;

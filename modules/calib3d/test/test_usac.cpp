@@ -328,22 +328,18 @@ static cv::UsacParams weightedUsacParams(int subsetSize, bool weighted)
 
 static double cleanSampsonRms(const cv::Mat& F, const WeightedUsacScene& scene)
 {
-    const cv::Matx33d matrix(F);
     double sum = 0;
     for (size_t i = 0; i < scene.clean1.size(); ++i)
     {
         const cv::Vec3d a(scene.clean1[i].x, scene.clean1[i].y, 1.);
         const cv::Vec3d b(scene.clean2[i].x, scene.clean2[i].y, 1.);
-        const cv::Vec3d lineB = matrix * a;
-        const cv::Vec3d lineA = matrix.t() * b;
-        const double residual = b.dot(lineB);
-        sum += residual * residual / (lineA[0] * lineA[0] + lineA[1] * lineA[1]
-                                      + lineB[0] * lineB[0] + lineB[1] * lineB[1]);
+        sum += cv::sampsonDistance(a, b, F);
     }
     return std::sqrt(sum / scene.clean1.size());
 }
 
-// Regression for https://github.com/opencv/opencv/issues/27388.
+// Check that sigma local optimization uses the weight associated with each sampled point.
+// Related issue: https://github.com/opencv/opencv/issues/27388.
 TEST(usac_Fundamental, sigma_local_optimization_weights)
 {
     const WeightedUsacScene scene = makeWeightedUsacScene();
