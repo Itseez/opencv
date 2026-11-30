@@ -377,29 +377,17 @@ static void fftShift(InputOutputArray _out)
 
     if(is_1d)
     {
-        const bool column = out.cols == 1;
-        const int length = column ? out.rows : out.cols;
+        const int length = out.rows + out.cols - 1;
         const int mid = length / 2;
         const int firstLength = length - mid;
 
         for(size_t i = 0; i < planes.size(); i++)
         {
+            Mat row = planes[i].reshape(0, 1);
             Mat tmp;
-            Mat first = column ? planes[i].rowRange(0, firstLength)
-                               : planes[i].colRange(0, firstLength);
-            Mat second = column ? planes[i].rowRange(firstLength, length)
-                                : planes[i].colRange(firstLength, length);
-            first.copyTo(tmp);
-            if (column)
-            {
-                second.copyTo(planes[i].rowRange(0, mid));
-                tmp.copyTo(planes[i].rowRange(mid, length));
-            }
-            else
-            {
-                second.copyTo(planes[i].colRange(0, mid));
-                tmp.copyTo(planes[i].colRange(mid, length));
-            }
+            row.colRange(0, firstLength).copyTo(tmp);
+            row.colRange(firstLength, length).copyTo(row.colRange(0, mid));
+            tmp.copyTo(row.colRange(mid, length));
         }
     }
     else
