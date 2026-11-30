@@ -146,6 +146,20 @@ TEST_P(Imgproc_PhaseCorrelatorTest_Column, column_vector_shift)
         EXPECT_NEAR(rowShift.y, columnShift.x, 1e-5);
         EXPECT_NEAR(1.0, columnResponse, 1e-5);
         EXPECT_NEAR(rowResponse, columnResponse, 1e-5);
+
+        Mat parent1(length, 3, type, Scalar::all(0));
+        Mat parent2(length, 3, type, Scalar::all(0));
+        Mat firstColumn = parent1.col(1);
+        Mat secondColumn = parent2.col(1);
+        ASSERT_FALSE(firstColumn.isContinuous());
+        ASSERT_FALSE(secondColumn.isContinuous());
+        first.copyTo(firstColumn);
+        second.copyTo(secondColumn);
+        double stridedResponse = 0;
+        const Point2d stridedShift = phaseCorrelate(firstColumn, secondColumn, noArray(), &stridedResponse);
+        EXPECT_NEAR(columnShift.x, stridedShift.x, 1e-5);
+        EXPECT_NEAR(columnShift.y, stridedShift.y, 1e-5);
+        EXPECT_NEAR(columnResponse, stridedResponse, 1e-5);
     }
 }
 
