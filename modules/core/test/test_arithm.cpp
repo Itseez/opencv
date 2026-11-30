@@ -5946,6 +5946,10 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_BoolReductions, testing::Combine(
     testing::Values(1, 7, 8, 127, 1000, (1 << 15) + 1),
     testing::Values(1, 2, 3, 4)));
 
+// No teeth against this change: single-channel unmasked CV_Bool is the case #30999 already
+// serves from countNonZero, so this passes with or without the new kernel. It is here as a
+// regression guard, because this patch moves that shortcut ahead of getSumFunc and changes
+// partialSumIsInt and blockSqSum for CV_Bool - all three could disturb the existing fast path.
 TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
 {
     for (int len : {1, 64, 100000})
