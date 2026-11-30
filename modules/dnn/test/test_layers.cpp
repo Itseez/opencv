@@ -3485,4 +3485,82 @@ TEST(Layer_Test_PadMode, Deconvolution_SAME)
     EXPECT_NO_THROW(net.forward());
 }
 
+TEST(Layer_Test_TopK_Axis, keepsNegativeAxisAcrossRanks)
+{
+    LayerParams lp;
+    lp.type = "TopK";
+    lp.name = "test_topk";
+    lp.set("axis", -1);
+    lp.set("k", 1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // 2D input: [2, 3]
+    // row 0: {0, 5, 1} -> largest value is 5 at index 1
+    // row 1: {9, 0, 0} -> largest value is 9 at index 0
+    float data[] = {0, 5, 1,
+                    9, 0, 0};
+    float expected_val[] = {5,
+                            9};
+    float expected_idx[] = {1,
+                            0};
+
+    // First run: 2D input [2, 3], so axis -1 is axis 1
+    std::vector<Mat> inputs{Mat(2, 3, CV_32F, data).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 1));
+    EXPECT_EQ(shape(outputs[1]), shape(2, 1));
+    normAssert(outputs[0], Mat(2, 1, CV_32F, expected_val));
+    normAssert(outputs[1], Mat(2, 1, CV_32F, expected_idx));
+
+    // Second run on the same layer: 3D input [1, 2, 3], so axis -1 must now be axis 2
+    const int sz[] = {1, 2, 3};
+    inputs = {Mat(3, sz, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    const int exp_sz[] = {1, 2, 1};
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1));
+    EXPECT_EQ(shape(outputs[1]), shape(1, 2, 1));
+    normAssert(outputs[0], Mat(3, exp_sz, CV_32F, expected_val));
+    normAssert(outputs[1], Mat(3, exp_sz, CV_32F, expected_idx));
+}
+
+TEST(Layer_Test_TopK_Axis, keepsNegativeAxisDecreasingRank)
+{
+    LayerParams lp;
+    lp.type = "TopK";
+    lp.name = "test_topk_decreasing";
+    lp.set("axis", -1);
+    lp.set("k", 1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data[] = {0, 5, 1,
+                    9, 0, 0};
+    float expected_val[] = {5,
+                            9};
+    float expected_idx[] = {1,
+                            0};
+
+    // First run: 3D input [1, 2, 3], so axis -1 is axis 2
+    const int sz[] = {1, 2, 3};
+    std::vector<Mat> inputs{Mat(3, sz, CV_32F, data).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1));
+    EXPECT_EQ(shape(outputs[1]), shape(1, 2, 1));
+
+    // Second run on the same layer: 2D input [2, 3], so axis -1 must now be axis 1
+    inputs = {Mat(2, 3, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 1));
+    EXPECT_EQ(shape(outputs[1]), shape(2, 1));
+    normAssert(outputs[0], Mat(2, 1, CV_32F, expected_val));
+    normAssert(outputs[1], Mat(2, 1, CV_32F, expected_idx));
+}
+
 }} // namespace

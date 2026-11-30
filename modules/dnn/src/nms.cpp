@@ -43,10 +43,12 @@ static inline float rotatedRectIOU(const RotatedRect& a, const RotatedRect& b)
     int res = rotatedRectangleIntersection(a, b, inter);
     if (inter.empty() || res == INTERSECT_NONE)
         return 0.0f;
+    float aArea = a.size.area();
+    float bArea = b.size.area();
     if (res == INTERSECT_FULL)
-        return 1.0f;
+        return aArea > bArea ? (bArea / aArea) : (aArea / bArea);
     float interArea = contourArea(inter);
-    return interArea / (a.size.area() + b.size.area() - interArea);
+    return interArea / (aArea + bArea - interArea);
 }
 
 void NMSBoxes(const std::vector<RotatedRect>& bboxes, const std::vector<float>& scores,

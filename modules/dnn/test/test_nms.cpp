@@ -37,6 +37,17 @@ TEST(NMS, Accuracy)
         ASSERT_EQ(indices[i], ref_indices[i]);
 }
 
+TEST(NMS, RotatedRectFullIntersect)
+{
+    std::vector<int> indices;
+    cv::dnn::NMSBoxes({RotatedRect(cv::Point2f(0, 0), cv::Size2f(2, 2), 0),
+                       RotatedRect(cv::Point2f(0, 0), cv::Size2f(1, 1), 0)},
+                      {1.0, 0.9}, 0.0f, 0.8f, indices);
+    ASSERT_EQ(indices.size(), 2);
+    ASSERT_EQ(indices[0], 0);
+    ASSERT_EQ(indices[1], 1);
+}
+
 TEST(BatchedNMS, Accuracy)
 {
     //reference results obtained using tf.image.non_max_suppression with iou_threshold=0.5

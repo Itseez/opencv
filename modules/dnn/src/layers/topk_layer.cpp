@@ -70,6 +70,7 @@ public:
         setParamsFrom(params);
 
         axis = params.get<int>("axis", -1);
+        normalized_axis = -1;
         largest = params.get<int>("largest", 1) == 1;
         sorted = params.get<int>("sorted", 1) == 1;
         CV_CheckTrue(sorted, "TopK: sorted == false is not supported"); // TODO: support sorted
@@ -116,15 +117,16 @@ public:
 
         // Normalize axis
         auto input_shape = shape(inputs.front());
-        axis = normalize_axis(axis, input_shape.size());
+        normalized_axis = normalize_axis(axis, input_shape.size());
     }
 
     template<class Comparator>
     void FindTopK(const Mat &input, Mat &output_value, Mat &output_index) {
         const auto input_shape = shape(input);
-        size_t loops = std::accumulate(input_shape.begin(), input_shape.begin() + axis, 1, std::multiplies<int>());
-        size_t step = std::accumulate(input_shape.begin() + axis + 1, input_shape.end(), 1, std::multiplies<int>());
-        int dim_axis = input_shape[axis];
+        int norm_axis = normalize_axis(axis, input_shape.size());
+        size_t loops = std::accumulate(input_shape.begin(), input_shape.begin() + norm_axis, 1, std::multiplies<int>());
+        size_t step = std::accumulate(input_shape.begin() + norm_axis + 1, input_shape.end(), 1, std::multiplies<int>());
+        int dim_axis = input_shape[norm_axis];
         if (loops == 1) {
             auto worker = [&](const Range &r) {
                 const auto *input_ptr = input.ptr<const float>();   // TODO: support other input type
@@ -214,6 +216,7 @@ public:
 
 private:
     int axis;
+    int normalized_axis;
     bool largest;
     bool sorted;
 
