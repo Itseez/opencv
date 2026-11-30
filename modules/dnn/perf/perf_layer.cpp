@@ -1441,4 +1441,48 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_MatMulNBits, Combine(
     Values(1, 16, 128),
     Values("4bit", "4bit_zp", "8bit")));
 
+struct Layer_RotaryEmbedding : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    void test_chain(int B, int H, int S, int D)
+    {
+        const std::string model = findDataFile("dnn/onnx/models/rotary_embedding_chain_16.onnx", true);
+        Net net = readNetFromONNX(model);
+        net.setPreferableBackend(get<0>(GetParam()));
+        net.setPreferableTarget(get<1>(GetParam()));
+
+        Mat X(MatShape{B, H, S, D}, CV_32F), C(MatShape{S, D / 2}, CV_32F), Sn(MatShape{S, D / 2}, CV_32F);
+        Mat Pos(MatShape{B, S}, CV_64S);
+        randu(X, -1.f, 1.f);
+        randu(C, -1.f, 1.f);
+        randu(Sn, -1.f, 1.f);
+        for (int b = 0; b < B; ++b)
+            for (int s = 0; s < S; ++s)
+                Pos.at<int64_t>(b, s) = s;
+
+        net.setInput(X, "X");
+        net.setInput(C, "COS");
+        net.setInput(Sn, "SIN");
+        net.setInput(Pos, "POS");
+        net.forward();
+
+        TEST_CYCLE()
+        {
+            net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_2x16x512x64)
+{
+    test_chain(2, 16, 512, 64);
+}
+
+PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_4x16x1024x64)
+{
+    test_chain(4, 16, 1024, 64);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_RotaryEmbedding, dnnBackendsAndTargets(false, false));
+
 } // namespace

@@ -5,15 +5,20 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
+#include "types.hpp"
+#include "grid_stride_range.hpp"
+#include "execution.hpp"
 #include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
 #include "../cuda4dnn/kernels/rotary_embedding.hpp"
 
-#include <algorithm>
+#include <opencv2/core.hpp>
+
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 using namespace cv::dnn::cuda4dnn::csl;
 using namespace cv::dnn::cuda4dnn::csl::device;
@@ -45,7 +50,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const T* __restrict__ cos_cache,
             const T* __restrict__ sin_cache,
             const std::int64_t* __restrict__ pos_ids,
-            std::int64_t total_work,
+            int total_work,
             fast_divmod div_work_per_head,
             fast_divmod div_seq_len,
             fast_divmod div_n_heads,
@@ -56,45 +61,23 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             int dhalf,
             int* error_flag)
         {
-            const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
-            for (std::int64_t id = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-                 id < total_work;
-                 id += stride)
+            for (int id : grid_stride_range(total_work))
             {
-                std::int64_t vec_id;
-                int d;
-                if (id <= 2147483647LL) {
-                    int vid_i;
-                    div_work_per_head.divmod(static_cast<int>(id), vid_i, d);
-                    vec_id = vid_i;
-                } else {
-                    vec_id = id / div_work_per_head.d_;
-                    d = static_cast<int>(id - vec_id * div_work_per_head.d_);
-                }
+                int vec_id, d;
+                div_work_per_head.divmod(id, vec_id, d);
+                const int base = vec_id * dim_head;
 
-                const std::int64_t base = vec_id * dim_head;
-
-                std::int64_t cache_bt;
+                int cache_bt;
                 if (IS_4D) {
                     int bh, s;
-                    if (vec_id <= 2147483647LL) {
-                        div_seq_len.divmod(static_cast<int>(vec_id), bh, s);
-                        const int b = div_n_heads.div(bh);
-                        cache_bt = static_cast<std::int64_t>(b) * seq_len + s;
-                    } else {
-                        const std::int64_t bh64 = vec_id / seq_len;
-                        const std::int64_t s64 = vec_id - bh64 * seq_len;
-                        const std::int64_t b64 = bh64 / div_n_heads.d_;
-                        cache_bt = b64 * seq_len + s64;
-                    }
+                    div_seq_len.divmod(vec_id, bh, s);
+                    const int b = div_n_heads.div(bh);
+                    cache_bt = b * seq_len + s;
                 } else {
-                    if (vec_id <= 2147483647LL)
-                        cache_bt = div_n_heads.div(static_cast<int>(vec_id));
-                    else
-                        cache_bt = vec_id / div_n_heads.d_;
+                    cache_bt = div_n_heads.div(vec_id);
                 }
 
-                std::int64_t cache_row = cache_bt;
+                int cache_row = cache_bt;
                 if (HAS_POS_IDS) {
                     const std::int64_t pos = pos_ids[cache_bt];
                     if (pos < 0 || pos >= seq_len_max) {
@@ -112,11 +95,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                         }
                         continue;
                     }
-                    cache_row = pos;
+                    cache_row = static_cast<int>(pos);
                 }
 
                 if (d < dhalf) {
-                    const std::int64_t c_idx = cache_row * dhalf + d;
+                    const int c_idx = cache_row * dhalf + d;
                     const float c = to_f32(cos_cache[c_idx]);
                     const float s = to_f32(sin_cache[c_idx]);
                     if (INTERLEAVED) {
@@ -135,23 +118,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                     out[base + tail_d] = in[base + tail_d];
                 }
             }
-        }
-
-        template <class T, bool IS_4D, bool INTERLEAVED, bool HAS_POS_IDS>
-        void launch_rotary(
-            const Stream& stream,
-            T* out, const T* in, const T* cos_c, const T* sin_c, const std::int64_t* pos_ids,
-            std::int64_t total_work,
-            fast_divmod div_wph, fast_divmod div_s, fast_divmod div_h,
-            int seq_len, int seq_len_max, int dim_head, int rotary_dim, int dhalf,
-            int* error_flag)
-        {
-            constexpr int BLOCK = 256;
-            const int grid = static_cast<int>(std::min<std::int64_t>((total_work + BLOCK - 1) / BLOCK, 65535LL));
-            rotary_embedding_kernel<T, IS_4D, INTERLEAVED, HAS_POS_IDS><<<grid, BLOCK, 0, stream.get()>>>(
-                out, in, cos_c, sin_c, pos_ids,
-                total_work, div_wph, div_s, div_h,
-                seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag);
         }
 
     } // namespace rotary_detail
@@ -177,31 +143,38 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         const int dhalf = rotary_dim / 2;
         const int work_per_head = dim_head - dhalf;
         const std::int64_t total_vecs = static_cast<std::int64_t>(batch_size) * n_heads * seq_len;
-        const std::int64_t total_work = total_vecs * work_per_head;
-        if (total_work <= 0)
+        const std::int64_t total_work64 = total_vecs * work_per_head;
+        if (total_work64 <= 0)
             return;
+        CV_Assert(total_work64 <= std::numeric_limits<int>::max());
+        const int total_work = static_cast<int>(total_work64);
 
         fast_divmod div_wph(work_per_head);
         fast_divmod div_s(seq_len);
         fast_divmod div_h(n_heads);
 
-        T* out_p = output.data().get();
-        const T* in_p = input.data().get();
-        const T* cos_p = cos_cache.data().get();
-        const T* sin_p = sin_cache.data().get();
-        const bool has_pos = (position_ids != nullptr);
+        using kernel_t = void(*)(T*, const T*, const T*, const T*, const std::int64_t*,
+                                 int, fast_divmod, fast_divmod, fast_divmod,
+                                 int, int, int, int, int, int*);
+        static constexpr kernel_t table[8] = {
+            rotary_detail::rotary_embedding_kernel<T, false, false, false>,
+            rotary_detail::rotary_embedding_kernel<T, false, false, true>,
+            rotary_detail::rotary_embedding_kernel<T, false, true,  false>,
+            rotary_detail::rotary_embedding_kernel<T, false, true,  true>,
+            rotary_detail::rotary_embedding_kernel<T, true,  false, false>,
+            rotary_detail::rotary_embedding_kernel<T, true,  false, true>,
+            rotary_detail::rotary_embedding_kernel<T, true,  true,  false>,
+            rotary_detail::rotary_embedding_kernel<T, true,  true,  true>,
+        };
 
-        const int mode = (is_data_4d ? 4 : 0) | (interleaved ? 2 : 0) | (has_pos ? 1 : 0);
-        switch (mode) {
-            case 0: rotary_detail::launch_rotary<T, false, false, false>(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 1: rotary_detail::launch_rotary<T, false, false, true >(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 2: rotary_detail::launch_rotary<T, false, true,  false>(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 3: rotary_detail::launch_rotary<T, false, true,  true >(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 4: rotary_detail::launch_rotary<T, true,  false, false>(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 5: rotary_detail::launch_rotary<T, true,  false, true >(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 6: rotary_detail::launch_rotary<T, true,  true,  false>(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-            case 7: rotary_detail::launch_rotary<T, true,  true,  true >(stream, out_p, in_p, cos_p, sin_p, position_ids, total_work, div_wph, div_s, div_h, seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag); break;
-        }
+        const int mode = (is_data_4d ? 4 : 0) | (interleaved ? 2 : 0) | (position_ids != nullptr ? 1 : 0);
+        auto kernel = table[mode];
+        auto policy = make_policy(kernel, total_work, 0, stream);
+        launch_kernel(kernel, policy,
+                      output.data().get(), input.data().get(),
+                      cos_cache.data().get(), sin_cache.data().get(), position_ids,
+                      total_work, div_wph, div_s, div_h,
+                      seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

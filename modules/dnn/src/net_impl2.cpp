@@ -2206,7 +2206,7 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
         cudaInfo->context.stream.synchronize();
         if (*cudaInfo->errorFlag) {
             *cudaInfo->errorFlag = 0;
-            CV_Error(Error::StsOutOfRange, "DNN/CUDA: Gather: some of indices are outside of range");
+            CV_Error(Error::StsOutOfRange, "DNN/CUDA: some of indices are outside of range");
         }
     }
 #endif
