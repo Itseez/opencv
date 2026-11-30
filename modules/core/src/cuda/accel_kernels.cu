@@ -4,5 +4,17 @@
 // Copyright (C) 2026, BigVision LLC, all rights reserved.
 // Third party copyrights are property of their respective owners.
 
-// Non-CPU HAL: the kernels of the CUDA backend, the same source as HIP's.
-#include "../accel/gpu/gpu_kernels.impl.hpp"
+// Non-CPU HAL: what the kernel translation units of the CUDA backend share, the same source as HIP's; each family of
+// kernels has one of its own, accel_<module>_<family>.cu.
+#include "../accel/gpu/runtime.hpp"
+#include "gpu/kernels.hpp"   // non_cpu_hal/
+
+namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
+
+std::atomic<int>& launchFailureCountdown()
+{
+    static std::atomic<int> n(0);
+    return n;
+}
+
+}}}} // namespace cv::accel::CV_GPU_NS::kernels

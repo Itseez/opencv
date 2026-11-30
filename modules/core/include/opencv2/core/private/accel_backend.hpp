@@ -141,11 +141,33 @@ public:
 
     //! the operations of @p module ("core", ...), or NULL (the default) when the backend has none
     virtual Ops* ops(const char* module);
+
+    /** @brief Tunes how the operations run with @p spec, in a syntax of the backend's, or goes back to the
+    backend's own settings when @p spec is empty. The default has nothing to tune and refuses other specs. */
+    virtual void setTuning(const String& spec);
+
+    /** @brief Chooses the launches of the operations where no tuning applies with the selection policy @p name, made
+    from @p config, or goes back to the backend's own choices for "default". The default knows no other policy. */
+    virtual void setSelectionPolicy(const String& name, const String& config);
+
+    /** @brief For tests: the @p n-th launch from now (1 the next) fails as an unsupported launch would, 0 for none.
+    The default has nothing to fail and refuses @p n other than 0. */
+    virtual void injectLaunchFailure(int n);
 };
 
 /** @brief Adds a backend: its devices appear in Device::enumerate().
 The built-in CUDA and HIP backends register themselves. Backends stay registered for the life of the process. */
 CV_EXPORTS void registerBackend(const Ptr<Backend>& backend);
+
+/** @brief Backend::setTuning() of the backend named @p backend ("cuda", "hip"), for tests and tuning runs.
+Work already queued keeps the launches it had. */
+CV_EXPORTS void setTuning(const String& backend, const String& spec);
+
+/** @brief Backend::setSelectionPolicy() of the backend named @p backend, for tests and deployments. */
+CV_EXPORTS void setSelectionPolicy(const String& backend, const String& name, const String& config = String());
+
+/** @brief Backend::injectLaunchFailure() of the backend named @p backend, for tests only. */
+CV_EXPORTS void injectLaunchFailure(const String& backend, int n);
 
 }} // namespace cv::accel
 

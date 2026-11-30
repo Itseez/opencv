@@ -160,8 +160,18 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   block costs milliseconds, so freed blocks are kept for reuse, up to
   `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (1 GiB by default), and a request takes
   the smallest kept block that wastes less than an eighth. It implements `flip`
-  and `transpose`, in place too. Its kernels and runtime calls (`src/accel/gpu/`) are written
-  once for the CUDA and HIP runtimes.
+  and `transpose`, in place too. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
+  CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
+  `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
+  module (`flip`, `transpose`) has three files in its `src/`:
+  `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
+  compiled in a translation unit of their own on the runtime (`src/cuda/accel_<module>_<family>.cu`,
+  `src/hip/accel_<module>_<family>.hip`); and `<family>.ops.hpp`, its operation, compiled with the GPU
+  backend as a mixin the module combines. A module's `src/common.hpp`, `kernels.hpp` and `ops.hpp`
+  have what its families share, and its `ops.hpp` registers the module's operations, so the backend
+  names no module; `non_cpu_hal/gpu/` has the same three for every module, `tuning*.hpp` (how tunable
+  kernels are selected and launched) and `primitives.hpp` (device helpers). A module's GPU code is built only when the module is, still into
+  `opencv_core`, which holds the runtimes, devices and memory the operations need.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
   needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
   wherever that build runs. It has the operations of the CUDA backend, from the same sources.
@@ -171,6 +181,63 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
   the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
   On a GPU the build has no code for, operations run on the CPU.
+
+### Tuning the GPU kernels
+
+A launch of a tunable kernel has five kinds of parameters:
+
+* compile-time tunables: a configuration type the kernel template takes. A kernel is compiled ahead of time
+  for the few configurations it lists, its variants, each an instance per type; a parameter may be a number,
+  a boolean or an enumeration, such as an algorithm.
+* run-time tunables, `LaunchConfig`: the block, and up to 8 parameters the kernel declares, with defaults
+  and ranges. Any value works without a rebuild.
+* derived ones, `LaunchShape`: the grid, the block and the dynamic shared memory, from the others.
+* the work: one argument struct the kernel takes as it is, which selection sees as a `Workload` (the
+  output's size and type, and a struct of the kernel's own).
+* the device's properties, `DeviceInfo`, and what a compiled instance needs, `KernelResources`.
+
+A launch runs as a manual tuning says, else as a selection policy says, else as the kernel's default. Each
+choice is checked the same way, whatever chose it: positive block dimensions within the device's (checked
+one by one before they are multiplied), run-time parameters within their ranges, the kernel's own rules,
+the grid within the device's, and
+the threads and shared memory within what the device and the compiled instance allow. A manual choice that
+fails is an error; a policy's runs the default instead; when not even the default can run, the CPU does.
+
+`OPENCV_ACCEL_CUDA_TUNING` and `OPENCV_ACCEL_HIP_TUNING` give a backend's manual tuning as
+`kernel[@type][#device]:key=value,...` entries separated by `;`. An entry for a type overrides one for a
+device, which overrides the kernel's.
+
+Tests and tuning runs call `cv::accel::setTuning("hip", spec)` (`opencv2/core/private/accel_backend.hpp`),
+and an empty spec goes back to the variable's. A manual tuning is strict: the kernel, its keys, values, the
+device and a compiled variant must exist, checked where it is set or at the first call that reads the
+variable.
+
+A selection policy is chosen by name with `cv::accel::setSelectionPolicy("hip", name, config)` or
+`OPENCV_ACCEL_HIP_POLICY="name[:config]"`. This version has `default` (the kernels' defaults) and `table`,
+a tuning table in the syntax above, such as one tuned offline per GPU, which is lenient: an entry for a
+kernel, variant or key the build lacks is skipped. A heuristic is another policy: a `SelectionPolicy` that
+registers its factory (`KernelTuning::addPolicy`) and picks among the compiled variants from `DeviceInfo`,
+the `Workload` and `KernelResources`, without benchmarking. A choice that outlives the process is named by
+`stableKey()`, the kernel, the version of its variant list and the variant's parameters, never by position.
+
+An operation takes one view of the tuning and the policy for all its launches, without locking, so a change
+meanwhile never splits it. Every launch of an operation is resolved before the first is queued. A failure
+after that waits for the work already queued and is an error: the CPU runs a function only when the device
+has queued nothing because the build has no code for it. `cv::accel::injectLaunchFailure()` makes a launch
+fail, for tests.
+
+The machinery (`non_cpu_hal/gpu/tuning*.hpp`) knows no kernel, and the kernels never see how their
+configuration was chosen. To make a kernel tunable, its family:
+
+1. gives the kernel one argument struct, and a compile-time configuration type with a static `info()`
+   that names its parameters;
+2. lists the variants it is compiled for as a `VariantList`, the default first, and describes the kernel
+   in `<family>.hpp` (its `Variants` and `shape<Config>()`);
+3. in `<family>.kernels.hpp`, describes its instances (`Args` and `function<Config>()`) for
+   `launchVariant()`, and gives their resources (`variantResources()`);
+4. in `<family>.ops.hpp`, describes it with `tunableKernel<Kernel>(name, runtime parameters, resources,
+   accepts)`, registers that when its operations are created, and calls `selectLaunch()` with the
+   operation's `currentTuning()`.
 
 Adding an operation
 -------------------
@@ -204,7 +271,9 @@ if (accel_flip(_src, _dst, flip_mode))
     return;
 ```
 
-3. Implement it in the backends that can.
+3. Implement it in the backends that can. For the GPU backends, a new family has its three files in
+   `non_cpu_hal/gpu/<module>/src/`, a translation unit of its kernels in core's `src/cuda/` and `src/hip/`,
+   its declarations listed in the module's `src/common.hpp`, and its mixin in the module's `src/ops.hpp`.
 
 Not in this version
 -------------------

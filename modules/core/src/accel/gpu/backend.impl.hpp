@@ -13,7 +13,8 @@
 #include "opencv2/core/private/accel_backend.hpp"
 #include "opencv2/core/utils/configuration.private.hpp"
 #include "opencv2/core/utils/logger.hpp"
-#include "gpu_kernels.hpp"
+#include "runtime.hpp"
+#include "gpu/common.hpp"    // non_cpu_hal/: what the kernels and operations of every module share
 
 #include <algorithm>
 #include <map>
@@ -179,63 +180,11 @@ GpuStream& gpuStreamOf(Stream& s)
     return *gs;
 }
 
-/* Whether the kernels can run on @p src and @p dst: 2-D, an element size they move, no Mat view
-   alive (UMat::handle() needs that), and either separate buffers or the same view (in place).
-   Other views of one buffer may overlap, which the kernels do not handle. */
-bool runnable(const UMat& src, const UMat& dst)
-{
-    return src.dims == 2 && kernels::supportedElementSize((int)src.elemSize()) &&
-           src.u->refcount == 0 && dst.u->refcount == 0 &&
-           (src.u != dst.u || (src.offset == dst.offset && src.step[0] == dst.step[0]));
-}
-
-class GpuCoreOps CV_FINAL : public CoreOps
-{
-public:
-    bool flip(const UMat& src, UMat& dst, int flipCode, Stream& stream) CV_OVERRIDE
-    {
-        if (!runnable(src, dst))
-            return false;
-        GpuStream& s = gpuStreamOf(stream);
-        DeviceGuard g(s.device_);
-        const unsigned char* sp = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
-        unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
-        const int esz = (int)src.elemSize();
-        const CV_GPU(Error_t) r = src.u == dst.u
-              ? kernels::flipInplace(dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_)
-              : kernels::flip(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_);
-        if (noKernelImage(r))
-        {
-            (void)CV_GPU(GetLastError)();
-            return false;   // no code for this GPU in the build: nothing was queued, the CPU runs it
-        }
-        check(r, "flip");
-        stream.retain({ src, dst });
-        return true;
-    }
-
-    bool transpose(const UMat& src, UMat& dst, Stream& stream) CV_OVERRIDE
-    {
-        if (!runnable(src, dst) || (src.u == dst.u && src.rows != src.cols))
-            return false;
-        GpuStream& s = gpuStreamOf(stream);
-        DeviceGuard g(s.device_);
-        const unsigned char* sp = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
-        unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
-        const int esz = (int)src.elemSize();
-        const CV_GPU(Error_t) r = src.u == dst.u
-              ? kernels::transposeInplace(dp, dst.step[0], src.rows, esz, s.s_)
-              : kernels::transpose(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, s.s_);
-        if (noKernelImage(r))
-        {
-            (void)CV_GPU(GetLastError)();
-            return false;
-        }
-        check(r, "transpose");
-        stream.retain({ src, dst });
-        return true;
-    }
-};
+// the kernels' tuning, selection policy and devices, and the modules' operations (non_cpu_hal/gpu/tuning.ops.hpp)
+void setKernelTuning(const String& spec);
+void setKernelSelectionPolicy(const String& name, const String& config);
+void describeDevice(int index, const cvGpuDeviceProp& p);
+void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
 
 /** @brief Bytes of freed shared memory a device keeps for reuse: OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT,
 1 GiB by default, 0 to free every block at once. */
@@ -273,8 +222,8 @@ struct GpuDevice
 #endif
 };
 
-/* Devices, streams, copies, memory and the core operations. Device memory comes from a
-   stream-ordered pool where the device has pools; shared devices get mapped host memory,
+/* Devices, streams, copies, memory, and the operations every module registers. Device memory comes
+   from a stream-ordered pool where the device has pools; shared devices get mapped host memory,
    whose freed blocks are kept for reuse. */
 class GpuBackend : public Backend
 {
@@ -294,8 +243,10 @@ public:
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
             d->poolsSupported = attr(CV_GPU_ATTR_MEMORY_POOLS, i) != 0;
 #endif
+            describeDevice(i, d->prop);
             devs_.push_back(std::move(d));
         }
+        createModuleOps(ops_);
     }
 
     int deviceCount() const CV_OVERRIDE { return (int)devs_.size(); }
@@ -389,7 +340,23 @@ public:
 
     Ops* ops(const char* module) CV_OVERRIDE
     {
-        return strcmp(module, "core") == 0 ? &core_ : 0;
+        std::map<std::string, Ptr<Ops> >::const_iterator i = ops_.find(module);
+        return i == ops_.end() ? 0 : i->second.get();
+    }
+
+    void setTuning(const String& spec) CV_OVERRIDE
+    {
+        setKernelTuning(spec);
+    }
+
+    void setSelectionPolicy(const String& name, const String& config) CV_OVERRIDE
+    {
+        setKernelSelectionPolicy(name, config);
+    }
+
+    void injectLaunchFailure(int n) CV_OVERRIDE
+    {
+        kernels::launchFailureCountdown().store(n < 0 ? 0 : n);
     }
 
 protected:
@@ -551,11 +518,13 @@ private:
     }
 #endif
 
-    GpuCoreOps core_;
+    std::map<std::string, Ptr<Ops> > ops_;     // each module's, by its name
 };
 
 } // namespace
 
 }}} // namespace cv::accel::CV_GPU_NS
+
+#include "gpu/ops.hpp"   // non_cpu_hal/: the operations of every module
 
 #endif // OPENCV_CORE_SRC_ACCEL_GPU_BACKEND_IMPL_HPP
