@@ -237,6 +237,7 @@ TEST(Imgcodecs_SunRaster, indexed_palette_respects_color_order)
     const uint8_t palette[] = {200, 30, 10, 40, 20, 220};
     for (int variant = 0; variant < 3; ++variant)
     {
+        SCOPED_TRACE(variant == 0 ? "1-bpp" : variant == 1 ? "8-bpp" : "8-bpp RLE");
         const bool one_bit = variant == 0;
         const bool rle = variant == 2;
         const int width = rle ? 4 : 2;
@@ -262,25 +263,27 @@ TEST(Imgcodecs_SunRaster, indexed_palette_respects_color_order)
         const Mat bgr = imdecode(buf, IMREAD_COLOR);
         const Mat rgb = imdecode(buf, IMREAD_COLOR_RGB);
         const Mat gray = imdecode(buf, IMREAD_GRAYSCALE);
-        ASSERT_FALSE(bgr.empty()) << variant;
-        ASSERT_FALSE(rgb.empty()) << variant;
-        ASSERT_FALSE(gray.empty()) << variant;
+        ASSERT_FALSE(bgr.empty());
+        ASSERT_FALSE(rgb.empty());
+        ASSERT_FALSE(gray.empty());
         ASSERT_EQ(CV_8UC3, bgr.type());
         ASSERT_EQ(CV_8UC3, rgb.type());
+        ASSERT_EQ(CV_8UC1, gray.type());
         ASSERT_EQ(width, bgr.cols);
         ASSERT_EQ(width, rgb.cols);
+        ASSERT_EQ(width, gray.cols);
         ASSERT_EQ(1, bgr.rows);
         ASSERT_EQ(1, rgb.rows);
+        ASSERT_EQ(1, gray.rows);
         EXPECT_EQ(Vec3b(20, 10, 200), bgr.at<Vec3b>(0, 0));
         EXPECT_EQ(Vec3b(200, 10, 20), rgb.at<Vec3b>(0, 0));
+        EXPECT_EQ(68, gray.at<uchar>(0, 0));
         for (int x = 1; x < width; ++x)
         {
             EXPECT_EQ(Vec3b(220, 40, 30), bgr.at<Vec3b>(0, x));
             EXPECT_EQ(Vec3b(30, 40, 220), rgb.at<Vec3b>(0, x));
+            EXPECT_EQ(58, gray.at<uchar>(0, x));
         }
-        Mat expected_gray;
-        cvtColor(bgr, expected_gray, COLOR_BGR2GRAY);
-        EXPECT_EQ(0, norm(expected_gray, gray, NORM_INF));
     }
 }
 
