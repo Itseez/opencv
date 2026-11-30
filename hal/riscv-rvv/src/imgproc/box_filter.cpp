@@ -65,9 +65,17 @@ static inline int boxFilterC1(int start, int end, const uchar* src_data, size_t 
         int pj = common::borderInterpolate(offset_x + y - anchor_x, full_width, border_type);
         return pj < 0 ? noval : pj - offset_x;
     };
-    auto p2idx = [&](int x, int y){ return (x + ksize) % ksize * width + y; };
+    const int lower = ksize - 1 - anchor_y;
+    const bool reflective = border_type == BORDER_REFLECT || border_type == BORDER_REFLECT_101;
+    // Reflected rows can map across the nominal stripe halo, so keep the
+    // larger vertical halo on both sides of each independently processed stripe.
+    const int halo = reflective ? std::max(anchor_y, lower) : 0;
+    const int before = reflective ? halo : anchor_y;
+    const int after = reflective ? halo : lower;
+    const int ring = reflective ? 2 * halo + 1 : ksize;
+    auto p2idx = [&](int x, int y){ return (x + ring) % ring * width + y; };
 
-    std::vector<WT> res(width * ksize);
+    std::vector<WT> res(width * ring);
     auto process = [&](int x, int y) {
         WT sum = 0;
         for (int i = 0; i < ksize; i++)
@@ -82,7 +90,7 @@ static inline int boxFilterC1(int start, int end, const uchar* src_data, size_t 
     };
 
     const int left = anchor_x, right = width - (ksize - 1 - anchor_x);
-    for (int i = start - anchor_y; i < end + (ksize - 1 - anchor_y); i++)
+    for (int i = start - before; i < end + after; i++)
     {
         if (i + offset_y >= 0 && i + offset_y < full_height)
         {
@@ -130,7 +138,7 @@ static inline int boxFilterC1(int start, int end, const uchar* src_data, size_t 
             }
         }
 
-        int cur = i - (ksize - 1 - anchor_y);
+        int cur = i - after;
         if (cur >= start)
         {
             const WT* row0 = accessX(cur    ) == noval ? nullptr : res.data() + p2idx(accessX(cur    ), 0);
@@ -188,9 +196,15 @@ static inline int boxFilterC3(int start, int end, const uchar* src_data, size_t 
         int pj = common::borderInterpolate(offset_x + y - anchor_x, full_width, border_type);
         return pj < 0 ? noval : pj - offset_x;
     };
-    auto p2idx = [&](int x, int y){ return ((x + ksize) % ksize * width + y) * 3; };
+    const int lower = ksize - 1 - anchor_y;
+    const bool reflective = border_type == BORDER_REFLECT || border_type == BORDER_REFLECT_101;
+    const int halo = reflective ? std::max(anchor_y, lower) : 0;
+    const int before = reflective ? halo : anchor_y;
+    const int after = reflective ? halo : lower;
+    const int ring = reflective ? 2 * halo + 1 : ksize;
+    auto p2idx = [&](int x, int y){ return ((x + ring) % ring * width + y) * 3; };
 
-    std::vector<float> res(width * ksize * 3);
+    std::vector<float> res(width * ring * 3);
     auto process = [&](int x, int y) {
         float sum0, sum1, sum2;
         sum0 = sum1 = sum2 = 0;
@@ -210,7 +224,7 @@ static inline int boxFilterC3(int start, int end, const uchar* src_data, size_t 
     };
 
     const int left = anchor_x, right = width - (ksize - 1 - anchor_x);
-    for (int i = start - anchor_y; i < end + (ksize - 1 - anchor_y); i++)
+    for (int i = start - before; i < end + after; i++)
     {
         if (i + offset_y >= 0 && i + offset_y < full_height)
         {
@@ -243,7 +257,7 @@ static inline int boxFilterC3(int start, int end, const uchar* src_data, size_t 
             }
         }
 
-        int cur = i - (ksize - 1 - anchor_y);
+        int cur = i - after;
         if (cur >= start)
         {
             const float* row0 = accessX(cur    ) == noval ? nullptr : res.data() + p2idx(accessX(cur    ), 0);
@@ -308,10 +322,15 @@ static inline int boxFilterFlat8U(int start, int end, const uchar* src_data, siz
         int pj = common::borderInterpolate(offset_x + y - anchor_x, full_width, border_type);
         return pj < 0 ? noval : pj - offset_x;
     };
+    const int lower = ksize - 1 - anchor_y;
+    const bool reflective = border_type == BORDER_REFLECT || border_type == BORDER_REFLECT_101;
+    const int halo = reflective ? std::max(anchor_y, lower) : 0;
+    const int before = reflective ? halo : anchor_y;
+    const int after = reflective ? halo : lower;
     const int W = width * cn;
     // ring keeps one extra row so the row leaving the window is still present
     // for the incremental vertical update (ksize > 3)
-    constexpr int ring = ksize > 3 ? ksize + 1 : ksize;
+    const int ring = (reflective ? 2 * halo + 1 : ksize) + (ksize > 3 ? 1 : 0);
     auto p2idx = [&](int x){ return (x + ring) % ring * W; };
 
     std::vector<ushort> res(W * ring);
@@ -335,7 +354,7 @@ static inline int boxFilterFlat8U(int start, int end, const uchar* src_data, siz
     };
 
     const int left = anchor_x, right = width - (ksize - 1 - anchor_x);
-    for (int i = start - anchor_y; i < end + (ksize - 1 - anchor_y); i++)
+    for (int i = start - before; i < end + after; i++)
     {
         if (i + offset_y >= 0 && i + offset_y < full_height)
         {
@@ -365,7 +384,7 @@ static inline int boxFilterFlat8U(int start, int end, const uchar* src_data, siz
             }
         }
 
-        int cur = i - (ksize - 1 - anchor_y);
+        int cur = i - after;
         if (cur >= start)
         {
             if (ksize > 3 && vsum_valid)
