@@ -2605,7 +2605,6 @@ void ONNXImporter2::parseCumProd(LayerParams& layerParams, const opencv_onnx::No
 void ONNXImporter2::parseElementWise(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto_)
 {
     opencv_onnx::NodeProto node_proto = node_proto_;
-    String op_type = toLowerCase(node_proto.op_type());
 
     layerParams.type = "NaryEltwise";
     layerParams.set("operation", toLowerCase(node_proto.op_type()));
@@ -2615,8 +2614,7 @@ void ONNXImporter2::parseElementWise(LayerParams& layerParams, const opencv_onnx
         };
     }
     const auto opset = onnx_opset_map.find(str_domain_ai_onnx);
-    if ((op_type == "add" || op_type == "sub" || op_type == "mul" || op_type == "div") &&
-        opset != onnx_opset_map.end() && opset->second > 0 && opset->second < 7 &&
+    if (opset != onnx_opset_map.end() && opset->second > 0 && opset->second < 7 &&
         layerParams.get<int>("broadcast", 0) && layerParams.has("axis"))
     {
         CV_Assert(node_inputs.size() == 2);
