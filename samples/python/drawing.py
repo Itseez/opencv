@@ -167,7 +167,7 @@ def string1():
     textsize = cv.getTextSize("OpenCV forever!", cv.FONT_HERSHEY_COMPLEX, 3, 5)
     org = (int((width - textsize[0][0])/2), int((height - textsize[0][1])/2))
     for i in range(0, 255, 2):
-        image2 = np.array(image) - i
+        image2 = cv.subtract(image, (i, i, i, 0))
         cv.putText(image2, "OpenCV forever!", org, cv.FONT_HERSHEY_COMPLEX, 3, (i, i, 255), 5, lineType)
         cv.imshow(wndname, image2)
         if cv.waitKey(DELAY) >= 0:

@@ -83,16 +83,14 @@ text. Each iteration also chooses a font, scale, color, and thickness.
 ### Draw the final message
 
 @ref cv::getTextSize measures the text before drawing so the sample can position the message near
-the center of the image.
+the center of the image. Each frame subtracts the same value from all three color channels,
+clamping them at zero so the background fades toward black.
 
 @add_toggle_cpp
-The C++ sample subtracts the same value from each channel before drawing the message. Values
-below zero are clamped to zero.
 @snippet cpp/tutorial_code/ImgProc/basic_drawing/Drawing_2.cpp final_text
 @end_toggle
 
 @add_toggle_python
-The Python sample subtracts from a NumPy `uint8` array. Values below zero wrap around.
 @snippet python/drawing.py final_text
 @end_toggle
 
