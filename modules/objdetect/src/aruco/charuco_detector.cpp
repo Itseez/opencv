@@ -554,24 +554,39 @@ void drawDetectedCornersCharuco(InputOutputArray _image, InputArray _charucoCorn
                                 InputArray _charucoIds, Scalar cornerColor) {
     CV_Assert(!_image.getMat().empty() &&
               (_image.getMat().channels() == 1 || _image.getMat().channels() == 3));
-    CV_Assert((_charucoCorners.total() == _charucoIds.total()) ||
-              _charucoIds.total() == 0);
-    CV_Assert(_charucoCorners.channels() == 2);
+    if (_charucoCorners.empty()) {
+        CV_Assert(_charucoIds.empty());
+        return;
+    }
 
     Mat charucoCorners = _charucoCorners.getMat();
-    if (charucoCorners.type() != CV_32SC2)
-        charucoCorners.convertTo(charucoCorners, CV_32SC2);
+    const int nCorners = charucoCorners.checkVector(2, -1, false);
+    CV_Assert(nCorners >= 0);
+
     Mat charucoIds;
-    if (!_charucoIds.empty())
+    if (!_charucoIds.empty()) {
         charucoIds = _charucoIds.getMat();
-    size_t nCorners = charucoCorners.total();
-    for(size_t i = 0; i < nCorners; i++) {
-        Point corner = charucoCorners.at<Point>((int)i);
+        CV_Assert(charucoIds.checkVector(1, CV_32S, false) == nCorners);
+        if (!charucoIds.isContinuous())
+            charucoIds = charucoIds.clone();
+        if (charucoIds.dims > 2)
+            charucoIds = charucoIds.reshape(1, nCorners);
+    }
+
+    if (charucoCorners.depth() != CV_32S)
+        charucoCorners.convertTo(charucoCorners, CV_32S);
+    if (!charucoCorners.isContinuous())
+        charucoCorners = charucoCorners.clone();
+    if (charucoCorners.channels() == 1 || charucoCorners.dims > 2)
+        charucoCorners = charucoCorners.reshape(2, nCorners);
+
+    for(int i = 0; i < nCorners; i++) {
+        Point corner = charucoCorners.at<Point>(i);
         // draw first corner mark
         rectangle(_image, corner - Point(3, 3), corner + Point(3, 3), cornerColor, 1, LINE_AA);
         // draw ID
-        if(!_charucoIds.empty()) {
-            int id = charucoIds.at<int>((int)i);
+        if(!charucoIds.empty()) {
+            int id = charucoIds.at<int>(i);
             stringstream s;
             s << "id=" << id;
             putText(_image, s.str(), corner + Point(5, -5), FONT_HERSHEY_SIMPLEX, 0.5,
