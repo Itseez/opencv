@@ -16,7 +16,7 @@ TEST(Layer_RotaryEmbeddingCUDA, ModesPartialAndOutOfRange)
 
     auto checkCpuVsGpu = [&](const std::string& modelPath, const std::vector<Mat>& ins,
                              const std::vector<std::string>& names) {
-        Net cpu = readNetFromONNX(modelPath);
+        Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
         cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
         cpu.setPreferableTarget(DNN_TARGET_CPU);
         for (size_t i = 0; i < ins.size(); ++i)
@@ -24,7 +24,8 @@ TEST(Layer_RotaryEmbeddingCUDA, ModesPartialAndOutOfRange)
         Mat ref = cpu.forward().clone();
 
         for (Target target : targets) {
-            Net gpu = readNetFromONNX(modelPath);
+            SCOPED_TRACE(testing::Message() << "target=" << static_cast<int>(target));
+            Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
             gpu.setPreferableBackend(DNN_BACKEND_CUDA);
             gpu.setPreferableTarget(target);
             for (size_t i = 0; i < ins.size(); ++i)
@@ -88,7 +89,8 @@ TEST(Layer_RotaryEmbeddingCUDA, ModesPartialAndOutOfRange)
             Mat badPosMat = Pos.clone();
             badPosMat.at<int64_t>(1, 3) = badPos;
             for (Target target : targets) {
-                Net gpu = readNetFromONNX(modelPath);
+                SCOPED_TRACE(testing::Message() << "badPos=" << badPos << " target=" << static_cast<int>(target));
+                Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
                 gpu.setPreferableBackend(DNN_BACKEND_CUDA);
                 gpu.setPreferableTarget(target);
                 gpu.setInput(X, "X");
@@ -105,6 +107,24 @@ TEST(Layer_RotaryEmbeddingCUDA, ModesPartialAndOutOfRange)
                 }
                 EXPECT_TRUE(caughtOutOfRange);
             }
+        }
+    }
+
+    // Odd rotary_dim on 3D input (num_heads=4, dim_head=5) must be rejected before CUDA launch.
+    {
+        const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_3d_half_nopos.onnx", true);
+        Mat X(MatShape{B, S, H * 5}, CV_32F, Scalar(1.f));
+        Mat C(MatShape{B, S, 2}, CV_32F, Scalar(1.f));
+        Mat Sn(MatShape{B, S, 2}, CV_32F, Scalar(0.f));
+        for (Target target : targets) {
+            SCOPED_TRACE(testing::Message() << "odd rotary_dim target=" << static_cast<int>(target));
+            Net gpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+            gpu.setPreferableBackend(DNN_BACKEND_CUDA);
+            gpu.setPreferableTarget(target);
+            gpu.setInput(X, "X");
+            gpu.setInput(C, "COS");
+            gpu.setInput(Sn, "SIN");
+            EXPECT_THROW(gpu.forward(), cv::Exception);
         }
     }
 }

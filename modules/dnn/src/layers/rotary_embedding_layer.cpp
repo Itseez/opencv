@@ -329,6 +329,7 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         // forward() strides the caches by rotary_dim / 2 and indexes them by the input's (batch, seq)
         const int dim_head = x_input_shape.dims == 4 ? x_input_shape[3] : x_input_shape[2] / n_heads;
         const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
+        CV_CheckTrue(rotary_dim > 0 && rotary_dim % 2 == 0, "RotaryEmbeddingLayer: rotary_dim must be even");
         CV_CheckLE(rotary_dim, dim_head, "RotaryEmbeddingLayer: rotary_embedding_dim must not exceed head size");
         CV_CheckEQ(cos_cache_shape[cos_cache_shape.dims - 1], rotary_dim / 2,
             "RotaryEmbeddingLayer: last dimension of sin_cache and cos_cache must be rotary_dim / 2");

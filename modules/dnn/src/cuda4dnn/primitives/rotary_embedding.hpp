@@ -43,6 +43,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             CV_UNUSED(workspace);
             CV_Assert(inputs.size() >= 3 && inputs.size() <= 4 && outputs.size() == 1);
             CV_Assert(inputs[0].total() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+            CV_Assert(inputs[1].total() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
             const bool is_data_4d = (inputs[0].dims == 4);
             const int batch_size = inputs[0].size[0];
@@ -64,8 +65,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             if (inputs.size() > 3) {
                 CV_CheckType(inputs[3].depth(), inputs[3].depth() == CV_64S,
                              "RotaryEmbedding/CUDA: position_ids must be int64");
-                pos_ids = reinterpret_cast<const std::int64_t*>(
-                    reinterpret_cast<const uchar*>(inputs[3].u->handle) + inputs[3].offset);
+                pos_ids = csl::viewOf<std::int64_t>(inputs[3]).get().get();
                 seq_len_max = inputs[1].size[0];
             }
 

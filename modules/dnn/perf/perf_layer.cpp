@@ -1446,7 +1446,7 @@ struct Layer_RotaryEmbedding : public TestBaseWithParam<tuple<Backend, Target> >
     void test_chain(int B, int H, int S, int D)
     {
         const std::string model = findDataFile("dnn/onnx/models/rotary_embedding_chain_16.onnx", true);
-        Net net = readNetFromONNX(model);
+        Net net = readNetFromONNX(model, ENGINE_OPENCV);
         net.setPreferableBackend(get<0>(GetParam()));
         net.setPreferableTarget(get<1>(GetParam()));
 
@@ -1480,6 +1480,9 @@ PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_2x16x512x64)
 
 PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_4x16x1024x64)
 {
+    const Target target = get<1>(GetParam());
+    if (target != DNN_TARGET_CUDA && target != DNN_TARGET_CUDA_FP16)
+        applyTestTag(CV_TEST_TAG_DEBUG_VERYLONG);
     test_chain(4, 16, 1024, 64);
 }
 

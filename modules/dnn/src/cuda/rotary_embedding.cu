@@ -140,13 +140,16 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         bool interleaved,
         int* error_flag)
     {
+        CV_Assert(rotary_dim > 0 && rotary_dim % 2 == 0 && rotary_dim <= dim_head);
         const int dhalf = rotary_dim / 2;
         const int work_per_head = dim_head - dhalf;
         const std::int64_t total_vecs = static_cast<std::int64_t>(batch_size) * n_heads * seq_len;
         const std::int64_t total_work64 = total_vecs * work_per_head;
         if (total_work64 <= 0)
             return;
-        CV_Assert(total_work64 <= std::numeric_limits<int>::max());
+        CV_Assert(total_vecs * dim_head <= std::numeric_limits<int>::max());
+        if (position_ids != nullptr)
+            CV_Assert(static_cast<std::int64_t>(seq_len_max) * dhalf <= std::numeric_limits<int>::max());
         const int total_work = static_cast<int>(total_work64);
 
         fast_divmod div_wph(work_per_head);
@@ -156,7 +159,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         using kernel_t = void(*)(T*, const T*, const T*, const T*, const std::int64_t*,
                                  int, fast_divmod, fast_divmod, fast_divmod,
                                  int, int, int, int, int, int*);
-        static constexpr kernel_t table[8] = {
+        static const kernel_t table[8] = {
             rotary_detail::rotary_embedding_kernel<T, false, false, false>,
             rotary_detail::rotary_embedding_kernel<T, false, false, true>,
             rotary_detail::rotary_embedding_kernel<T, false, true,  false>,
