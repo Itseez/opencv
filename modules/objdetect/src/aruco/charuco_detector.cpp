@@ -554,17 +554,23 @@ void drawDetectedCornersCharuco(InputOutputArray _image, InputArray _charucoCorn
                                 InputArray _charucoIds, Scalar cornerColor) {
     CV_Assert(!_image.getMat().empty() &&
               (_image.getMat().channels() == 1 || _image.getMat().channels() == 3));
-    CV_Assert((_charucoCorners.total() == _charucoIds.total()) ||
-              _charucoIds.total() == 0);
-    CV_Assert(_charucoCorners.channels() == 2);
-
     Mat charucoCorners = _charucoCorners.getMat();
+    int nCornersInt = charucoCorners.checkVector(2);
+    CV_Assert(nCornersInt >= 0);
+    size_t nCorners = static_cast<size_t>(nCornersInt);
+    CV_Assert((nCorners == _charucoIds.total()) ||
+              _charucoIds.total() == 0);
+
+    if (nCorners > 0 && charucoCorners.channels() == 1) {
+        if (!charucoCorners.isContinuous())
+            charucoCorners = charucoCorners.clone();
+        charucoCorners = charucoCorners.reshape(2, nCornersInt);
+    }
     if (charucoCorners.type() != CV_32SC2)
         charucoCorners.convertTo(charucoCorners, CV_32SC2);
     Mat charucoIds;
     if (!_charucoIds.empty())
         charucoIds = _charucoIds.getMat();
-    size_t nCorners = charucoCorners.total();
     for(size_t i = 0; i < nCorners; i++) {
         Point corner = charucoCorners.at<Point>((int)i);
         // draw first corner mark

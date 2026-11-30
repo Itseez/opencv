@@ -763,6 +763,13 @@ TEST_P(CharucoDraw, testDrawDetected) {
         ASSERT_TRUE(find(detected_golds[0].begin(), detected_golds[0].end(), detectedCenter) != detected_golds[0].end());
     }
 
+    // check drawDetectedCornersCharuco with (N, 2) 1-channel input
+    img = Mat::zeros(100, 100, CV_8UC1);
+    Mat corners2d = detected[0].reshape(1, detected[0].rows);
+    ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(img, corners2d, noArray(), Scalar(255, 255, 255)));
+    findContours(img, contours, RETR_EXTERNAL, CHAIN_APPROX_SIMPLE);
+    ASSERT_EQ(contours.size(), 4ull);
+
 
     // check drawDetectedDiamonds
     img = Mat::zeros(100, 100, CV_8UC1);
