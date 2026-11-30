@@ -110,6 +110,22 @@ __device__ inline float mulThenAdd(float a, float b, float c)
 #endif
 }
 
+/** @brief Combines the @p CN values per thread in @p partial (blockDim.x x CN floats of shared memory, filled) into
+the first thread's with @p combine; blockDim.x is a power of two. Every thread of the block calls it. */
+template<int CN, typename Combine>
+__device__ inline void blockReduce(float* partial, const Combine& combine)
+{
+    __syncthreads();
+    for (unsigned half = blockDim.x / 2; half > 0; half /= 2)
+    {
+        if (threadIdx.x < half)
+            for (int c = 0; c < CN; c++)
+                partial[threadIdx.x * CN + c] = combine(partial[threadIdx.x * CN + c],
+                                                        partial[(threadIdx.x + half) * CN + c]);
+        __syncthreads();
+    }
+}
+
 } // namespace
 
 }}}} // namespace cv::accel::CV_GPU_NS::kernels

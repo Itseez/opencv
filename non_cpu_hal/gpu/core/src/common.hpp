@@ -13,5 +13,6 @@
 
 #include "flip.hpp"
 #include "transpose.hpp"
+#include "reduce.hpp"
 
 #endif // OPENCV_NON_CPU_HAL_GPU_CORE_COMMON_HPP

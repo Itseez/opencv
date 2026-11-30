@@ -107,6 +107,9 @@ public:
     virtual bool flip(const UMat& src, UMat& dst, int flipCode, Stream& stream);
     //! cv::transpose of a 2-D UMat
     virtual bool transpose(const UMat& src, UMat& dst, Stream& stream);
+    /** @brief cv::reduce of the 2-D @p src along @p dim (0 into a row, 1 into a column) by @p op (cv::ReduceTypes)
+    into @p dst, created as the result's size and type. */
+    virtual bool reduce(const UMat& src, UMat& dst, int dim, int op, Stream& stream);
 };
 
 /** @brief Operations of the imgproc module, under the rules of CoreOps. */

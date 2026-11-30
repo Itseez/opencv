@@ -162,7 +162,7 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (1 GiB by default), and a request takes
   the smallest kept block that wastes less than an eighth. Temporary memory of an operation (GaussianBlur's
   row buffer) comes from the pool ordered on the operation's stream, so neither taking nor giving it back
-  waits for the device. It implements `flip` and `transpose`,
+  waits for the device. It implements `flip`, `transpose` and `reduce` (CV_32F into a row or a column),
   and for imgproc `GaussianBlur` (bit-exact with the CPU for 8U and 16U) and `warpAffine` with nearest
   and linear interpolation. GaussianBlur runs in one pass of tiles, each filtered along rows into shared
   memory and then down its columns from there, which saves writing and reading a row buffer the size of
@@ -170,7 +170,7 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   not fit the device's shared memory. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
   CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
   `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
-  module (`flip`, `transpose`, `smooth`, `warp`) has three files in its `src/`:
+  module (`flip`, `transpose`, `reduce`, `smooth`, `warp`) has three files in its `src/`:
   `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
   compiled in a translation unit of their own on the runtime (`src/cuda/accel_<module>_<family>.cu`,
   `src/hip/accel_<module>_<family>.hip`); and `<family>.ops.hpp`, its operation, compiled with the GPU
@@ -193,7 +193,7 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
 ### Tuning the GPU kernels
 
 A launch of a tunable kernel (GaussianBlur's `blurTiled` or its two passes `blurRows` and `blurCols`,
-and `warpAffine`) has five kinds of parameters:
+`warpAffine`, and `reduce`'s `reduceToRow` and `reduceToColumn`) has five kinds of parameters:
 
 * compile-time tunables: a configuration type the kernel template takes. A kernel is compiled ahead of time
   for the few configurations it lists, its variants, each an instance per type; a parameter may be a number,
@@ -212,15 +212,18 @@ and `warpAffine`) has five kinds of parameters:
 | `blurRows` | `px`, `py`: 1x1, 1x4 | `block`, `loopy` (patches a thread covers down the image) | 1x1, 32x8, 1 |
 | `blurCols` | `px`, `py`: 1x1, 4x1, 2x2, 1x4 | `block`, `loopy` | 1x1, 32x8, 1 |
 | `warpAffine` | `px`, `py`: 1x1, 2x1 | `block`, `loopy` | 1x1, 32x8, 1 |
+| `reduceToRow` | `algo`: `thread` (an output per thread), `block` (per block) | `block` (1-D) | thread, 256x1 |
+| `reduceToColumn` | `algo`: `thread`, `block` | `block` (1-D) | block, 256x1 |
 
 `gaussianBlur` launches nothing itself: it chooses the algorithm, and the chosen kernels are then tuned as their
 own. The patch shapes are those that win somewhere in sweeps on an RTX 4080 and a Radeon 8060S (gfx1151). The
-arithmetic, which keeps GaussianBlur's 8U and 16U bit-exact, is not tunable.
+arithmetic, which keeps GaussianBlur's 8U and 16U and reduce's thread algorithm into a row bit-exact, is not
+tunable.
 
 A launch runs as a manual tuning says, else as a selection policy says, else as the kernel's default. Each
 choice is checked the same way, whatever chose it: positive block dimensions within the device's (checked
 one by one before they are multiplied), run-time parameters within their ranges, the kernel's own rules
-(patch kernels take 2-D blocks), the grid within the device's, and
+(patch kernels take 2-D blocks, reduce's block algorithm a power of two), the grid within the device's, and
 the threads and shared memory within what the device and the compiled instance allow. A manual choice that
 fails is an error; a policy's runs the default instead; when not even the default can run, the CPU does.
 
@@ -229,7 +232,7 @@ fails is an error; a policy's runs the default instead; when not even the defaul
 device, which overrides the kernel's:
 
 ```
-OPENCV_ACCEL_HIP_TUNING="blurTiled:block=32x16;blurTiled@8UC4:px=1,py=8,block=16x8;warpAffine#0:px=2"
+OPENCV_ACCEL_HIP_TUNING="blurTiled:block=32x16;blurTiled@8UC4:px=1,py=8,block=16x8;reduceToRow#0:algo=block"
 ```
 
 Tests and tuning runs call `cv::accel::setTuning("hip", spec)` (`opencv2/core/private/accel_backend.hpp`),
@@ -326,8 +329,8 @@ addresses the CPU cannot use, memory the CPU addresses, and a second device of t
 transfers between devices. Its streams run work on a thread of their own, after an optional
 delay, so a missing wait shows up as wrong data, and work on freed memory or on another device's
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
-HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
-on the first CUDA or HIP device. The
+HIP), on its first device when one is present, and cover reduce with both algorithms;
+`perf_accel.cpp` measures flip, transpose and reduce on the first CUDA or HIP device. The
 `Imgproc_Accel` tests compare GaussianBlur (with both algorithms) and warpAffine with the CPU on every
 device of the build, for every compiled variant and type, manual tunings, selection policies, concurrent calls while the
 tuning changes, and launches made to fail. imgproc's `perf_accel.cpp` measures them on the first
