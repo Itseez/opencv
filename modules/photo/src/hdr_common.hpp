@@ -55,8 +55,6 @@ void mertensWeightRow(const float* grayUp, const float* grayMid, const float* gr
                       float wcon, float wsat, float wexp, float* sum);
 void mertensConvertGray(const uchar* src, size_t srcStep, float* img, size_t imgStep,
                         float* gray, size_t grayStep, int rows, int cols);
-void mertensPyrUpSub(const float* src, size_t srcStep, float* dst, size_t dstStep,
-                     int srcRows, int srcCols, int dstRows, int dstCols, int channels);
 void mertensBlendAcc(const float* img, size_t imgStep, const float* weight, size_t weightStep,
                      float* acc, size_t accStep, int rows, int cols, int channels, bool accumulate);
 

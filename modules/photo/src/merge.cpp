@@ -542,10 +542,9 @@ public:
                 for(int lvl = 0; lvl < maxlevel; lvl++) {
                     // Laplacian of this color level once its coarser Gaussian exists, before the next coarser color level.
                     pyrDown(img_pyr[lvl], img_pyr[lvl + 1]);
-                    mertensPyrUpSub(img_pyr[lvl + 1].ptr<float>(), img_pyr[lvl + 1].step,
-                                    img_pyr[lvl].ptr<float>(), img_pyr[lvl].step,
-                                    img_pyr[lvl + 1].rows, img_pyr[lvl + 1].cols,
-                                    img_pyr[lvl].rows, img_pyr[lvl].cols, channels);
+                    Mat up;
+                    pyrUp(img_pyr[lvl + 1], up, img_pyr[lvl].size());
+                    img_pyr[lvl] -= up;
                     pyrDown(weight_pyr[lvl], weight_pyr[lvl + 1]);
                 }
                 for(int lvl = 0; lvl <= maxlevel; lvl++) {

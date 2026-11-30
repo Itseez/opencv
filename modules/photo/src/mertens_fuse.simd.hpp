@@ -6,18 +6,16 @@
 #include "precomp.hpp"
 #include "opencv2/core/hal/intrin.hpp"
 
-// Fused MergeMertens stages, compiled once per dispatch mode (baseline and AVX512_ICL).
+// Fused MergeMertens stages, compiled once per dispatch mode.
 //   mertensConvertGray_: CV_8UC3 * (1/255) and COLOR_RGB2GRAY in one pass.
-//   mertensPyrUpSub_:    cv::pyrUp (BORDER_REFLECT_101) subtracted from the fine image.
 //   mertensBlendAcc_:    interleaved img * weight, stored or added into the accumulator.
+// The Laplacian pyrUp step uses cv::pyrUp directly (see merge.cpp).
 
 namespace cv {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 void mertensConvertGray_(const uchar* src, size_t srcStep, float* img, size_t imgStep,
                          float* gray, size_t grayStep, int rows, int cols);
-void mertensPyrUpSub_(const float* src, size_t srcStep, float* dst, size_t dstStep,
-                      int srcRows, int srcCols, int dstRows, int dstCols, int channels);
 void mertensBlendAcc_(const float* img, size_t imgStep, const float* weight, size_t weightStep,
                       float* acc, size_t accStep, int rows, int cols, int channels, bool accumulate);
 
@@ -182,183 +180,6 @@ void mertensBlendAcc_(const float* img, size_t imgStep, const float* weight, siz
                 d[x] = v;
             }
         }
-    }
-}
-
-// Horizontal pyrUp convolution. Matches cv::pyrUp_ for float, cn = 1 or 3.
-static void mertensPyrUpHorizontal(const float* src, float* row, int srcCols, int dstCols, int cn)
-{
-    const int sw = srcCols * cn;
-    const int dw = dstCols * cn;
-    if (srcCols == 1)
-    {
-        for (int c = 0; c < cn; c++)
-            row[c] = row[c + cn] = src[c] * 8.f;
-        return;
-    }
-
-    for (int c = 0; c < cn; c++)
-    {
-        const float t0 = src[c] * 6.f + src[c + cn] * 2.f;
-        const float t1 = (src[c] + src[c + cn]) * 4.f;
-        row[c] = t0;
-        row[c + cn] = t1;
-
-        const int sx = sw - cn + c;
-        const int dx = (srcCols - 1) * 2 * cn + c;
-        const float u0 = src[sx - cn] + src[sx] * 7.f;
-        const float u1 = src[sx] * 8.f;
-        row[dx] = u0;
-        row[dx + cn] = u1;
-        if (dstCols > srcCols * 2)
-            row[(dstCols - 1) * cn + c] = u1;
-    }
-
-    int p = 1;
-#if CV_SIMD || CV_SIMD_SCALABLE
-    const int n = VTraits<v_float32>::vlanes();
-    const v_float32 six = vx_setall_f32(6.f);
-    const v_float32 four = vx_setall_f32(4.f);
-    if (cn == 1)
-    {
-        for (; p <= srcCols - n - 1; p += n)
-        {
-            const v_float32 c = vx_load(src + p);
-            const v_float32 r = vx_load(src + p + 1);
-            const v_float32 l = vx_load(src + p - 1);
-            const v_float32 t0 = v_add(v_add(l, r), v_mul(c, six));
-            const v_float32 t1 = v_mul(v_add(c, r), four);
-            v_store_interleave(row + p * 2, t0, t1);
-        }
-    }
-    else if (cn == 3 && n <= 32)
-    {
-        AutoBuffer<float> even(n * 3), odd(n * 3);
-        for (; p <= srcCols - n - 1; p += n)
-        {
-            v_float32 l0, l1, l2, c0, c1, c2, r0, r1, r2;
-            v_load_deinterleave(src + (p - 1) * 3, l0, l1, l2);
-            v_load_deinterleave(src + p * 3, c0, c1, c2);
-            v_load_deinterleave(src + (p + 1) * 3, r0, r1, r2);
-            v_float32 t00 = v_add(v_add(l0, r0), v_mul(c0, six));
-            v_float32 t01 = v_add(v_add(l1, r1), v_mul(c1, six));
-            v_float32 t02 = v_add(v_add(l2, r2), v_mul(c2, six));
-            v_float32 t10 = v_mul(v_add(c0, r0), four);
-            v_float32 t11 = v_mul(v_add(c1, r1), four);
-            v_float32 t12 = v_mul(v_add(c2, r2), four);
-            v_store_interleave(even.data(), t00, t01, t02);
-            v_store_interleave(odd.data(), t10, t11, t12);
-            for (int i = 0; i < n; i++)
-            {
-                float* o = row + (p + i) * 6;
-                o[0] = even[i * 3];
-                o[1] = even[i * 3 + 1];
-                o[2] = even[i * 3 + 2];
-                o[3] = odd[i * 3];
-                o[4] = odd[i * 3 + 1];
-                o[5] = odd[i * 3 + 2];
-            }
-        }
-    }
-#endif
-    for (; p < srcCols - 1; p++)
-    {
-        for (int c = 0; c < cn; c++)
-        {
-            const int x = p * cn + c;
-            const float t0 = src[x - cn] + src[x] * 6.f + src[x + cn];
-            const float t1 = (src[x] + src[x + cn]) * 4.f;
-            row[p * 2 * cn + c] = t0;
-            row[p * 2 * cn + cn + c] = t1;
-        }
-    }
-    CV_UNUSED(dw);
-}
-
-static void mertensPyrUpVertical(const float* row0, const float* row1, const float* row2,
-                                 float* dst0, float* dst1, int width)
-{
-    const float scale = static_cast<float>(1.0 / 64.0);
-    int x = 0;
-    if (dst0 != dst1)
-    {
-#if CV_SIMD || CV_SIMD_SCALABLE
-        const int n = VTraits<v_float32>::vlanes();
-        const v_float32 six = vx_setall_f32(6.f);
-        const v_float32 four = vx_setall_f32(4.f);
-        const v_float32 vscale = vx_setall_f32(scale);
-        for (; x <= width - n; x += n)
-        {
-            const v_float32 r0 = vx_load(row0 + x);
-            const v_float32 r1 = vx_load(row1 + x);
-            const v_float32 r2 = vx_load(row2 + x);
-            const v_float32 t0 = v_mul(v_add(v_add(r0, r2), v_mul(r1, six)), vscale);
-            const v_float32 t1 = v_mul(v_mul(v_add(r1, r2), four), vscale);
-            v_store(dst0 + x, v_sub(vx_load(dst0 + x), t0));
-            v_store(dst1 + x, v_sub(vx_load(dst1 + x), t1));
-        }
-#endif
-        for (; x < width; x++)
-        {
-            const float t0 = (row0[x] + row1[x] * 6.f + row2[x]) * scale;
-            const float t1 = (row1[x] + row2[x]) * 4.f * scale;
-            dst0[x] -= t0;
-            dst1[x] -= t1;
-        }
-    }
-    else
-    {
-#if CV_SIMD || CV_SIMD_SCALABLE
-        const int n = VTraits<v_float32>::vlanes();
-        const v_float32 six = vx_setall_f32(6.f);
-        const v_float32 vscale = vx_setall_f32(scale);
-        for (; x <= width - n; x += n)
-        {
-            const v_float32 r0 = vx_load(row0 + x);
-            const v_float32 r1 = vx_load(row1 + x);
-            const v_float32 r2 = vx_load(row2 + x);
-            const v_float32 t0 = v_mul(v_add(v_add(r0, r2), v_mul(r1, six)), vscale);
-            v_store(dst0 + x, v_sub(vx_load(dst0 + x), t0));
-        }
-#endif
-        for (; x < width; x++)
-            dst0[x] -= (row0[x] + row1[x] * 6.f + row2[x]) * scale;
-    }
-}
-
-void mertensPyrUpSub_(const float* src, size_t srcStep, float* dst, size_t dstStep,
-                      int srcRows, int srcCols, int dstRows, int dstCols, int channels)
-{
-    const int cn = channels;
-    const int width = dstCols * cn;
-    const int bufstep = (int)alignSize((dstCols + 1) * cn, 16);
-    AutoBuffer<float> storage(bufstep * 3 + 16);
-    float* buf = alignPtr(storage.data(), 16);
-    float* rows[3];
-
-    int sy = -1;
-    for (int y = 0; y < srcRows; y++)
-    {
-        for (; sy <= y + 1; sy++)
-        {
-            float* row = buf + ((sy + 1) % 3) * bufstep;
-            const int syb = borderInterpolate(sy * 2, srcRows * 2, BORDER_REFLECT_101) / 2;
-            mertensPyrUpHorizontal(mertensRow(src, srcStep, syb), row, srcCols, dstCols, cn);
-        }
-        for (int k = 0; k < 3; k++)
-            rows[k] = buf + ((y - 1 + k + 1) % 3) * bufstep;
-
-        float* dst0 = mertensRow(dst, dstStep, y * 2);
-        float* dst1 = mertensRow(dst, dstStep, std::min(y * 2 + 1, dstRows - 1));
-        mertensPyrUpVertical(rows[0], rows[1], rows[2], dst0, dst1, width);
-    }
-
-    if (dstRows > srcRows * 2)
-    {
-        const float* from = mertensRow(dst, dstStep, srcRows * 2 - 2);
-        float* to = mertensRow(dst, dstStep, srcRows * 2);
-        for (int x = 0; x < width; x++)
-            to[x] = from[x];
     }
 }
 
