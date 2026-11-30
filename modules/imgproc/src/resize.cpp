@@ -3275,8 +3275,9 @@ void checkResizeParams(const ResizeParams& params)
                  "(the _EXACT flags included)");
 }
 
-// Whether classic cv::resize gives the same result. It takes no coordinate mode, Keys coefficient
-// or exclude_outside, so it can only stand in when those make no difference.
+/** @brief Whether the OpenCL kernels and a custom HAL can serve these parameters. They take no
+coordinate mode, Keys coefficient or exclude_outside, so only when those make no difference.
+*/
 bool isClassicResize(const ResizeParams& params)
 {
     if (params.coordMode != ResizeCoord::PIXEL_CENTER)
@@ -4166,6 +4167,14 @@ void resizeOne(int type, const uchar* srcData, size_t srcStep, Size ssize,
     batch.run();
 }
 
+/** @brief Whether two Mats may share memory. A kernel reads source rows after it has written
+destination rows, so a source that dst overlaps (an in-place call that kept the size) is copied first.
+*/
+bool sharesMemory(const Mat& a, const Mat& b)
+{
+    return a.datastart < b.dataend && b.datastart < a.dataend;
+}
+
 // Byte offset of the p-th 2D plane. Walks the axes rather than assuming a dense buffer, so
 // views work too.
 size_t planeOffset(const Mat& m, int p)
@@ -4180,7 +4189,7 @@ size_t planeOffset(const Mat& m, int p)
 }
 
 // N-D tensor batch: the leading dimensions are batch axes, the last two are height and width.
-void resizeTensorBatch(const Mat& src, const ResizeParams& params, OutputArray _dst)
+void resizeTensorBatch(Mat src, const ResizeParams& params, OutputArray _dst)
 {
     const int D = src.dims;
     const Size ssize(src.size[D - 1], src.size[D - 2]);
@@ -4199,6 +4208,8 @@ void resizeTensorBatch(const Mat& src, const ResizeParams& params, OutputArray _
     dstShape[D - 1] = dsize.width;
     _dst.create(D, dstShape, src.type());
     Mat dst = _dst.getMat();
+    if (sharesMemory(src, dst))
+        src = src.clone();
 
     const size_t srcStep = src.step[D - 2], dstStep = dst.step[D - 2];
 
@@ -4211,7 +4222,8 @@ void resizeTensorBatch(const Mat& src, const ResizeParams& params, OutputArray _
 }
 
 // vector<Mat> batch: the elements may differ in size, so only the matching ones share a kernel.
-void resizeMatVectorBatch(const std::vector<Mat>& srcs, const ResizeParams& params, OutputArray _dst)
+// srcs holds its own headers, so an element that dst reallocates keeps its pixels.
+void resizeMatVectorBatch(std::vector<Mat>& srcs, const ResizeParams& params, OutputArray _dst)
 {
     const size_t n = srcs.size();
     CV_Assert(n > 0);
@@ -4229,15 +4241,56 @@ void resizeMatVectorBatch(const std::vector<Mat>& srcs, const ResizeParams& para
     BatchBuilder batch(n);
     for (size_t i = 0; i < n; i++)
     {
-        const Mat& src = srcs[i];
+        Mat& src = srcs[i];
         CV_Assert(src.dims == 2 && !src.empty() && src.type() == type);
         const Size dsize = resolveDstSize(src.size(), params);
         Mat& dst = dstv ? (*dstv)[i] : _dst.getMatRef((int)i);
         dst.create(dsize, type);
+        if (sharesMemory(src, dst))
+            src = src.clone();
 
         batch.add(params, type, src.data, src.step, src.size(), dst.data, dst.step, dsize);
     }
     batch.run();
+}
+
+/** @brief Resizes a single 2D image. Classic parameters keep classic resize's OpenCL and HAL paths,
+its copy for an unchanged size and its handling of src == dst; anything else runs OpenCV's own kernels.
+*/
+void resizeImage(InputArray _src, OutputArray _dst, const ResizeParams& params)
+{
+    const Size ssize = _src.size();
+    const Size dsize = resolveDstSize(ssize, params);
+    double inv_scale_x, inv_scale_y;
+    resolveScales(ssize, dsize, params, inv_scale_x, inv_scale_y);
+    const int interpolation = resolveInterpolation(params, _src.depth());
+    const bool classic = isClassicResize(params);
+
+    CV_OCL_RUN(classic && _src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
+               ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
+
+    // Fake reference to source. Resolves issue 13577 in case of src == dst.
+    UMat srcUMat;
+    if (_src.isUMat())
+        srcUMat = _src.getUMat();
+
+    Mat src = _src.getMat();
+    _dst.create(dsize, src.type());
+    Mat dst = _dst.getMat();
+
+    if (classic)
+    {
+        if (dsize == ssize)
+            src.copyTo(dst);
+        else
+            hal::resize(src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step,
+                        dst.cols, dst.rows, inv_scale_x, inv_scale_y, interpolation);
+        return;
+    }
+
+    if (sharesMemory(src, dst))
+        src = src.clone();
+    resizeOne(src.type(), src.data, src.step, ssize, dst.data, dst.step, dsize, params);
 }
 
 } // namespace
@@ -4285,53 +4338,7 @@ void cv::resize( InputArray _src, OutputArray _dst, Size dsize,
 {
     CV_INSTRUMENT_REGION();
 
-    // Batch input (N-D tensor or vector<Mat>/<UMat>): delegate to the ResizeParams overload.
-    if (_src.isMatVector() || _src.isUMatVector() || _src.dims() > 2)
-    {
-        cv::resize(_src, _dst, ResizeParams(dsize, inv_scale_x, inv_scale_y, interpolation));
-        return;
-    }
-
-    Size ssize = _src.size();
-
-    CV_Assert( !ssize.empty() );
-    if( dsize.empty() )
-    {
-        CV_Assert(inv_scale_x > 0); CV_Assert(inv_scale_y > 0);
-        dsize = Size(saturate_cast<int>(ssize.width*inv_scale_x),
-                     saturate_cast<int>(ssize.height*inv_scale_y));
-        CV_Assert( !dsize.empty() );
-    }
-    else
-    {
-        inv_scale_x = (double)dsize.width/ssize.width;
-        inv_scale_y = (double)dsize.height/ssize.height;
-        CV_Assert(inv_scale_x > 0); CV_Assert(inv_scale_y > 0);
-    }
-
-    if (interpolation == INTER_LINEAR_EXACT && (_src.depth() == CV_32F || _src.depth() == CV_64F))
-        interpolation = INTER_LINEAR; // If depth isn't supported fallback to generic resize
-
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
-               ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
-
-    // Fake reference to source. Resolves issue 13577 in case of src == dst.
-    UMat srcUMat;
-    if (_src.isUMat())
-        srcUMat = _src.getUMat();
-
-    Mat src = _src.getMat();
-    _dst.create(dsize, _src.type());
-    Mat dst = _dst.getMat();
-
-    if (dsize == ssize)
-    {
-        // Source and destination are of same size. Use simple copy.
-        src.copyTo(dst);
-        return;
-    }
-
-    hal::resize(_src.type(), src.data, src.step, src.cols, src.rows, dst.data, dst.step, dst.cols, dst.rows, inv_scale_x, inv_scale_y, interpolation);
+    cv::resize(_src, _dst, ResizeParams(dsize, inv_scale_x, inv_scale_y, interpolation));
 }
 
 //==================================================================================================
@@ -4361,10 +4368,10 @@ void cv::resize( InputArray _src, OutputArray _dst, const ResizeParams& params )
         // OpenCL elements go one at a time: the kernels below address host memory.
         std::vector<UMat> srcs;
         _src.getUMatVector(srcs);
-        CV_Assert(!srcs.empty());
+        CV_Assert(!srcs.empty() && (int64)srcs.size() <= INT_MAX);
         _dst.create((int)srcs.size(), 1, 0);
         for (size_t i = 0; i < srcs.size(); i++)
-            cv::resize(srcs[i], _dst.getUMatRef((int)i), params);
+            resizeImage(srcs[i], _dst.getUMatRef((int)i), params);
         return;
     }
 
@@ -4382,21 +4389,5 @@ void cv::resize( InputArray _src, OutputArray _dst, const ResizeParams& params )
         return;
     }
 
-    if (isClassicResize(params))
-    {
-        // A single 2D image that classic cv::resize can serve: go through it, since it owns the
-        // OpenCL, IPP and custom-HAL fast paths.
-        cv::resize(_src, _dst, params.dsize, params.fx, params.fy,
-                   resolveInterpolation(params, _src.depth()));
-        return;
-    }
-
-    const Size ssize = _src.size();
-    const Size dsize = resolveDstSize(ssize, params);
-
-    Mat src = _src.getMat();
-    _dst.create(dsize, src.type());
-    Mat dst = _dst.getMat();
-
-    resizeOne(src.type(), src.data, src.step, ssize, dst.data, dst.step, dsize, params);
+    resizeImage(_src, _dst, params);
 }
