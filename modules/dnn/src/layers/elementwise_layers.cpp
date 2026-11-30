@@ -2810,11 +2810,6 @@ struct SoftplusFunctor : public BaseDefaultFunctor<SoftplusFunctor>
         return backendId == DNN_BACKEND_OPENCV || backendId == DNN_BACKEND_CUDA;
     }
 
-    inline float calculate(float x) const
-    {
-        return std::max(x, 0.f) + std::log1p(std::exp(-std::abs(x)));
-    }
-
     void apply(const float* srcptr, float* dstptr, int stripeStart, int len, size_t planeSize, int cn0, int cn1) const
     {
         CV_UNUSED(stripeStart);
