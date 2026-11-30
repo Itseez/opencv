@@ -1262,6 +1262,22 @@ public:
         if (op == OPERATION::POW) {
             CV_Assert(used_inputs.size() == 2);
             const int out_type = outputs[0].type();
+            // A float exponent cast to an integer base type would lose its fraction (x^0.5 -> x^0),
+            // so compute in double and truncate toward zero, as onnxruntime does.
+            if (CV_IS_INT_TYPE(out_type) && CV_IS_FLOAT_TYPE(used_inputs[1].type())) {
+                std::vector<Mat> in64(2), out64(1);
+                used_inputs[0].convertTo(in64[0], CV_64F);
+                used_inputs[1].convertTo(in64[1], CV_64F);
+                out64[0].create(outputs[0].shape(), CV_64F);
+                helper.init(in64, out64);
+                CV_CheckTrue(helper.prepare_for_broadcast_op(), "NaryEltwiseLayer: Preparation for broadcasting failed");
+                typeDispatch(CV_64F, 2, in64, out64);
+                double* r = out64[0].ptr<double>();
+                for (size_t i = 0, n = out64[0].total(); i < n; i++)
+                    r[i] = std::trunc(r[i]);
+                out64[0].convertTo(outputs[0], out_type);
+                return;
+            }
             if (used_inputs[0].type() != out_type || used_inputs[1].type() != out_type) {
                 Mat a_conv, b_conv;
                 used_inputs[0].convertTo(a_conv, out_type);

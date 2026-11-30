@@ -807,6 +807,12 @@ TEST_P(Test_ONNX_layers, Power)
     testONNXModels("pow2", npy, 0, 0, false, false);
 }
 
+// An int64 base keeps its type, so x^0.5 must truncate sqrt(x), not round the exponent to 0.
+TEST_P(Test_ONNX_layers, PowIntBaseFloatExponent)
+{
+    testONNXModels("pow_int_base_float_exp", npy, 0, 0, false, true, 2);
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
