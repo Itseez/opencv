@@ -1260,18 +1260,21 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
     for (int value : {255, -128})
     {
         const int depth = value > 0 ? CV_8U : CV_8S;
-        const int n = value > 0 ? INT_MAX / 255 + 1 : INT_MAX / 128 + 2;
-        const double expected = static_cast<double>(n) * value;
-        const cv::Mat row(1, n, depth, cv::Scalar(value));
-        for (int dim : {0, 1})
+        const int limit = value > 0 ? INT_MAX / value : INT_MIN / value;
+        const cv::Mat row(1, limit + 1, depth, cv::Scalar(value));
+        for (int n : {limit, limit + 1})
         {
-            SCOPED_TRACE(cv::format("value=%d dim=%d", value, dim));
-            const cv::Mat src = row.reshape(1, dim == 0 ? n : 1);
-            cv::Mat dst;
-            cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_64F);
-            EXPECT_EQ(expected, dst.at<double>(0, 0));
-            cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_32F);
-            EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+            const double expected = static_cast<double>(n) * value;
+            for (int dim : {0, 1})
+            {
+                SCOPED_TRACE(cv::format("value=%d n=%d dim=%d", value, n, dim));
+                const cv::Mat src = row.colRange(0, n).reshape(1, dim == 0 ? n : 1);
+                cv::Mat dst;
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_64F);
+                EXPECT_EQ(expected, dst.at<double>(0, 0));
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_32F);
+                EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+            }
         }
     }
 }

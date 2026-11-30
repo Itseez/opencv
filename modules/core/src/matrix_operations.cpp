@@ -467,7 +467,7 @@ typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 
 #define reduceSumR8u32s  reduceR_<uchar, int,   OpAdd<int>, OpNop<int> >
 #define reduceSumR8u32f  reduceR_<uchar, float, OpAdd<int>, OpNop<int> >
-#define reduceSumR8u64f  reduceR_<uchar, double,OpAdd<double> >
+#define reduceSumR8u64f  reduceR_<uchar, double,OpAdd<int>, OpNop<int> >
 #define reduceSumR16u32f reduceR_<ushort,float, OpAdd<float> >
 #define reduceSumR16u64f reduceR_<ushort,double,OpAdd<double> >
 #define reduceSumR16s32f reduceR_<short, float, OpAdd<float> >
@@ -477,7 +477,7 @@ typedef void (*ReduceFunc)( const Mat& src, Mat& dst );
 #define reduceSumR64f64f reduceR_<double,double,OpAdd<double> >
 #define reduceSumR8s32s  reduceR_<schar, int,   OpAdd<int>, OpNop<int> >
 #define reduceSumR8s32f  reduceR_<schar, float, OpAdd<int>, OpNop<int> >
-#define reduceSumR8s64f  reduceR_<schar, double,OpAdd<double> >
+#define reduceSumR8s64f  reduceR_<schar, double,OpAdd<int>, OpNop<int> >
 // CV_32S accumulates in double: int would overflow before OpAdd's saturate_cast could clamp it.
 #define reduceSumR32s64f reduceR_<int,   double,OpAdd<double> >
 
@@ -595,7 +595,7 @@ static inline void reduceSumC_8u16u16s32f_64f(const cv::Mat& srcmat, cv::Mat& ds
 #define reduceSumC64f64f reduceC_<double,double,OpAdd<double> >
 #define reduceSumC8s32s  reduceC_<schar, int,   OpAdd<int>, OpNop<int> >
 #define reduceSumC8s32f  reduceC_<schar, float, OpAdd<int>, OpNop<int> >
-#define reduceSumC8s64f  reduceC_<schar, double,OpAdd<double> >
+#define reduceSumC8s64f  reduceC_<schar, double,OpAdd<int>, OpNop<int> >
 #define reduceSumC32s64f reduceC_<int,   double,OpAdd<double> >
 
 #define reduceSum2C8u32s  reduceC_<uchar, int,   OpAddSqr<int>,   OpSqr<int> >
@@ -615,7 +615,7 @@ static inline void reduceSumC_8u16u16s32f_64f(const cv::Mat& srcmat, cv::Mat& ds
 #define reduceSumC16s64f reduceSumC_8u16u16s32f_64f
 #define reduceSumC32f64f reduceSumC_8u16u16s32f_64f
 #else
-#define reduceSumC8u64f  reduceC_<uchar, double,OpAdd<double> >
+#define reduceSumC8u64f  reduceC_<uchar, double,OpAdd<int>, OpNop<int> >
 #define reduceSumC16u64f reduceC_<ushort,double,OpAdd<double> >
 #define reduceSumC16s64f reduceC_<short, double,OpAdd<double> >
 #define reduceSumC32f64f reduceC_<float, double,OpAdd<double> >
@@ -854,16 +854,20 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         }
     }
 
-    // The 8-bit to float sum kernels accumulate in int before the final conversion.
-    if (op == REDUCE_SUM && ddepth == CV_32F && (sdepth == CV_8U || sdepth == CV_8S) &&
-        (dim == 0 ? src.rows : src.cols) > INT_MAX / (sdepth == CV_8U ? 255 : 128))
-    {
-        ddepth = CV_64F;
-        temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
-    }
-
     ReduceFunc func = 0;
-    if( dim == 0 )
+    // Keep the int kernels unless the reduction length permits overflow.
+    if (op == REDUCE_SUM && (ddepth == CV_32F || ddepth == CV_64F) &&
+        (sdepth == CV_8U || sdepth == CV_8S) &&
+        (dim == 0 ? src.rows : src.cols) > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128))
+    {
+        if (ddepth == CV_32F)
+            temp.create(dst.size(), CV_MAKETYPE(CV_64F, cn));
+        if (sdepth == CV_8U)
+            func = dim == 0 ? reduceR_<uchar, double, OpAdd<double> > : reduceC_<uchar, double, OpAdd<double> >;
+        else
+            func = dim == 0 ? reduceR_<schar, double, OpAdd<double> > : reduceC_<schar, double, OpAdd<double> >;
+    }
+    else if( dim == 0 )
     {
         if( op == REDUCE_SUM )
         {
