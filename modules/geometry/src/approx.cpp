@@ -57,7 +57,7 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
     #define PUSH_SLICE(slice) \
         if( top >= stacksz ) \
         { \
-            _stack.resize(std::max(stacksz + 1, stacksz * 3 / 2)); \
+            _stack.resize(stacksz*3/2); \
             stack = _stack.data(); \
             stacksz = _stack.size(); \
         } \
@@ -153,88 +153,45 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
     }
 
     // 3. run recursive process
-    while (top > 0)
+    while( top > 0 )
     {
         slice = stack[--top];
         end_pt = src_contour[slice.end];
         pos = slice.start;
         READ_PT(start_pt, pos);
 
-        if (pos != slice.end)
+        if( pos != slice.end )
         {
-            double dx = end_pt.x - start_pt.x;
-            double dy = end_pt.y - start_pt.y;
+            double dx, dy, max_dist_2_mul_segment_len_2 = 0;
+
+            dx = end_pt.x - start_pt.x;
+            dy = end_pt.y - start_pt.y;
             double segment_len_2 = dx * dx + dy * dy;
-            double max_dist_2_mul_segment_len_2 = 0;
 
-            if (segment_len_2 == 0)
-            {
-                // Identical endpoints cannot define a segment. Keep the slice's
-                // farthest point as a split point if it is outside the epsilon.
-                double max_dist_2 = 0;
-                int farthest_pos = -1;
+            CV_Assert( dx != 0 || dy != 0 );
 
-                while (pos != slice.end)
-                {
-                    READ_PT(pt, pos);
-                    double point_dx = pt.x - start_pt.x;
-                    double point_dy = pt.y - start_pt.y;
-                    double dist_2 = point_dx * point_dx + point_dy * point_dy;
-
-                    if (dist_2 > max_dist_2)
-                    {
-                        max_dist_2 = dist_2;
-                        farthest_pos = (pos + count - 1) % count;
-                    }
-                }
-
-                if (max_dist_2 <= eps)
-                {
-                    WRITE_PT(start_pt);
-                    continue;
-                }
-
-                CV_Assert(farthest_pos >= 0);
-                right_slice.start = farthest_pos;
-                right_slice.end = slice.end;
-                slice.end = farthest_pos;
-                PUSH_SLICE(right_slice);
-                PUSH_SLICE(slice);
-                continue;
-            }
-
-            while (pos != slice.end)
+            while( pos != slice.end )
             {
                 READ_PT(pt, pos);
-                double projection =
-                    (pt.x - start_pt.x) * dx + (pt.y - start_pt.y) * dy;
+                double projection = ((pt.x - start_pt.x) * dx + (pt.y - start_pt.y) * dy);
 
                 double dist_2_mul_segment_len_2;
-                if (projection < 0)
+                if ( projection < 0 )
                 {
-                    double point_dx = pt.x - start_pt.x;
-                    double point_dy = pt.y - start_pt.y;
-                    dist_2_mul_segment_len_2 =
-                        (point_dx * point_dx + point_dy * point_dy) * segment_len_2;
-                }
-                else if (projection > segment_len_2)
+                    dist_2_mul_segment_len_2 = ((pt.x - start_pt.x) * (pt.x - start_pt.x) + (pt.y - start_pt.y) * (pt.y - start_pt.y)) * segment_len_2;
+                } else if ( projection > segment_len_2 )
                 {
-                    double point_dx = pt.x - end_pt.x;
-                    double point_dy = pt.y - end_pt.y;
-                    dist_2_mul_segment_len_2 =
-                        (point_dx * point_dx + point_dy * point_dy) * segment_len_2;
-                }
-                else
+                    dist_2_mul_segment_len_2 = ((pt.x - end_pt.x) * (pt.x - end_pt.x) + (pt.y - end_pt.y) * (pt.y - end_pt.y)) * segment_len_2;
+                } else
                 {
-                    double dist =
-                        (pt.y - start_pt.y) * dx - (pt.x - start_pt.x) * dy;
+                    double dist = ((pt.y - start_pt.y) * dx - (pt.x - start_pt.x) * dy);
                     dist_2_mul_segment_len_2 = dist * dist;
                 }
 
-                if (dist_2_mul_segment_len_2 > max_dist_2_mul_segment_len_2)
+                if( dist_2_mul_segment_len_2 > max_dist_2_mul_segment_len_2 )
                 {
                     max_dist_2_mul_segment_len_2 = dist_2_mul_segment_len_2;
-                    right_slice.start = (pos + count - 1) % count;
+                    right_slice.start = (pos+count-1)%count;
                 }
             }
 
@@ -243,11 +200,11 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
         else
         {
             le_eps = true;
-            // Read starting point.
+            // read starting point
             start_pt = src_contour[slice.start];
         }
 
-        if (le_eps)
+        if( le_eps )
         {
             WRITE_PT(start_pt);
         }
@@ -335,24 +292,20 @@ void cv::approxPolyDP( InputArray _curve, OutputArray _approxCurve,
 
     AutoBuffer<Range> _stack(npoints);
 
-    if (depth == CV_32S)
+    if( depth == CV_32S )
     {
-        AutoBuffer<Point> buf(npoints);
-        int nout = approxPolyDP_(curve.ptr<Point>(), npoints, buf.data(),
-                                 closed, epsilon, _stack);
-        Mat(nout, 1, CV_32SC2, buf.data()).copyTo(_approxCurve);
+        AutoBuffer<Point> _buf(npoints);
+        int nout = approxPolyDP_(curve.ptr<Point>(), npoints, _buf.data(), closed, epsilon, _stack);
+        Mat(nout, 1, CV_32SC2, _buf.data()).copyTo(_approxCurve);
     }
-    else if (depth == CV_32F)
+    else if( depth == CV_32F )
     {
-        AutoBuffer<Point2f> buf(npoints);
-        int nout = approxPolyDP_(curve.ptr<Point2f>(), npoints, buf.data(),
-                                 closed, epsilon, _stack);
-        Mat(nout, 1, CV_32FC2, buf.data()).copyTo(_approxCurve);
+        AutoBuffer<Point2f> _buf(npoints);
+        int nout = approxPolyDP_(curve.ptr<Point2f>(), npoints, _buf.data(), closed, epsilon, _stack);
+        Mat(nout, 1, CV_32FC2, _buf.data()).copyTo(_approxCurve);
     }
     else
-    {
-        CV_Error(cv::Error::StsUnsupportedFormat, "");
-    }
+        CV_Error( cv::Error::StsUnsupportedFormat, "" );
 }
 
 enum class PointStatus : int8_t

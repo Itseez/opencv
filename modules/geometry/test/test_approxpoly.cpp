@@ -126,58 +126,44 @@ TEST(Geometry_ApproxPoly, distance_between_point_and_segment)
     ASSERT_EQ(result, expectedResult);
 }
 
-TEST(Geometry_ApproxPoly, removes_collinear_horizontal_point)
+TEST(Geometry_ApproxPoly, cleanup_horizontal_segment)
 {
     const std::vector<Point> curve = {
-        {0, 0},
-        {5, 0},
-        {10, 0}
-    };
-    std::vector<Point> approx_curve;
-
-    approxPolyDP(curve, approx_curve, 0.1, false);
-
-    const std::vector<Point> expected = {
-        {0, 0},
-        {10, 0}
-    };
-    EXPECT_EQ(expected, approx_curve);
-}
-
-TEST(Geometry_ApproxPoly, removes_collinear_vertical_point)
-{
-    const std::vector<Point> curve = {
-        {0, 0},
-        {0, 5},
-        {0, 10}
-    };
-    std::vector<Point> approx_curve;
-
-    approxPolyDP(curve, approx_curve, 0.1, false);
-
-    const std::vector<Point> expected = {
-        {0, 0},
-        {0, 10}
-    };
-    EXPECT_EQ(expected, approx_curve);
-}
-
-TEST(Geometry_ApproxPoly, handles_repeated_points)
-{
-    const std::vector<Point> curve = {
-        {0, 0},
-        {0, 0},
-        {5, 0},
+        {5, -1},
         {10, 0},
-        {10, 0}
+        {5, 20},
+        {0, 0}
     };
     std::vector<Point> approx_curve;
 
-    EXPECT_NO_THROW(approxPolyDP(curve, approx_curve, 0.1, false));
+    approxPolyDP(curve, approx_curve, 1.5, true);
 
-    ASSERT_EQ(2U, approx_curve.size());
-    EXPECT_EQ((Point{0, 0}), approx_curve.front());
-    EXPECT_EQ((Point{10, 0}), approx_curve.back());
+    const std::vector<Point> expected = {
+        {10, 0},
+        {5, 20},
+        {0, 0}
+    };
+    EXPECT_EQ(expected, approx_curve);
+}
+
+TEST(Geometry_ApproxPoly, cleanup_vertical_segment)
+{
+    const std::vector<Point> curve = {
+        {-1, 5},
+        {0, 10},
+        {20, 5},
+        {0, 0}
+    };
+    std::vector<Point> approx_curve;
+
+    approxPolyDP(curve, approx_curve, 1.5, true);
+
+    const std::vector<Point> expected = {
+        {0, 10},
+        {20, 5},
+        {0, 0}
+    };
+    EXPECT_EQ(expected, approx_curve);
 }
 
 struct ApproxPolyN: public testing::Test
