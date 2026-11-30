@@ -2252,8 +2252,10 @@ Accepts the same three `src` kinds, picked at runtime from `src.kind()`:
 - a `std::vector<Mat>`/`std::vector<UMat>`, whose elements may differ in size. Tables are shared
   between the elements that happen to have the same size. C++ only, not usable from Python.
 
-A batch is scheduled as one unit rather than image by image, so the threads are used evenly
-whether it holds two large images or hundreds of small ones.
+A batch is scheduled as one unit rather than image by image: its rows are split into groups of
+about equal estimated work, which depends on the interpolation and the scale as well as on the
+output size, so the threads are used evenly whether it holds two large images or hundreds of small
+ones. A single image is scheduled by the same rule.
 
 @ref ResizeParams::coordMode "coordMode", @ref ResizeParams::nearestMode "nearestMode",
 @ref ResizeParams::cubicCoeffA "cubicCoeffA" and @ref ResizeParams::excludeOutside "excludeOutside"

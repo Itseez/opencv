@@ -713,7 +713,13 @@ private:
 class ResizeKernel
 {
 public:
-    ResizeKernel(int _type, Size _ssize, Size _dsize) : type(_type), ssize(_ssize), dsize(_dsize) {}
+    /** @brief Binds a geometry to a kernel.
+    @param workPerSample estimated cost of one output sample, in source samples read or
+    multiply-adds; only its ratio to other kernels' figures matters to the scheduler.
+    */
+    ResizeKernel(int _type, Size _ssize, Size _dsize, double workPerSample)
+        : type(_type), ssize(_ssize), dsize(_dsize),
+          rowWork(workPerSample * _dsize.width * CV_MAT_CN(_type)) {}
     virtual ~ResizeKernel() {}
 
     void run(const uchar* srcData, size_t srcStep, uchar* dstData, size_t dstStep,
@@ -726,12 +732,16 @@ public:
         apply(src, dst, rows);
     }
 
+    /** @brief Estimated cost of one destination row, which the scheduler balances on. */
+    double work() const { return rowWork; }
+
 protected:
     // Fills dst rows [rows.start, rows.end) serially.
     virtual void apply(const Mat& src, Mat& dst, const Range& rows) const = 0;
 
     int type;
     Size ssize, dsize;
+    double rowWork;
 };
 
 // Where a kernel gets built: in storage the caller provides, when it fits, or else on the heap. A
@@ -777,7 +787,7 @@ public:
                                 int dst_min, int dst_max, int dst_width);
 
     LinearExactKernel(int _type, Size _ssize, Size _dsize, double inv_scale_x, double inv_scale_y)
-        : ResizeKernel(_type, _ssize, _dsize)
+        : ResizeKernel(_type, _ssize, _dsize, 2*interpolation::len)
     {
         const int src_width = ssize.width, src_height = ssize.height;
         const int dst_width = dsize.width, dst_height = dsize.height;
@@ -3426,7 +3436,7 @@ void excludeOutsideTaps(float* coeffs, int ksize, int first, int len)
 class CopyKernel CV_FINAL : public ResizeKernel
 {
 public:
-    CopyKernel(int _type, Size size) : ResizeKernel(_type, size, size) {}
+    CopyKernel(int _type, Size size) : ResizeKernel(_type, size, size, 1) {}
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
@@ -3442,7 +3452,7 @@ class NearestKernel CV_FINAL : public ResizeKernel
 public:
     NearestKernel(int _type, Size _ssize, Size _dsize,
                   const AxisMap& mapX, const AxisMap& mapY, ResizeNearest rounding)
-        : ResizeKernel(_type, _ssize, _dsize)
+        : ResizeKernel(_type, _ssize, _dsize, 1)
     {
         buf.allocate(dsize.width + dsize.height);
         xofs = buf.data();
@@ -3466,7 +3476,7 @@ class NearestExactKernel CV_FINAL : public ResizeKernel
 {
 public:
     NearestExactKernel(int _type, Size _ssize, Size _dsize)
-        : ResizeKernel(_type, _ssize, _dsize), xofs(0), yofs(0)
+        : ResizeKernel(_type, _ssize, _dsize, 1), xofs(0), yofs(0)
     {
         area.allocate(xofs, dsize.width, CV_SIMD_WIDTH);
         area.allocate(yofs, dsize.height, CV_SIMD_WIDTH);
@@ -3491,7 +3501,8 @@ class AreaFastKernel CV_FINAL : public ResizeKernel
 {
 public:
     AreaFastKernel(int _type, Size _ssize, size_t _srcStep, Size _dsize, int _iscale_x, int _iscale_y)
-        : ResizeKernel(_type, _ssize, _dsize), srcStep(_srcStep), iscale_x(_iscale_x), iscale_y(_iscale_y)
+        : ResizeKernel(_type, _ssize, _dsize, (double)_iscale_x*_iscale_y),
+          srcStep(_srcStep), iscale_x(_iscale_x), iscale_y(_iscale_y)
     {
         static ResizeAreaFastFunc areafast_tab[CV_DEPTH_MAX] =
         {
@@ -3547,7 +3558,7 @@ class AreaKernel CV_FINAL : public ResizeKernel
 {
 public:
     AreaKernel(int _type, Size _ssize, Size _dsize, double scale_x, double scale_y)
-        : ResizeKernel(_type, _ssize, _dsize)
+        : ResizeKernel(_type, _ssize, _dsize, std::max(scale_x, 1.)*std::max(scale_y, 1.))
     {
         static ResizeAreaFunc area_tab[CV_DEPTH_MAX] =
         {
@@ -3595,6 +3606,12 @@ private:
     int* tabofs;
 };
 
+// Taps per axis of a separable kernel; INTER_AREA upscales with linear taps.
+int separableTaps(int interpolation)
+{
+    return interpolation == INTER_CUBIC ? 4 : interpolation == INTER_LANCZOS4 ? 8 : 2;
+}
+
 // Separable INTER_LINEAR, INTER_CUBIC and INTER_LANCZOS4, and INTER_AREA when it upscales.
 // The coordinate mode, the Keys coefficient and exclude_outside only change the tables.
 class SeparableKernel CV_FINAL : public ResizeKernel
@@ -3622,8 +3639,8 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
                                  double inv_scale_x, double inv_scale_y,
                                  const AxisMap& mapX, const AxisMap& mapY,
                                  float cubicA, bool excludeOutside)
-    : ResizeKernel(_type, _ssize, _dsize), func(0), xofs(0), yofs(0), alpha(0), beta(0),
-      xmin(0), xmax(_dsize.width), ksize(0)
+    : ResizeKernel(_type, _ssize, _dsize, 2*separableTaps(interpolation)),
+      func(0), xofs(0), yofs(0), alpha(0), beta(0), xmin(0), xmax(_dsize.width), ksize(0)
 {
     static ResizeFunc linear_tab[CV_DEPTH_MAX] =
     {
@@ -3948,35 +3965,114 @@ struct BatchItem
     const ResizeKernel* kernel;
     int firstRow;   // this image's first destination row in the batch-wide row list
     int rows;
+    double firstWork; // estimated work of all the images before this one
 };
 
-// The only parallel loop in resize. Every destination row of every image forms one flat list and
-// chunks are cut from that, so a chunk may straddle images and threads get equal work whether the
-// batch is two large images or three hundred small ones. A single image is a batch of one.
-void runResize(const BatchItem* items, size_t count, int totalRows, double totalPixels)
+/** @brief Cuts a batch into groups of about equal estimated work and runs them. Every destination
+row of every image forms one flat list and a group is a contiguous slice of it, so it may hold
+several small images whole, or a stripe of a large one. A single image is a batch of one.
+*/
+class ResizeGroups CV_FINAL : public ParallelLoopBody
+{
+public:
+    ResizeGroups(const BatchItem* _items, size_t _count, int _totalRows, double _totalWork, int _groups)
+        : items(_items), count(_count), totalRows(_totalRows), totalWork(_totalWork), groups(_groups) {}
+
+    void operator()(const Range& range) const CV_OVERRIDE
+    {
+        runRows(groupStart(range.start), groupStart(range.end));
+    }
+
+    /** @brief First flat row of group g, from its share of the total work. An image of at most 1/8
+    of a share goes whole to the group holding most of it, which moves the cut by 1/16 of a share at
+    most; a larger one is cut at the nearest row. Every row thus belongs to exactly one group.
+    */
+    int groupStart(int g) const
+    {
+        if (g <= 0)
+            return 0;
+        if (g >= groups)
+            return totalRows;
+        const double w = totalWork*g/groups;
+        const BatchItem& it = items[itemOfWork(w)];
+        const double rowWork = it.kernel->work(), imageWork = rowWork*it.rows, offset = w - it.firstWork;
+        int row;
+        if (8*imageWork <= totalWork/groups)
+            row = 2*offset < imageWork ? 0 : it.rows;
+        else
+            row = std::min(cvRound(offset/rowWork), it.rows);
+        return it.firstRow + row;
+    }
+
+    /** @brief Runs flat rows [start, end) serially, image by image. */
+    void runRows(int start, int end) const
+    {
+        for (size_t i = itemOfRow(start); i < count && items[i].firstRow < end; i++)
+        {
+            const BatchItem& it = items[i];
+            const Range rows(std::max(start - it.firstRow, 0), std::min(end - it.firstRow, it.rows));
+            it.kernel->run(it.srcData, it.srcStep, it.dstData, it.dstStep, rows);
+        }
+    }
+
+private:
+    // Last image whose first row is <= row.
+    size_t itemOfRow(int row) const
+    {
+        size_t lo = 0, hi = count;
+        while (hi - lo > 1)
+        {
+            const size_t mid = (lo + hi)/2;
+            if (items[mid].firstRow <= row)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    // Last image whose preceding work is <= w.
+    size_t itemOfWork(double w) const
+    {
+        size_t lo = 0, hi = count;
+        while (hi - lo > 1)
+        {
+            const size_t mid = (lo + hi)/2;
+            if (items[mid].firstWork <= w)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    const BatchItem* items;
+    size_t count;
+    int totalRows;
+    double totalWork;
+    int groups;
+};
+
+/** @brief The only parallel loop in resize, with one rule for a single image and any batch: a group
+per kMinGroupWork units of estimated work, at most kGroupsPerThread per thread and one per row,
+rounded up to whole rounds once there are more groups than threads.
+*/
+void runResize(const BatchItem* items, size_t count, int totalRows, double totalWork)
 {
     if (count == 0 || totalRows <= 0)
         return;
 
-    // ~64K output pixels per chunk, the rule the kernels were tuned against. A batch also asks for
-    // a few chunks per thread, since a chunk carries a fixed cost per image it spans and sizing by
-    // pixels alone under-fills a many-core machine. One image keeps the historical rule exactly.
-    double nstripes = totalPixels/(double)(1 << 16);
-    if (count > 1)
-        nstripes = std::min((double)totalRows, std::max(nstripes, 4.0*getNumThreads()));
-
-    parallel_for_(Range(0, totalRows), [&](const Range& chunk) {
-        // The chunk is a slice of the flat row list, so find the image its first row falls in.
-        size_t i = (size_t)(std::upper_bound(items, items + count, chunk.start,
-                        [](int row, const BatchItem& it) { return row < it.firstRow; }) - items) - 1;
-        for (; i < count && items[i].firstRow < chunk.end; i++)
-        {
-            const BatchItem& it = items[i];
-            const Range rows(std::max(chunk.start - it.firstRow, 0),
-                             std::min(chunk.end - it.firstRow, it.rows));
-            it.kernel->run(it.srcData, it.srcStep, it.dstData, it.dstStep, rows);
-        }
-    }, nstripes);
+    const double kMinGroupWork = 1 << 15, kGroupsPerThread = 2;
+    const double threads = std::max(getNumThreads(), 1);
+    double groups = std::min(kGroupsPerThread*threads, std::ceil(totalWork/kMinGroupWork));
+    if (groups > threads)
+        groups = std::ceil(groups/threads)*threads;
+    groups = std::max(1., std::min(groups, (double)totalRows));
+    ResizeGroups body(items, count, totalRows, totalWork, (int)groups);
+    if (groups == 1)
+        body.runRows(0, totalRows);
+    else
+        parallel_for_(Range(0, (int)groups), body, groups);
 }
 
 // One kernel per distinct geometry. A uniform batch -- the common case, and the whole of the
@@ -4019,9 +4115,9 @@ struct BatchBuilder
     AutoBuffer<BatchItem> items;
     size_t count;
     int totalRows;
-    double totalPixels;
+    double totalWork;
 
-    explicit BatchBuilder(size_t n) : items(n), count(0), totalRows(0), totalPixels(0) {}
+    explicit BatchBuilder(size_t n) : items(n), count(0), totalRows(0), totalWork(0) {}
 
     void add(const ResizeKernel* kernel, const uchar* srcData, size_t srcStep,
              uchar* dstData, size_t dstStep, Size dsize)
@@ -4036,9 +4132,10 @@ struct BatchBuilder
         it.dstStep = dstStep;
         it.firstRow = totalRows;
         it.rows = dsize.height;
+        it.firstWork = totalWork;
 
         totalRows += dsize.height;
-        totalPixels += dsize.area();
+        totalWork += kernel->work()*dsize.height;
     }
 
     // Same, resolving the geometry to a cached kernel first.
@@ -4048,7 +4145,7 @@ struct BatchBuilder
         add(cache.get(params, type, ssize, srcStep, dsize), srcData, srcStep, dstData, dstStep, dsize);
     }
 
-    void run() const { runResize(items.data(), count, totalRows, totalPixels); }
+    void run() const { runResize(items.data(), count, totalRows, totalWork); }
 };
 
 // One image: a batch of one, with its kernel on the stack rather than in the cache.
