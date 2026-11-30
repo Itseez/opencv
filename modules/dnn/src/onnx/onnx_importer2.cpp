@@ -2546,8 +2546,12 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     }
     layerParams.set<int>("axis", axis);
     layerParams.set("coerced_2d", coerced);
-    layerParams.type = "Softmax";
-    layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    if (layer_type == "Hardmax")
+        layerParams.type = "Hardmax";
+    else {
+        layerParams.type = "Softmax";
+        layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    }
     addLayer(layerParams, node_proto);
 }
 
@@ -3749,6 +3753,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["BitwiseXor"] = &ONNXImporter2::parseBitwise;
     dispatch["BitwiseNot"] = &ONNXImporter2::parseBitwiseNot;
     dispatch["NonMaxSuppression"] = &ONNXImporter2::parseNonMaxSuppression;
+    dispatch["Hardmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["SoftMax"] = dispatch["Softmax"] = dispatch["LogSoftmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["DetectionOutput"] = &ONNXImporter2::parseDetectionOutput;
     dispatch["PriorBox"] = &ONNXImporter2::parsePriorBox;

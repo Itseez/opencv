@@ -6617,6 +6617,22 @@ TEST(Test_TensorScatter, InplaceNewEngineGraph)
     EXPECT_EQ(pastBuf, outBuf);
 }
 
+TEST(Layer_Test_Hardmax_Axis, coercedTail)
+{
+    LayerParams lp;
+    lp.set("axis", 1);
+    lp.set("coerced_2d", true);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Hardmax", lp);
+    int dims[] = {2, 2, 3};
+    Mat input(3, dims, CV_32F);
+    for (int i = 0; i < 12; ++i)
+        input.ptr<float>()[i] = static_cast<float>(i);
+    std::vector<Mat> inputs = {input}, outputs;
+    runLayer(layer, inputs, outputs);
+    for (int i = 0; i < 12; ++i)
+        EXPECT_EQ(i % 6 == 5 ? 1.f : 0.f, outputs[0].ptr<float>()[i]);
+}
+
 TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;
