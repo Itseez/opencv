@@ -1,6 +1,8 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, BigVision LLC, all rights reserved.
+// Third party copyrights are property of their respective owners.
 
 // Whole-model CPU inference of ONNX networks through each engine of this build.
 // ENGINE_OPENCV follows cv::setNumThreads() (--perf_threads); ENGINE_ORT and ENGINE_OPENVINO

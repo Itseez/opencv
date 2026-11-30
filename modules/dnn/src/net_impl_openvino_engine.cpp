@@ -1,6 +1,8 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, BigVision LLC, all rights reserved.
+// Third party copyrights are property of their respective owners.
 
 // ENGINE_OPENVINO: readNetFromONNX() hands the whole model to the OpenVINO runtime, which reads,
 // compiles and runs it. The Net keeps an empty main graph that only lists the model outputs, so
