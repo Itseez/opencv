@@ -1274,6 +1274,11 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
                 EXPECT_EQ(expected, dst.at<double>(0, 0));
                 cv::reduce(src, dst, dim, cv::REDUCE_SUM, CV_32F);
                 EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+                if (n > limit)
+                {
+                    cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_32F);
+                    EXPECT_EQ(static_cast<float>(value), dst.at<float>(0, 0));
+                }
             }
         }
     }
