@@ -483,26 +483,25 @@ bool Net::Impl::replanBuffersBySize()
     if (current == 0)
         return false;
 
-    // Largest size per temporary; symbolic shapes (e.g. an If branch that did not run) are unknown.
-    std::vector<size_t> sizes = tempSizeMax;
-    sizes.resize(args.size(), 0);
+    // Largest size per temporary, updated in place so the steady state does not allocate.
+    // Symbolic shapes (e.g. an If branch that did not run) are unknown.
+    tempSizeMax.resize(args.size(), 0);
     bool grew = false;
     for (size_t i = 0; i < args.size(); i++) {
         const ArgData& a = args[i];
         if (a.kind != DNN_ARG_TEMP || a.type < 0 || a.shape.dims < 0 || a.shape.hasSymbols())
             continue;
         const size_t s = a.shape.total() * CV_ELEM_SIZE(a.type);
-        if (s > sizes[i]) {
-            sizes[i] = s;
+        if (s > tempSizeMax[i]) {
+            tempSizeMax[i] = s;
             grew = true;
         }
     }
     if (!grew)
         return false;
-    tempSizeMax = sizes;
 
     BufferAllocator planner(this);
-    planner.argSizes = &sizes;
+    planner.argSizes = &tempSizeMax;
     planner.assign(false);
     const size_t planned = planner.plannedBytes();
     // Re-planning drops the current buffers: only worth it for a real saving.
