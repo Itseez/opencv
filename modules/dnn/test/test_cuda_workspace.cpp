@@ -141,7 +141,7 @@ TEST(CUDA_Workspace, TensorResizeAndManagedPtrOverflow)
         EXPECT_CV_ERROR_CODE(tensor.resize(0, 1), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(-1, 4), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(-1, -1), cv::Error::StsBadArg);
-        EXPECT_CV_ERROR_CODE(tensor.resize(std::numeric_limits<std::size_t>::max()), cv::Error::StsBadArg);
+        EXPECT_CV_ERROR_CODE(tensor.resize(std::numeric_limits<std::uint64_t>::max()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(zero_shape.begin(), zero_shape.end()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(neg_shape.begin(), neg_shape.end()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(neg_pair.begin(), neg_pair.end()), cv::Error::StsBadArg);
@@ -153,6 +153,7 @@ TEST(CUDA_Workspace, TensorResizeAndManagedPtrOverflow)
         Tensor<float> tensor(4, 4);
         EXPECT_CV_ERROR_CODE(tensor.resize(float_byte_wrap_to_4.begin(), float_byte_wrap_to_4.end()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(float_byte_wrap_to_0.begin(), float_byte_wrap_to_0.end()), cv::Error::StsBadArg);
+        EXPECT_CV_ERROR_CODE(tensor.resize(std::numeric_limits<std::size_t>::max()), cv::Error::StsBadArg);
         EXPECT_EQ(tensor.shape_as_vector(), orig_shape);
         EXPECT_EQ(tensor.size(), std::size_t{16});
     }
