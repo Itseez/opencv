@@ -66,8 +66,6 @@ bool buildMSTKruskal(int numNodes,
     for (const auto &e : sortedEdges)
     {
         int u = e.source, v = e.target;
-        if (u >= numNodes || v >= numNodes)
-            return false;
         if (u == v)
             continue;
         if (dsu.find(u) != dsu.find(v))
@@ -90,8 +88,6 @@ bool buildMSTPrim(int numNodes,
     for (const auto& e : edges)
     {
         int u = e.source, v = e.target;
-        if (u >= numNodes || v >= numNodes)
-            return false;
         if (u == v)
             continue;
         adj[u].push_back({u, v, e.weight});
@@ -146,6 +142,11 @@ bool buildMST(int numNodes,
     resultingEdges.clear();
     if (numNodes <= 0 || inputEdges.empty() || root < 0 || root >= numNodes)
         return false;
+    for (const auto& e : inputEdges)
+    {
+        if (e.source < 0 || e.source >= numNodes || e.target < 0 || e.target >= numNodes)
+            return false;
+    }
 
     bool result = false;
     switch (algorithm)

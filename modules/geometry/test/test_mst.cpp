@@ -399,4 +399,21 @@ inline static std::string MST_negative_name_printer(const testing::TestParamInfo
 
 INSTANTIATE_TEST_CASE_P(/**/, MSTNegative, testing::ValuesIn(mst_negative), MST_negative_name_printer);
 
+TEST(MSTValidation, outOfBoundsNodeIndex)
+{
+    const std::vector<std::vector<MSTEdge>> invalidGraphs = {
+        {{0, 1, 1.0}, {1, 2, 1.0}, {2, -1, 0.5}},
+        {{-100000000, 0, 1.0}, {0, 1, 1.0}},
+        {{0, 1, 1.0}, {1, 3, 1.0}},
+    };
+    for (const auto& edges : invalidGraphs)
+    {
+        std::vector<MSTEdge> primMST, kruskalMST;
+        EXPECT_FALSE(buildMST(3, edges, primMST, MST_PRIM, 0));
+        EXPECT_TRUE(primMST.empty());
+        EXPECT_FALSE(buildMST(3, edges, kruskalMST, MST_KRUSKAL, 0));
+        EXPECT_TRUE(kruskalMST.empty());
+    }
+}
+
 }} // namespace
