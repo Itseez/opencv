@@ -575,7 +575,8 @@ enum SolvePnPMethod {
                               //!< Object points must be coplanar.
     SOLVEPNP_IPPE_SQUARE = 7, //!< Infinitesimal Plane-Based Pose Estimation @cite Collins14 \n
                               //!< This is a special case suitable for marker pose estimation.\n
-                              //!< 4 coplanar object points must be defined in the following order:
+                              //!< 4 coplanar object points must be defined in the following order,
+                              //!< and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
                               //!<   - point 0: [-squareLength / 2,  squareLength / 2, 0]
                               //!<   - point 1: [ squareLength / 2,  squareLength / 2, 0]
                               //!<   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -881,7 +882,8 @@ CV_EXPORTS_W Vec3d RQDecomp3x3( InputArray src, OutputArray mtxR, OutputArray mt
 @param projMatrix 3x4 input projection matrix P.
 @param cameraMatrix Output 3x3 camera intrinsic matrix \f$\cameramatrix{A}\f$.
 @param rotMatrix Output 3x3 external rotation matrix R.
-@param transVect Output 4x1 translation vector T.
+@param transVect Output 4x1 vector representing the camera position in homogeneous coordinates.
+To obtain the translation vector, use t = -rotMatrix * transVect[:3].
 @param rotMatrixX Optional 3x3 rotation matrix around x-axis.
 @param rotMatrixY Optional 3x3 rotation matrix around y-axis.
 @param rotMatrixZ Optional 3x3 rotation matrix around z-axis.
@@ -1022,7 +1024,8 @@ coordinate frame to the camera coordinate frame, using different methods:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-Number of input points must be 4. Object points must be defined in the following order:
+Number of input points must be 4. Object points must be defined in the following order,
+and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
   - point 0: [-squareLength / 2,  squareLength / 2, 0]
   - point 1: [ squareLength / 2,  squareLength / 2, 0]
   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1072,7 +1075,8 @@ More information about Perspective-n-Points is described in @ref calib3d_solvePn
        solution quality assessment.
    -   With @ref SOLVEPNP_IPPE input points must be >= 4 and object points must be coplanar.
    -   With @ref SOLVEPNP_IPPE_SQUARE this is a special case suitable for marker pose estimation.
-       Number of input points must be 4. Object points must be defined in the following order:
+       Number of input points must be 4. Object points must be defined in the following order,
+       and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
          - point 0: [-squareLength / 2,  squareLength / 2, 0]
          - point 1: [ squareLength / 2,  squareLength / 2, 0]
          - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1252,7 +1256,8 @@ couple), depending on the number of input points and the chosen method:
 - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): 3 or 4 input points. Number of returned solutions can be between 0 and 4 with 3 input points.
 - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar. Returns 2 solutions.
 - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order:
+Number of input points must be 4 and 2 solutions are returned. Object points must be defined in the following order,
+and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
   - point 0: [-squareLength / 2,  squareLength / 2, 0]
   - point 1: [ squareLength / 2,  squareLength / 2, 0]
   - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -1309,7 +1314,8 @@ More information is described in @ref calib3d_solvePnP
        global solution to converge.
    -   With @ref SOLVEPNP_IPPE input points must be >= 4 and object points must be coplanar.
    -   With @ref SOLVEPNP_IPPE_SQUARE this is a special case suitable for marker pose estimation.
-       Number of input points must be 4. Object points must be defined in the following order:
+       Number of input points must be 4. Object points must be defined in the following order,
+       and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
          - point 0: [-squareLength / 2,  squareLength / 2, 0]
          - point 1: [ squareLength / 2,  squareLength / 2, 0]
          - point 2: [ squareLength / 2, -squareLength / 2, 0]
@@ -3854,6 +3860,11 @@ map_y(u,v)  \leftarrow y''' f_y + c_y
 where \f$(k_1, k_2, p_1, p_2[, k_3[, k_4, k_5, k_6[, s_1, s_2, s_3, s_4[, \tau_x, \tau_y]]]])\f$
 are the distortion coefficients.
 
+@note The rational distortion model used by OpenCV can be seen as a
+combination of the Brown-Conrady Model and the Division Model @cite Fitzgibbon01.
+It should not be confused with the Rational Function Model @cite Claus05a, which
+uses conics to represent lens distortion.
+
 In case of a stereo camera, this function is called twice: once for each camera head, after
 #stereoRectify, which in its turn is called after #stereoCalibrate. But if the stereo camera
 was not calibrated, it is still possible to compute the rectification transformations directly from
@@ -4435,7 +4446,8 @@ optimization. It is the \f$max(width,height)/\pi\f$ or the provided \f$f_x\f$, \
     - P3P methods (@ref SOLVEPNP_P3P, @ref SOLVEPNP_AP3P): need 4 input points to return a unique solution.
     - @ref SOLVEPNP_IPPE Input points must be >= 4 and object points must be coplanar.
     - @ref SOLVEPNP_IPPE_SQUARE Special case suitable for marker pose estimation.
-    Number of input points must be 4. Object points must be defined in the following order:
+    Number of input points must be 4. Object points must be defined in the following order,
+    and image points must be given in the same order (imagePoints[i] is the projection of objectPoints[i]):
     - point 0: [-squareLength / 2,  squareLength / 2, 0]
     - point 1: [ squareLength / 2,  squareLength / 2, 0]
     - point 2: [ squareLength / 2, -squareLength / 2, 0]

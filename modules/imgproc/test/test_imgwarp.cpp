@@ -1275,6 +1275,45 @@ TEST(Imgproc_resize_area, regression)
     check_resize_area<ushort>(expected, actual, 1.0);
 }
 
+CV_ENUM(MultiChannelResizeInter, cv::INTER_LINEAR, cv::INTER_AREA);
+typedef testing::TestWithParam<testing::tuple<MultiChannelResizeInter, int>> Imgproc_ResizeMultiChannel;
+
+TEST_P(Imgproc_ResizeMultiChannel, smoke)
+{
+    int mode = get<0>(GetParam());
+    int cn = get<1>(GetParam());
+
+    cv::Mat src(64, 64, CV_8UC(cn));
+    cv::randu(src, 0, 255);
+
+    std::vector<cv::Mat> srcChannels;
+    cv::split(src, srcChannels);
+
+    cv::Size dsize = (mode == cv::INTER_LINEAR) ? cv::Size(32, 32) : cv::Size(31, 31);
+
+    cv::Mat dstMulti;
+    ASSERT_NO_THROW(cv::resize(src, dstMulti, dsize, 0, 0, mode));
+    EXPECT_EQ(dstMulti.channels(), cn);
+    EXPECT_EQ(dstMulti.size(), dsize);
+
+    std::vector<cv::Mat> dstChannels(cn);
+    for (int i = 0; i < cn; i++)
+        cv::resize(srcChannels[i], dstChannels[i], dsize, 0, 0, mode);
+
+    cv::Mat dstMerged;
+    cv::merge(dstChannels, dstMerged);
+
+    EXPECT_LE(cv::norm(dstMulti, dstMerged, cv::NORM_INF), 1)
+        << "Multi-channel resize (cn=" << cn << ", mode=" << mode
+        << ") does not match per-channel resize";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/,
+    Imgproc_ResizeMultiChannel,
+        testing::Combine(
+            testing::Values(cv::INTER_LINEAR, cv::INTER_AREA),
+            testing::Values(5, 8)));
+
 TEST(Imgproc_resize_area, regression_half_round)
 {
     static uchar input_data[32 * 32];
@@ -1391,6 +1430,45 @@ TEST(Imgproc_Remap, accuracy) { CV_RemapTest test; test.safe_run(); }
 TEST(Imgproc_GetRectSubPix, accuracy) { CV_GetRectSubPixTest test; test.safe_run(); }
 TEST(Imgproc_GetQuadSubPix, accuracy) { CV_GetQuadSubPixTest test; test.safe_run(); }
 
+// https://github.com/opencv/opencv/issues/30301
+typedef testing::TestWithParam<testing::tuple<int, int> > Imgproc_GetRectSubPix_Border;
+
+TEST_P(Imgproc_GetRectSubPix_Border, regression_30301)
+{
+    const int depth = get<0>(GetParam()), ddepth = get<1>(GetParam());
+
+    // The images are ROIs of a buffer filled with 250, so reads outside of them show up in the result
+    const Rect rampRoi(8, 8, 4, 4), columnRoi(2, 2, 1, 4);
+    Mat buf8u(20, 20, CV_8UC1, Scalar(250)), buf;
+    for (int r = 0; r < 4; r++)
+    {
+        for (int c = 0; c < 4; c++)
+            buf8u(rampRoi).at<uchar>(r, c) = (uchar)(r * 40 + c * 8);
+        buf8u(columnRoi).at<uchar>(r, 0) = (uchar)(10 + r * 10);
+    }
+    buf8u.convertTo(buf, depth);
+
+    const struct { Rect roi; Size size; Point2f center; std::vector<float> expected; } cases[] = {
+        // the window crosses the top and the right edges
+        { rampRoi, Size(3, 3), Point2f(3.f, 0.f), { 16, 24, 24, 16, 24, 24, 56, 64, 64 } },
+        { columnRoi, Size(3, 3), Point2f(0.f, 0.f), { 10, 10, 10, 10, 10, 10, 20, 20, 20 } },
+        // the window is to the left of the image
+        { rampRoi, Size(1, 1), Point2f(-2.75f, 3.f), { 120 } },
+    };
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(cv::format("image=%dx%d center=(%g, %g)", tc.roi.width, tc.roi.height, tc.center.x, tc.center.y));
+        Mat patch, patch32f;
+        getRectSubPix(buf(tc.roi), tc.size, tc.center, patch, ddepth);
+        patch.convertTo(patch32f, CV_32F);
+        Mat expected = Mat(tc.expected).reshape(1, tc.size.height);
+        EXPECT_LE(cvtest::norm(patch32f, expected, NORM_INF), 1e-3) << patch32f;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_GetRectSubPix_Border, testing::Values(
+    testing::make_tuple(CV_8U, CV_8U), testing::make_tuple(CV_8U, CV_32F), testing::make_tuple(CV_32F, CV_32F)));
+
 //////////////////////////////////////////////////////////////////////////
 
 template <typename T, typename WT>
@@ -1506,6 +1584,62 @@ TEST(Resize, nearest_regression_15075)
     EXPECT_EQ(C, cvtest::norm(dst, NORM_L1)) << src.size;
 }
 
+// Horizontal upscaling of 8UC1 (fx > 1) exercises the carotene NEON path
+// (downsample_bilinear_8uc1, wr < 1) on ARM. The leftmost output column used
+// to extrapolate because the negative sample coordinate produced an
+// out-of-range interpolation weight. Compare against a double-precision
+// bilinear reference; the first column must match like any other.
+// Uses sizes where sw*fx is integral so only the horizontal-upscale path is
+// under test (no dsize-rounding effects). On non-ARM builds this simply
+// verifies the scalar path stays correct.
+TEST(Resize, horizontal_upscale_left_edge_regression)
+{
+    RNG& rng = theRNG();
+    const struct { int sw, sh; double fx, fy; } cases[] = {
+        { 100, 100, 1.5, 0.5 },
+        { 200, 100, 1.5, 0.5 },
+        {  64,  64, 1.5, 1.0 },
+        { 128,  96, 2.0, 0.5 },
+    };
+
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(cv::format("%dx%d fx=%.1f fy=%.1f", c.sw, c.sh, c.fx, c.fy));
+        Mat src(c.sh, c.sw, CV_8UC1);
+        rng.fill(src, RNG::UNIFORM, 0, 256);
+
+        Mat dst;
+        cv::resize(src, dst, Size(), c.fx, c.fy, INTER_LINEAR);
+
+        const double rx = (double)dst.cols / c.sw, ry = (double)dst.rows / c.sh;
+        double maxdiff = 0;
+        for (int dy = 0; dy < dst.rows; dy++)
+        {
+            double sy = (dy + 0.5) / ry - 0.5;
+            int y0 = cvFloor(sy); double v = sy - y0;
+            if (y0 < 0) { y0 = 0; v = 0; }
+            if (y0 >= c.sh) { y0 = c.sh - 1; v = 0; }
+            int y1 = std::min(y0 + 1, c.sh - 1);
+            for (int dx = 0; dx < dst.cols; dx++)
+            {
+                double sx = (dx + 0.5) / rx - 0.5;
+                int x0 = cvFloor(sx); double u = sx - x0;
+                if (x0 < 0) { x0 = 0; u = 0; }
+                if (x0 >= c.sw) { x0 = c.sw - 1; u = 0; }
+                int x1 = std::min(x0 + 1, c.sw - 1);
+                double ref = (1 - u) * (1 - v) * src.at<uchar>(y0, x0)
+                           + u * (1 - v) * src.at<uchar>(y0, x1)
+                           + (1 - u) * v * src.at<uchar>(y1, x0)
+                           + u * v * src.at<uchar>(y1, x1);
+                maxdiff = std::max(maxdiff, std::abs(ref - dst.at<uchar>(dy, dx)));
+            }
+        }
+        // Allow small fixed-point rounding differences; the pre-fix carotene
+        // bug produced first-column errors of ~100+.
+        EXPECT_LE(maxdiff, 3.0);
+    }
+}
+
 TEST(Imgproc_Warp, multichannel)
 {
     static const int inter_types[] = {INTER_NEAREST, INTER_AREA, INTER_CUBIC,
@@ -1560,6 +1694,148 @@ TEST(Imgproc_Warp, regression_19566)  // valgrind should detect problem if any
     );
 }
 
+TEST(Imgproc_ConvertMaps, regression_22763)
+{
+    Mat base(16, 16, CV_32FC2, Scalar(0.0f, 0.0f));
+    Mat src1 = base(Rect(1, 2, 3, 4));
+    Mat src2, dst1, dst2;
+
+    ASSERT_FALSE(src1.isContinuous());
+    ASSERT_TRUE(src2.empty());
+
+    convertMaps(src1, src2, dst1, dst2, CV_16SC2, false);
+
+    EXPECT_EQ(src1.size(), dst1.size());
+    EXPECT_EQ(CV_16SC2, dst1.type());
+    EXPECT_EQ(src1.size(), dst2.size());
+    EXPECT_EQ(CV_16UC1, dst2.type());
+}
+
+typedef testing::TestWithParam<bool> Imgproc_ConvertMapsEmptyOutput;
+
+TEST_P(Imgproc_ConvertMapsEmptyOutput, nearest_neighbor)
+{
+    const Rect roi(1, 1, 35, 3);
+    Mat baseX(5, 37, CV_32FC1), baseY(5, 37, CV_32FC1);
+    Mat mapX = baseX(roi), mapY = baseY(roi);
+    Mat expected(roi.size(), CV_16SC2);
+
+    for (int y = 0; y < roi.height; ++y)
+    {
+        for (int x = 0; x < roi.width; ++x)
+        {
+            mapX.at<float>(y, x) = x - 17 + 0.25f;
+            mapY.at<float>(y, x) = y - 1 + 0.125f;
+            expected.at<Vec2s>(y, x) = Vec2s(static_cast<short>(x - 17), static_cast<short>(y - 1));
+        }
+    }
+
+    if (GetParam())
+    {
+        mapX = mapX.clone();
+        mapY = mapY.clone();
+    }
+    ASSERT_EQ(GetParam(), mapX.isContinuous());
+    ASSERT_EQ(GetParam(), mapY.isContinuous());
+
+    Mat dst1, dst2(roi.size(), CV_16UC1, Scalar(1));
+    convertMaps(mapX, mapY, dst1, dst2, CV_16SC2, true);
+
+    EXPECT_EQ(expected.size(), dst1.size());
+    EXPECT_EQ(expected.type(), dst1.type());
+    EXPECT_EQ(0.0, cvtest::norm(expected, dst1, NORM_INF));
+    EXPECT_TRUE(dst2.empty());
+}
+
+TEST_P(Imgproc_ConvertMapsEmptyOutput, interleaved_float)
+{
+    const Rect roi(1, 1, 35, 3);
+    Mat base1(5, 37, CV_16SC2), base2(5, 37, CV_16UC1);
+    Mat map1 = base1(roi), map2 = base2(roi);
+    Mat expected(roi.size(), CV_32FC2);
+
+    for (int y = 0; y < roi.height; ++y)
+    {
+        for (int x = 0; x < roi.width; ++x)
+        {
+            map1.at<Vec2s>(y, x) = Vec2s(static_cast<short>(x - 17), static_cast<short>(y - 1));
+            map2.at<ushort>(y, x) = 4 * INTER_TAB_SIZE + 8;
+            expected.at<Vec2f>(y, x) = Vec2f(x - 17 + 0.25f, y - 1 + 0.125f);
+        }
+    }
+
+    if (GetParam())
+    {
+        map1 = map1.clone();
+        map2 = map2.clone();
+    }
+    ASSERT_EQ(GetParam(), map1.isContinuous());
+    ASSERT_EQ(GetParam(), map2.isContinuous());
+
+    Mat dst1, dst2(roi.size(), CV_16UC1, Scalar(1));
+    convertMaps(map1, map2, dst1, dst2, CV_32FC2, false);
+
+    EXPECT_EQ(expected.size(), dst1.size());
+    EXPECT_EQ(expected.type(), dst1.type());
+    EXPECT_EQ(0.0, cvtest::norm(expected, dst1, NORM_INF));
+    EXPECT_TRUE(dst2.empty());
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_ConvertMapsEmptyOutput, testing::Bool());
+
+typedef testing::TestWithParam<tuple<int, bool, bool> > Imgproc_ConvertMapsPlanarOutput;
+
+TEST_P(Imgproc_ConvertMapsPlanarOutput, preserves_both_coordinates)
+{
+    const int inputType = get<0>(GetParam());
+    const bool nninterpolation = get<1>(GetParam());
+    const bool continuous = get<2>(GetParam());
+    const Rect roi(1, 1, 35, 3);
+
+    const Scalar inputValue = inputType == CV_16SC2 ?
+        Scalar(2, 1) : Scalar(2.25f, 1.125f);
+    Mat base1(5, 37, inputType, inputValue);
+    Mat base2;
+
+    if (inputType == CV_32FC1)
+        base2 = Mat(5, 37, CV_32FC1, Scalar(1.125f));
+    else if (inputType == CV_16SC2 && !nninterpolation)
+        base2 = Mat(5, 37, CV_16UC1, Scalar(4 * INTER_TAB_SIZE + 8));
+
+    Mat map1 = base1(roi);
+    Mat map2 = base2.empty() ? Mat() : base2(roi);
+
+    if (continuous)
+    {
+        map1 = map1.clone();
+        map2 = map2.clone();
+    }
+
+    ASSERT_EQ(continuous, map1.isContinuous());
+    if (!map2.empty())
+    {
+        ASSERT_EQ(continuous, map2.isContinuous());
+    }
+
+    const bool nearestFixedPoint = inputType == CV_16SC2 && nninterpolation;
+    Mat expectedX(roi.size(), CV_32FC1, Scalar(nearestFixedPoint ? 2.0f : 2.25f));
+    Mat expectedY(roi.size(), CV_32FC1, Scalar(nearestFixedPoint ? 1.0f : 1.125f));
+
+    Mat dstX, dstY(roi.size(), CV_32FC1, Scalar(-1));
+    convertMaps(map1, map2, dstX, dstY, CV_32FC1, nninterpolation);
+
+    ASSERT_EQ(expectedX.size(), dstX.size());
+    ASSERT_EQ(expectedY.size(), dstY.size());
+    ASSERT_EQ(CV_32FC1, dstX.type());
+    ASSERT_EQ(CV_32FC1, dstY.type());
+    EXPECT_EQ(0.0, cvtest::norm(expectedX, dstX, NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(expectedY, dstY, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_ConvertMapsPlanarOutput, testing::Combine(
+    testing::Values(CV_32FC1, CV_32FC2, CV_16SC2),
+    testing::Bool(),
+    testing::Bool()));
 
 TEST(Imgproc_Warp, regression_28554)
 {
@@ -1585,6 +1861,70 @@ TEST(Imgproc_Warp, regression_28554)
     Mat reference = Mat::zeros(outSize, CV_16S);
     reference(cv::Rect(64, 64, 128, 128)) = 1;
     ASSERT_EQ(0.0, cvtest::norm(reference, outMat, NORM_INF));
+}
+
+
+TEST(Imgproc_Warp, regression_29279)
+{
+    // IPP's iwiWarpAffine rounds source coords at the half-pixel boundary unlike the native
+    // kernel (warpAffineBlocklineNN), so its NN output is not bit-exact.
+    // See https://github.com/opencv/opencv/issues/29279
+    const Size srcSize(800, 600);
+    const Size dstSize(900, 900);
+
+    // Gradient values in [1, ~30700]: representable exactly in CV_16S, CV_16U, CV_32F and
+    // CV_64F, so any change in the selected source pixel changes the resulting value.
+    Mat base(srcSize, CV_32SC1);
+    for (int y = 0; y < base.rows; y++)
+        for (int x = 0; x < base.cols; x++)
+            base.at<int>(y, x) = 1 + ((x * 7 + y * 13) % 30000);
+
+    const int channels[]     = { 1, 3, 4 };
+    const int nearestDepth[] = { CV_16S, CV_16U, CV_64F };  // formerly IPP-routed for NEAREST
+    const double angles[]    = { 0.0, 13.7, 45.0, 90.0 };   // 0 and 90 are no-ops, guard regressions
+
+    for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ci++)
+    {
+        const int cn = channels[ci];
+
+        std::vector<Mat> planes(cn);
+        for (int c = 0; c < cn; c++)
+            planes[c] = base + c * 101;  // distinct per-channel values, still in range
+        Mat srcInt;
+        merge(planes, srcInt);           // CV_32SC(cn)
+
+        Mat srcRef;
+        srcInt.convertTo(srcRef, CV_MAKETYPE(CV_32F, cn));
+
+        for (size_t ai = 0; ai < sizeof(angles) / sizeof(angles[0]); ai++)
+        {
+            const double angle = angles[ai];
+
+            // Same convention as the issue reproducer: rotation about (400, 300) plus a
+            // fractional translation.
+            Mat M = getRotationMatrix2D(Point2f(400.f, 300.f), angle, 1.0);
+            M.at<double>(0, 2) += 37.3;
+            M.at<double>(1, 2) += -12.8;
+
+            Mat dstRef;
+            warpAffine(srcRef, dstRef, M, dstSize, INTER_NEAREST, BORDER_CONSTANT, Scalar::all(0));
+
+            for (size_t di = 0; di < sizeof(nearestDepth) / sizeof(nearestDepth[0]); di++)
+            {
+                const int type = CV_MAKETYPE(nearestDepth[di], cn);
+                Mat src;
+                srcInt.convertTo(src, type);
+                Mat dst;
+                warpAffine(src, dst, M, dstSize, INTER_NEAREST, BORDER_CONSTANT, Scalar::all(0));
+
+                Mat dstF;
+                dst.convertTo(dstF, CV_MAKETYPE(CV_32F, cn));
+                EXPECT_EQ(0.0, cvtest::norm(dstRef, dstF, NORM_INF))
+                    << "INTER_NEAREST warp not bit-exact with native: depth=" << nearestDepth[di]
+                    << " cn=" << cn << " angle=" << angle;
+            }
+        }
+    }
 }
 
 
@@ -1753,6 +2093,49 @@ TEST(Imgproc_warpPolar, identity)
     cv::waitKey();
 #endif
 }
+
+typedef testing::TestWithParam<int> Imgproc_warpPolar_Inverse;
+
+// the inverse transform of a constant polar image has to be constant up to the angular seam
+TEST_P(Imgproc_warpPolar_Inverse, angular_seam)
+{
+    const int interpolation = GetParam();
+    const Mat polar(360, 100, CV_8UC1, Scalar::all(200));
+    const Point2f center(100.f, 100.f);
+    const double radius = 100;
+
+    for (int fill = 0; fill < 2; fill++)
+    {
+        Mat dst;
+        warpPolar(polar, dst, Size(201, 201), center, radius,
+                  interpolation | WARP_POLAR_LINEAR | WARP_INVERSE_MAP | (fill ? (int)WARP_FILL_OUTLIERS : 0));
+
+        // skip the centre and the outer rim, where the kernel leaves the source along the radius
+        Mat mask = Mat::zeros(dst.size(), CV_8UC1);
+        circle(mask, Point(100, 100), 90, Scalar(255), FILLED);
+        circle(mask, Point(100, 100), 4, Scalar(0), FILLED);
+        EXPECT_EQ(0, countNonZero((dst != 200) & mask)) << "fill outliers: " << fill;
+    }
+}
+
+// a sub-matrix has to give the same result as its copy
+TEST_P(Imgproc_warpPolar_Inverse, submatrix)
+{
+    const int interpolation = GetParam();
+    Mat big(140, 140, CV_8UC1);
+    theRNG().fill(big, RNG::UNIFORM, 0, 256);
+    const Rect roi(20, 25, 100, 90);
+    const int flags = interpolation | WARP_POLAR_LINEAR | WARP_INVERSE_MAP | WARP_FILL_OUTLIERS;
+
+    Mat dst_roi, dst_copy;
+    warpPolar(big(roi), dst_roi, Size(120, 120), Point2f(60.f, 60.f), 60, flags);
+    warpPolar(big(roi).clone(), dst_copy, Size(120, 120), Point2f(60.f, 60.f), 60, flags);
+
+    EXPECT_EQ(0, cvtest::norm(dst_roi, dst_copy, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_warpPolar_Inverse,
+                        testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_LANCZOS4));
 
 TEST(Imgproc_Remap, issue_23562)
 {

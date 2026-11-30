@@ -94,6 +94,50 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Resize,
             )
         );
 
+// Decoders without native downscaling resize after decoding. A dimension smaller than the
+// reduction factor must become 1 pixel instead of 0.
+TEST(Imgcodecs_Image, imread_reduce_flags_small_image)
+{
+    struct Case { Size src; int flags; Size expected; int type; };
+    const Case cases[] = {
+        { Size(9, 7),  IMREAD_REDUCED_COLOR_8,     Size(1, 1), CV_8UC3 },  // both dimensions clamped
+        { Size(17, 3), IMREAD_REDUCED_COLOR_4,     Size(4, 1), CV_8UC3 },  // only the height clamped
+        { Size(17, 3), IMREAD_REDUCED_GRAYSCALE_8, Size(2, 1), CV_8UC1 },
+        { Size(1, 1),  IMREAD_REDUCED_COLOR_2,     Size(1, 1), CV_8UC3 },
+    };
+    std::vector<string> exts;
+    exts.push_back(".bmp");
+#if defined(HAVE_PNG) || defined(HAVE_SPNG)
+    exts.push_back(".png");
+#endif
+#ifdef HAVE_TIFF
+    exts.push_back(".tiff");
+#endif
+    for (const string& ext : exts)
+    {
+        for (const Case& c : cases)
+        {
+            SCOPED_TRACE(ext + " " + cv::format("%dx%d flags=%d", c.src.width, c.src.height, c.flags));
+            const Mat src(c.src, CV_8UC3, Scalar(10, 20, 30));
+
+            std::vector<uchar> buf;
+            ASSERT_TRUE(imencode(ext, src, buf));
+            Mat img;
+            EXPECT_NO_THROW(img = imdecode(buf, c.flags));
+            EXPECT_EQ(c.expected, img.size());
+            EXPECT_EQ(c.type, img.type());
+
+            const string filename = cv::tempfile(ext.c_str());
+            ASSERT_TRUE(imwrite(filename, src));
+            img.release();
+            EXPECT_NO_THROW(img = imread(filename, c.flags));
+            EXPECT_EQ(0, remove(filename.c_str()));
+            EXPECT_EQ(c.expected, img.size());
+            EXPECT_EQ(c.type, img.type());
+        }
+    }
+}
+
 //==================================================================================================
 
 TEST(Imgcodecs_Image, read_write_bmp)
@@ -264,7 +308,6 @@ TEST_P(Imgcodecs_Image, read_write_GRAYSCALE)
 
     if (false
         || ext == "ppm"  // grayscale is not implemented
-        || ext == "ras"  // broken (black result)
     )
         throw SkipTestException("GRAYSCALE mode is not supported");
 
@@ -290,6 +333,66 @@ TEST_P(Imgcodecs_Image, read_write_GRAYSCALE)
 }
 
 INSTANTIATE_TEST_CASE_P(imgcodecs, Imgcodecs_Image, testing::ValuesIn(exts));
+
+#ifdef HAVE_IMGCODEC_SUNRASTER
+// Regression test: imread(file, IMREAD_GRAYSCALE) for a .ras file written by
+// imwrite() used to return an all-black image because gray_palette[] was never
+// populated when the file has no color palette (RMT_NONE, which is what
+// SunRasterEncoder always writes).
+TEST(Imgcodecs_SunRaster, imread_grayscale_roundtrip)
+{
+    // Build a 16x16 ramp covering all 256 values so a silent all-zero result
+    // is immediately obvious.
+    Mat src(16, 16, CV_8UC1);
+    for (int i = 0; i < src.rows; i++)
+        for (int j = 0; j < src.cols; j++)
+            src.at<uchar>(i, j) = (uchar)(i * src.cols + j);
+
+    const string fname = cv::tempfile(".ras");
+    ASSERT_TRUE(imwrite(fname, src)) << "imwrite failed for .ras";
+
+    Mat dst = imread(fname, IMREAD_GRAYSCALE);
+    ASSERT_FALSE(dst.empty()) << "imread returned empty Mat";
+    ASSERT_EQ(src.size(), dst.size());
+    ASSERT_EQ(src.type(), dst.type());
+
+    // Before the fix every pixel read back as 0 (black), so norm would equal
+    // the sum of all original values instead of 0.
+    EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF))
+        << "imread(IMREAD_GRAYSCALE) returned wrong pixel values for .ras — "
+           "expected exact roundtrip, got all-zero (black) image";
+
+    EXPECT_EQ(0, remove(fname.c_str()));
+}
+#endif
+
+#if !defined(HAVE_JASPER) && defined(HAVE_OPENJPEG)
+typedef testing::TestWithParam<Size> Imgcodecs_Jpeg2000_Size;
+
+// Regression test: the OpenJPEG encoder kept opj_cparameters::numresolution at
+// the library default of 6. OpenJPEG rejects that unless every tile - the whole
+// image here, because no tiling is configured - is at least 2^(6-1) = 32 pixels
+// in both directions, so encoding any smaller image failed with "Number of
+// resolutions is too high in comparison to the size of tiles".
+TEST_P(Imgcodecs_Jpeg2000_Size, encode_small_image)
+{
+    const Size size = GetParam();
+    Mat src(size, CV_8UC3, Scalar(40, 80, 120));
+
+    vector<uchar> buf;
+    ASSERT_TRUE(imencode(".jp2", src, buf)) << "imencode() failed for .jp2";
+    ASSERT_FALSE(buf.empty());
+
+    Mat dst = imdecode(buf, IMREAD_UNCHANGED);
+    ASSERT_FALSE(dst.empty());
+    EXPECT_EQ(src.size(), dst.size());
+    EXPECT_EQ(src.type(), dst.type());
+    EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(Imgcodecs_Jpeg2000, Imgcodecs_Jpeg2000_Size,
+    testing::Values(Size(1, 1), Size(8, 8), Size(31, 31), Size(64, 8), Size(8, 64), Size(32, 32)));
+#endif
 
 TEST(Imgcodecs_Image, regression_9376)
 {

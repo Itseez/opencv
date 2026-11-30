@@ -122,6 +122,154 @@ TEST(Imgproc_PhaseCorrelatorTest, accuracy_1d_odd_fft) {
     ASSERT_NEAR(phaseShift.x, (double)xShift, 1.);
 }
 
+typedef testing::TestWithParam<int> Imgproc_PhaseCorrelatorTest_Types;
+
+TEST_P(Imgproc_PhaseCorrelatorTest_Types, roi_padding_isolated)
+{
+    const int type = GetParam();
+    ASSERT_EQ(18, getOptimalDFTSize(17));
+    Mat parent1(40, 40, type, Scalar::all(0));
+    Mat parent2(40, 40, type, Scalar::all(1000));
+    const Rect rect(2, 2, 17, 17);
+    Mat src1 = parent1(rect), src2 = parent2(rect);
+    src2.setTo(0);
+    src1(Rect(8, 8, 1, 1)).setTo(1);
+    src2(Rect(8, 8, 1, 1)).setTo(1);
+
+    double referenceResponse = 0, response = 0;
+    Point2d reference = phaseCorrelate(src1.clone(), src2.clone(), noArray(),
+                                       &referenceResponse);
+    Point2d shift = phaseCorrelate(src1, src2, noArray(), &response);
+    EXPECT_NEAR(0.0, reference.x, 1e-5);
+    EXPECT_NEAR(0.0, reference.y, 1e-5);
+    EXPECT_NEAR(1.0, referenceResponse, 1e-5);
+    EXPECT_NEAR(reference.x, shift.x, 1e-5);
+    EXPECT_NEAR(reference.y, shift.y, 1e-5);
+    EXPECT_NEAR(referenceResponse, response, 1e-5);
+
+    src2.setTo(0);
+    src2(Rect(11, 6, 1, 1)).setTo(1);
+    shift = phaseCorrelate(src2, src1, noArray(), &response);
+    EXPECT_NEAR(-3.0, shift.x, 1e-5);
+    EXPECT_NEAR(2.0, shift.y, 1e-5);
+    EXPECT_NEAR(1.0, response, 1e-5);
+
+    Mat windowParent(40, 40, type, Scalar::all(0));
+    Mat window = windowParent(rect);
+    window.setTo(1);
+    reference = phaseCorrelate(src1.clone(), src2.clone(), window.clone(),
+                               &referenceResponse);
+    EXPECT_NEAR(3.0, reference.x, 1e-5);
+    EXPECT_NEAR(-2.0, reference.y, 1e-5);
+    EXPECT_NEAR(1.0, referenceResponse, 1e-5);
+    shift = phaseCorrelate(src1, src2, window, &response);
+    EXPECT_NEAR(reference.x, shift.x, 1e-5);
+    EXPECT_NEAR(reference.y, shift.y, 1e-5);
+    EXPECT_NEAR(referenceResponse, response, 1e-5);
+
+    windowParent.setTo(1000);
+    window.setTo(1);
+    shift = phaseCorrelate(src1, src2, window, &response);
+    EXPECT_NEAR(reference.x, shift.x, 1e-5);
+    EXPECT_NEAR(reference.y, shift.y, 1e-5);
+    EXPECT_NEAR(referenceResponse, response, 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(ROI, Imgproc_PhaseCorrelatorTest_Types,
+    testing::Values(CV_32F, CV_64F));
+
+typedef testing::TestWithParam<tuple<Size, int> > Imgproc_PhaseCorrelatorTest_Origin;
+
+TEST_P(Imgproc_PhaseCorrelatorTest_Origin, odd_fft_origin)
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    ASSERT_EQ(15, getOptimalDFTSize(13));
+    ASSERT_EQ(18, getOptimalDFTSize(17));
+    Mat src1 = Mat::zeros(size, type);
+    src1(Rect(7, 7, 1, 1)).setTo(1);
+
+    double response = 0;
+    Point2d shift = phaseCorrelate(src1, src1, noArray(), &response);
+    EXPECT_NEAR(0.0, shift.x, 1e-5);
+    EXPECT_NEAR(0.0, shift.y, 1e-5);
+    EXPECT_NEAR(1.0, response, 1e-5);
+
+    Mat src2 = Mat::zeros(size, type);
+    src2(Rect(9, 6, 1, 1)).setTo(1);
+    shift = phaseCorrelate(src1, src2, noArray(), &response);
+    EXPECT_NEAR(2.0, shift.x, 1e-5);
+    EXPECT_NEAR(-1.0, shift.y, 1e-5);
+    EXPECT_NEAR(1.0, response, 1e-5);
+}
+
+INSTANTIATE_TEST_CASE_P(FFTSize, Imgproc_PhaseCorrelatorTest_Origin,
+    testing::Combine(testing::Values(Size(15, 15), Size(15, 16), Size(16, 15),
+                                     Size(16, 16), Size(13, 13), Size(17, 17)),
+                     testing::Values(CV_32F, CV_64F)));
+
+typedef testing::TestWithParam<tuple<int, int, int> > Imgproc_PhaseCorrelatorTest_Inputs;
+
+TEST_P(Imgproc_PhaseCorrelatorTest_Inputs, preserves_inputs)
+{
+    const int type = get<0>(GetParam());
+    const int n = get<1>(GetParam());
+    const int layout = get<2>(GetParam());
+    ASSERT_EQ(32, getOptimalDFTSize(n));
+    const bool roi = layout == 1;
+    const bool sameSource = layout == 2;
+
+    const Size parentSize(n + (roi ? 4 : 0), n + (roi ? 4 : 0));
+    const Rect rect(roi ? 1 : 0, roi ? 1 : 0, n, n);
+    Mat parent1(parentSize, type, Scalar::all(-1));
+    Mat parent2(parentSize, type, Scalar::all(-2));
+    Mat windowParent(parentSize, type, Scalar::all(-3));
+    Mat src1 = parent1(rect);
+    Mat src2 = sameSource ? src1 : parent2(rect);
+    Mat window = windowParent(rect);
+    RNG& rng = theRNG();
+    rng.fill(src1, RNG::UNIFORM, 0.0, 1.0);
+    if (!sameSource)
+        warpAffine(src1, src2, Matx23d(1, 0, 3, 0, 1, -2), src1.size(),
+                   INTER_NEAREST, BORDER_WRAP);
+    createHanningWindow(window, src1.size(), type);
+
+    const Mat src1Before = src1.clone(), src2Before = src2.clone();
+    const Mat parent1Before = parent1.clone(), parent2Before = parent2.clone();
+    const Mat windowBefore = windowParent.clone();
+
+    phaseCorrelate(src1, src2);
+    EXPECT_EQ(0, cv::norm(parent1Before, parent1, NORM_INF));
+    EXPECT_EQ(0, cv::norm(parent2Before, parent2, NORM_INF));
+
+    Mat windowed1, windowed2;
+    cv::multiply(window, src1Before, windowed1);
+    cv::multiply(window, src2Before, windowed2);
+    double referenceResponse = 0, response = 0;
+    const Point2d reference = phaseCorrelate(windowed1, windowed2, noArray(),
+                                            &referenceResponse);
+    const Point2d shift = phaseCorrelate(src1, src2, window, &response);
+
+    EXPECT_EQ(0, cv::norm(src1Before, src1, NORM_INF));
+    EXPECT_EQ(0, cv::norm(src2Before, src2, NORM_INF));
+    EXPECT_EQ(0, cv::norm(parent1Before, parent1, NORM_INF));
+    EXPECT_EQ(0, cv::norm(parent2Before, parent2, NORM_INF));
+    EXPECT_EQ(0, cv::norm(windowBefore, windowParent, NORM_INF));
+    EXPECT_NEAR(reference.x, shift.x, 1e-5);
+    EXPECT_NEAR(reference.y, shift.y, 1e-5);
+    EXPECT_NEAR(referenceResponse, response, 1e-5);
+    EXPECT_NEAR(sameSource ? 0.0 : 3.0, shift.x, 1.0);
+    EXPECT_NEAR(sameSource ? 0.0 : -2.0, shift.y, 1.0);
+}
+
+INSTANTIATE_TEST_CASE_P(FullImage, Imgproc_PhaseCorrelatorTest_Inputs,
+    testing::Combine(testing::Values(CV_32F, CV_64F), testing::Values(32, 31),
+                     testing::Values(0, 2)));
+
+INSTANTIATE_TEST_CASE_P(ROI, Imgproc_PhaseCorrelatorTest_Inputs,
+    testing::Combine(testing::Values(CV_32F, CV_64F), testing::Values(32),
+                     testing::Values(1)));
+
 TEST(Imgproc_PhaseCorrelatorTest, float32_overflow) {
     // load
     Mat im = imread(cvtest::TS::ptr()->get_data_path() + "shared/baboon.png", IMREAD_GRAYSCALE);

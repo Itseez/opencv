@@ -13,6 +13,7 @@
 // Copyright (C) 2000, Intel Corporation, all rights reserved.
 // Copyright (C) 2013, OpenCV Foundation, all rights reserved.
 // Copyright (C) 2014, Itseez, Inc, all rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc., all rights reserved.
 // Third party copyrights are property of their respective owners.
 //
 // Redistribution and use in source and binary forms, with or without modification,
@@ -1527,8 +1528,9 @@ protected:
                             curCount += bins[j];
                         }
                         float rCur = (upbin + j)/2.f /nBinsPerDr * dr + minRadius;
-                        if((curCount * rBest >= maxCount * rCur) ||
-                            (rBest < FLT_EPSILON && curCount >= maxCount))
+                        if(curCount > accThreshold &&
+                            ((curCount * rBest >= maxCount * rCur) ||
+                            (rBest < FLT_EPSILON && curCount >= maxCount)))
                         {
                             rBest = rCur;
                             maxCount = curCount;
@@ -1710,8 +1712,7 @@ static void HoughCirclesGradient(InputArray _image, OutputArray _circles,
 
     Mat edges, dx, dy;
 
-    Sobel(_image, dx, CV_16S, 1, 0, kernelSize, 1, 0, BORDER_REPLICATE);
-    Sobel(_image, dy, CV_16S, 0, 1, kernelSize, 1, 0, BORDER_REPLICATE);
+    spatialGradient(_image, dx, dy, kernelSize, BORDER_REPLICATE);
     Canny(dx, dy, edges, std::max(1, cannyThreshold / 2), cannyThreshold, false);
 
     Mutex mtx;
@@ -2334,7 +2335,8 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
 
     CV_Assert(!_image.empty() && _image.type() == CV_8UC1 && (_image.isMat() || _image.isUMat()));
 
-    if( dp <= 0 || minDist <= 0 || param1 <= 0)
+    // written as !(x > 0), so that NaN is rejected as well
+    if( !(dp > 0) || !(minDist > 0) || !(param1 > 0) )
         CV_Error( Error::StsOutOfRange, "dp, min_dist and canny_threshold must be all positive numbers" );
 
     switch( method )
@@ -2344,7 +2346,7 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
         int cannyThresh = cvRound(param1), accThresh = cvRound(param2), kernelSize = cvRound(param3);
         minRadius = std::max(0, minRadius);
 
-        if( param2 <= 0 )
+        if( !(param2 > 0) )
             CV_Error( Error::StsOutOfRange, "acc_threshold must be a positive number" );
 
         if(maxCircles < 0)
@@ -2371,7 +2373,7 @@ static void HoughCircles( InputArray _image, OutputArray _circles,
         break;
     case HOUGH_GRADIENT_ALT:
         {
-            if( param2 >= 1 )
+            if( !(param2 < 1) )
                 CV_Error( Error::StsOutOfRange, "when using HOUGH_GRADIENT_ALT method, param2 parameter must be smaller than 1.0" );
 
             std::vector<EstimatedCircle> circles;

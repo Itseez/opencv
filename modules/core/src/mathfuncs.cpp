@@ -1033,6 +1033,17 @@ void pow( InputArray _src, double power, OutputArray _dst )
 
     CV_OCL_RUN(useOpenCL, ocl_pow(_src, power, _dst, is_ipower, ipower))
 
+    // The non-integer power code below only works on CV_32F and CV_64F data,
+    // so other depths are computed in floating point and converted back.
+    if (!is_ipower && depth != CV_32F && depth != CV_64F)
+    {
+        Mat srcF;
+        _src.getMat().convertTo(srcF, depth == CV_32S ? CV_64F : CV_32F);
+        pow(srcF, power, srcF);
+        srcF.convertTo(_dst, type);
+        return;
+    }
+
     Mat src = _src.getMat();
     _dst.create( src.dims, src.size, type );
     Mat dst = _dst.getMat();
@@ -1360,20 +1371,32 @@ bool checkRange(InputArray _src, bool quiet, Point* pt, double minVal, double ma
 
 #ifdef HAVE_OPENCL
 
-static bool ocl_patchNaNs( InputOutputArray _a, float value )
+static bool ocl_patchNaNs( InputOutputArray _a, double value )
 {
+    int ftype = _a.depth();
+
+    bool doubleSupport = ocl::Device::getDefault().doubleFPConfig() > 0;
+    if (!doubleSupport && ftype == CV_64F)
+        return false;
+
     int rowsPerWI = ocl::Device::getDefault().isIntel() ? 4 : 1;
     ocl::Kernel k("KF", ocl::core::arithm_oclsrc,
-                     format("-D UNARY_OP -D OP_PATCH_NANS -D dstT=float -D DEPTH_dst=%d -D rowsPerWI=%d",
-                            CV_32F, rowsPerWI));
+                     format("-D UNARY_OP -D OP_PATCH_NANS -D dstT=%s -D DEPTH_dst=%d -D rowsPerWI=%d %s",
+                            ftype == CV_64F ? "double" : "float", ftype, rowsPerWI,
+                            doubleSupport ? "-D DOUBLE_SUPPORT" : ""));
     if (k.empty())
         return false;
 
     UMat a = _a.getUMat();
     int cn = a.channels();
 
-    k.args(ocl::KernelArg::ReadOnlyNoSize(a),
-           ocl::KernelArg::WriteOnly(a, cn), (float)value);
+    // the value is passed with the same type as the kernel operates on
+    if (ftype == CV_64F)
+        k.args(ocl::KernelArg::ReadOnlyNoSize(a),
+               ocl::KernelArg::WriteOnly(a, cn), value);
+    else
+        k.args(ocl::KernelArg::ReadOnlyNoSize(a),
+               ocl::KernelArg::WriteOnly(a, cn), (float)value);
 
     size_t globalsize[2] = { (size_t)a.cols * cn, ((size_t)a.rows + rowsPerWI - 1) / rowsPerWI };
     return k.run(2, globalsize, NULL, false);
@@ -1381,55 +1404,99 @@ static bool ocl_patchNaNs( InputOutputArray _a, float value )
 
 #endif
 
+static void patchNaNs_32f( uchar* ptr, size_t ulen, double newVal )
+{
+    int* tptr = (int*)ptr;
+    int len = (int)ulen;
+    int j = 0;
+    Cv32suf val;
+    val.f = (float)newVal;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    v_int32 v_pos_mask = vx_setall_s32(0x7fffffff), v_exp_mask = vx_setall_s32(0x7f800000);
+    v_int32 v_val = vx_setall_s32(val.i);
+
+    int cWidth = VTraits<v_int32>::vlanes();
+    for (; j < len - cWidth * 2 + 1; j += cWidth * 2)
+    {
+        v_int32 v_src0 = vx_load(tptr + j);
+        v_int32 v_src1 = vx_load(tptr + j + cWidth);
+
+        v_int32 v_cmp_mask0 = v_lt(v_exp_mask, v_and(v_src0, v_pos_mask));
+        v_int32 v_cmp_mask1 = v_lt(v_exp_mask, v_and(v_src1, v_pos_mask));
+
+        if (v_check_any(v_or(v_cmp_mask0, v_cmp_mask1)))
+        {
+            v_int32 v_dst0 = v_select(v_cmp_mask0, v_val, v_src0);
+            v_int32 v_dst1 = v_select(v_cmp_mask1, v_val, v_src1);
+
+            v_store(tptr + j, v_dst0);
+            v_store(tptr + j + cWidth, v_dst1);
+        }
+    }
+#endif
+
+    for( ; j < len; j++ )
+        if( (tptr[j] & 0x7fffffff) > 0x7f800000 )
+            tptr[j] = val.i;
+}
+
+static void patchNaNs_64f( uchar* ptr, size_t ulen, double newVal )
+{
+    double* tptr = (double*)ptr;
+    int len = (int)ulen;
+    int j = 0;
+
+    // universal intrinsics have no ordering comparison for 64-bit integers,
+    // so NaNs are detected with v_not_nan() rather than with the
+    // exponent/mantissa trick used for CV_32F above
+#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
+    v_float64 v_val = vx_setall_f64(newVal);
+
+    int cWidth = VTraits<v_float64>::vlanes();
+    for (; j < len - cWidth * 2 + 1; j += cWidth * 2)
+    {
+        v_float64 v_src0 = vx_load(tptr + j);
+        v_float64 v_src1 = vx_load(tptr + j + cWidth);
+
+        v_float64 v_ok_mask0 = v_not_nan(v_src0);
+        v_float64 v_ok_mask1 = v_not_nan(v_src1);
+
+        if (!v_check_all(v_ok_mask0) || !v_check_all(v_ok_mask1))
+        {
+            v_store(tptr + j, v_select(v_ok_mask0, v_src0, v_val));
+            v_store(tptr + j + cWidth, v_select(v_ok_mask1, v_src1, v_val));
+        }
+    }
+#endif
+
+    for( ; j < len; j++ )
+        if( cvIsNaN(tptr[j]) )
+            tptr[j] = newVal;
+}
+
 void patchNaNs( InputOutputArray _a, double _val )
 {
     CV_INSTRUMENT_REGION();
 
-    CV_Assert( _a.depth() == CV_32F );
+    int depth = _a.depth();
+    CV_Assert( depth == CV_32F || depth == CV_64F );
 
     CV_OCL_RUN(_a.isUMat() && _a.dims() <= 2,
-               ocl_patchNaNs(_a, (float)_val))
+               ocl_patchNaNs(_a, _val))
 
     Mat a = _a.getMat();
     const Mat* arrays[] = {&a, 0};
-    int* ptrs[1] = {};
-    NAryMatIterator it(arrays, (uchar**)ptrs);
-    int len = (int)(it.size*a.channels());
-    Cv32suf val;
-    val.f = (float)_val;
+    uchar* ptrs[1] = {};
+    NAryMatIterator it(arrays, ptrs);
+    size_t len = it.size*a.channels();
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
-        int* tptr = ptrs[0];
-        int j = 0;
-
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-        v_int32 v_pos_mask = vx_setall_s32(0x7fffffff), v_exp_mask = vx_setall_s32(0x7f800000);
-        v_int32 v_val = vx_setall_s32(val.i);
-
-        int cWidth = VTraits<v_int32>::vlanes();
-        for (; j < len - cWidth * 2 + 1; j += cWidth * 2)
-        {
-            v_int32 v_src0 = vx_load(tptr + j);
-            v_int32 v_src1 = vx_load(tptr + j + cWidth);
-
-            v_int32 v_cmp_mask0 = v_lt(v_exp_mask, v_and(v_src0, v_pos_mask));
-            v_int32 v_cmp_mask1 = v_lt(v_exp_mask, v_and(v_src1, v_pos_mask));
-
-            if (v_check_any(v_or(v_cmp_mask0, v_cmp_mask1)))
-            {
-                v_int32 v_dst0 = v_select(v_cmp_mask0, v_val, v_src0);
-                v_int32 v_dst1 = v_select(v_cmp_mask1, v_val, v_src1);
-
-                v_store(tptr + j, v_dst0);
-                v_store(tptr + j + cWidth, v_dst1);
-            }
-        }
-#endif
-
-        for( ; j < len; j++ )
-            if( (tptr[j] & 0x7fffffff) > 0x7f800000 )
-                tptr[j] = val.i;
+        if( depth == CV_64F )
+            patchNaNs_64f(ptrs[0], len, _val);
+        else
+            patchNaNs_32f(ptrs[0], len, _val);
     }
 }
 
@@ -1636,8 +1703,9 @@ int cv::solveCubic( InputArray _coeffs, OutputArray _roots )
     else
     {
         // cubic equation
-        // Normalize coefficients in-place to prevent overflow/instability
-        double scale = 1.0 / max_coeff;
+        // Normalize coefficients in-place to prevent overflow/instability.
+        // Power of two scale keeps it exact, so d == 0 is still hit for repeated roots.
+        double scale = std::ldexp(1.0, -std::ilogb(max_coeff));
         a0 *= scale;
         a1 *= scale;
         a2 *= scale;
@@ -1742,9 +1810,32 @@ double cv::solvePoly( InputArray _coeffs0, OutputArray _roots0, int maxIters )
             coeffs[i] = C(rcoeffs[i], 0);
     }
 
+    double maxCoeff = 0, minCoeff = DBL_MAX;
+    for( i = 0; i <= n; i++ )
+    {
+        const double re = std::abs(coeffs[i].re), im = std::abs(coeffs[i].im);
+        maxCoeff = std::max(maxCoeff, std::max(re, im));
+        if( re > 0 )
+            minCoeff = std::min(minCoeff, re);
+        if( im > 0 )
+            minCoeff = std::min(minCoeff, im);
+    }
+    if( maxCoeff > 0 && std::isfinite(maxCoeff) )
+    {
+        // Scale components before computing magnitudes; avoid forming an overflowing reciprocal.
+        int exponent = std::ilogb(maxCoeff);
+        // Keep nonzero components from underflowing when scaling down.
+        exponent = std::min(exponent, std::max(0, std::ilogb(minCoeff) - DBL_MIN_EXP + 1));
+        for( i = 0; i <= n; i++ )
+        {
+            coeffs[i].re = std::ldexp(coeffs[i].re, -exponent);
+            coeffs[i].im = std::ldexp(coeffs[i].im, -exponent);
+        }
+    }
+
     for( ; n > 1; n-- )
     {
-        if( std::abs(coeffs[n].re) + std::abs(coeffs[n].im) > DBL_EPSILON )
+        if( coeffs[n].re != 0 || coeffs[n].im != 0 )
             break;
     }
 

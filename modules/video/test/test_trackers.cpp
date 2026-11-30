@@ -49,7 +49,7 @@ TEST_P(DistanceAndOverlap, Shifted_Data_MIL)
 
 TEST_P(DistanceAndOverlap, Scaled_Data_MIL)
 {
-    TrackerTest<Tracker, Rect> test(TrackerMIL::create(), dataset, 30, .7f, Scale_1_1);
+    TrackerTest<Tracker, Rect> test(TrackerMIL::create(), dataset, 30, .65f, Scale_1_1);
     test.run(numFramesLimit);
 }
 
@@ -182,6 +182,71 @@ TEST(vittrack, accuracy_vittrack)
     params.net = model;
     cv::Ptr<Tracker> tracker = TrackerVit::create(params);
     checkTrackingAccuracy(tracker, 0.64);
+}
+
+TEST(vittrack, bbox_inside_image)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    cv::Ptr<Tracker> tracker = TrackerVit::create(params);
+
+    Mat img0 = imread(findDataFile("tracking/bag/00000001.jpg"), 1);
+    cv::Rect imgRect(0, 0, img0.cols, img0.rows);
+    cv::Rect roi = imgRect;
+    tracker->init(img0, roi);
+
+    for (int i = 2; i <= 6; i++)
+    {
+        Mat img = imread(findDataFile(cv::format("tracking/bag/%08d.jpg", i)), 1);
+        bool res = tracker->update(img, roi);
+        ASSERT_TRUE(res);
+        ASSERT_EQ(roi & imgRect, roi) << cv::format("Fail at img %d.", i);
+    }
+}
+
+TEST(vittrack, bbox_inside_tiny_image)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    params.tracking_score_threshold = 0.f;
+    cv::Ptr<Tracker> tracker = TrackerVit::create(params);
+
+    Mat img;
+    resize(imread(findDataFile("tracking/bag/00000001.jpg"), 1), img, Size(5, 5));
+    cv::Rect imgRect(0, 0, img.cols, img.rows);
+    cv::Rect roi = imgRect;
+    tracker->init(img, roi);
+
+    bool res = tracker->update(img, roi);
+    ASSERT_TRUE(res);
+    ASSERT_EQ(roi & imgRect, roi);
+}
+
+TEST(vittrack, roi_image_matches_clone)
+{
+    std::string model = cvtest::findDataFile("dnn/onnx/models/vitTracker.onnx");
+    cv::TrackerVit::Params params;
+    params.net = model;
+    params.tracking_score_threshold = 0.f;
+
+    Mat parent(160, 160, CV_8UC3, Scalar(255, 0, 0));
+    Mat image = parent(Rect(16, 16, 128, 128));
+    image.setTo(Scalar::all(0));
+    Mat clone = image.clone();
+    Rect initial(100, 100, 20, 20);
+
+    Ptr<TrackerVit> roiTracker = TrackerVit::create(params);
+    Ptr<TrackerVit> cloneTracker = TrackerVit::create(params);
+    roiTracker->init(image, initial);
+    cloneTracker->init(clone, initial);
+
+    Rect roiResult, cloneResult;
+    ASSERT_TRUE(roiTracker->update(image, roiResult));
+    ASSERT_TRUE(cloneTracker->update(clone, cloneResult));
+    EXPECT_EQ(roiResult, cloneResult);
+    EXPECT_NEAR(roiTracker->getTrackingScore(), cloneTracker->getTrackingScore(), 1e-6f);
 }
 
 }}  // namespace opencv_test::

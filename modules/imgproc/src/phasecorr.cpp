@@ -541,19 +541,26 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
 
     if(M != src1.rows || N != src1.cols)
     {
-        copyMakeBorder(src1, padded1, 0, M - src1.rows, 0, N - src1.cols, BORDER_CONSTANT, Scalar::all(0));
-        copyMakeBorder(src2, padded2, 0, M - src2.rows, 0, N - src2.cols, BORDER_CONSTANT, Scalar::all(0));
+        copyMakeBorder(src1, padded1, 0, M - src1.rows, 0, N - src1.cols,
+                       BORDER_CONSTANT | BORDER_ISOLATED, Scalar::all(0));
+        copyMakeBorder(src2, padded2, 0, M - src2.rows, 0, N - src2.cols,
+                       BORDER_CONSTANT | BORDER_ISOLATED, Scalar::all(0));
 
         if(!window.empty())
         {
-            copyMakeBorder(window, paddedWin, 0, M - window.rows, 0, N - window.cols, BORDER_CONSTANT, Scalar::all(0));
+            copyMakeBorder(window, paddedWin, 0, M - window.rows, 0, N - window.cols,
+                           BORDER_CONSTANT | BORDER_ISOLATED, Scalar::all(0));
         }
     }
-    else
+    else if(window.empty())
     {
         padded1 = src1;
         padded2 = src2;
-        paddedWin = window;
+    }
+    else
+    {
+        multiply(window, src1, padded1);
+        multiply(window, src2, padded2);
     }
 
     Mat FFT1, FFT2, P, Pm, C;
@@ -593,7 +600,7 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
         *response /= M*N;
 
     // adjust shift relative to image center...
-    Point2d center((double)padded1.cols / 2.0, (double)padded1.rows / 2.0);
+    Point2d center(padded1.cols / 2, padded1.rows / 2);
 
     return (center - t);
 }

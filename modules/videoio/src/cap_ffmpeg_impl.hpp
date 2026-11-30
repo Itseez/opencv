@@ -582,6 +582,7 @@ struct CvCapture_FFMPEG
     AVPacket          packet;
     Image_FFMPEG      frame;
     struct SwsContext *img_convert_ctx;
+    AVPixelFormat     img_convert_ctx_format;
 
     int64_t frame_number, first_frame_number;
 
@@ -648,6 +649,7 @@ void CvCapture_FFMPEG::init()
     memset(&packet, 0, sizeof(packet));
     av_init_packet(&packet);
     img_convert_ctx = 0;
+    img_convert_ctx_format = AV_PIX_FMT_NONE;
 
     avcodec = 0;
     context = 0;
@@ -689,6 +691,7 @@ void CvCapture_FFMPEG::close()
     {
         sws_freeContext(img_convert_ctx);
         img_convert_ctx = 0;
+        img_convert_ctx_format = AV_PIX_FMT_NONE;
     }
 
     if( picture )
@@ -1284,7 +1287,7 @@ bool CvCapture_FFMPEG::open(const char* _filename, int index, const Ptr<IStreamR
                     return result;
                 } catch (...) {
                     CV_LOG_WARNING(NULL, "FFMPEG: IStreamReader::read(" << buf_size << ") failed");
-                    return 0;
+                    return AVERROR(EIO);
                 }
             },
             NULL,
@@ -1878,6 +1881,10 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
             av_frame_free(&sw_picture);
             return false;
         }
+        if (av_frame_copy_props(sw_picture, picture) < 0)                                          // av_hwframe_transfer_data() copies pixels only: without the frame
+            CV_LOG_WARNING(NULL, "av_frame_copy_props failed, colorimetry falls back to defaults"); // properties, sws_scale_frame() applies BT.601 limited range whatever
+                                                                                                   // the stream signals (same as fftools/ffmpeg_dec.c). Not fatal: the
+                                                                                                   // picture is still usable. No effect with swscale < 8.12.100.
     }
 #endif
 
@@ -1922,7 +1929,8 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
     if( img_convert_ctx == NULL ||
         frame.width != video_st->CV_FFMPEG_CODEC_FIELD->width ||
         frame.height != video_st->CV_FFMPEG_CODEC_FIELD->height ||
-        frame.data == NULL )
+        frame.data == NULL ||
+        (AVPixelFormat)sw_picture->format != img_convert_ctx_format )
     {
 #if LIBSWSCALE_BUILD >= CALC_FFMPEG_VERSION(6, 4, 100)
         int buffer_width = video_st->CV_FFMPEG_CODEC_FIELD->width;
@@ -2000,6 +2008,8 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
             return false;
         }
 
+        img_convert_ctx_format = (AVPixelFormat)sw_picture->format;
+
 #if USE_AV_FRAME_GET_BUFFER
         av_frame_unref(&rgb_picture);
         rgb_picture.format = result_format;
@@ -2030,7 +2040,26 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
     }
 
 #if LIBSWSCALE_BUILD >= CALC_FFMPEG_VERSION(6, 4, 100)
-    sws_scale_frame(img_convert_ctx, &rgb_picture, sw_picture);
+#ifdef AV_FRAME_FLAG_INTERLACED
+    // swscale refuses to convert between interlaced and progressive frames
+    const int field_flags = AV_FRAME_FLAG_INTERLACED | AV_FRAME_FLAG_TOP_FIELD_FIRST;
+    rgb_picture.flags = (rgb_picture.flags & ~field_flags) | (sw_picture->flags & field_flags);
+#endif
+    // sws_scale_frame() converts between the colour spaces of both frames. Keep the source primaries and
+    // transfer on the output, so HDR (HLG, PQ) video is not tone-mapped to SDR BT.709 with clipped highlights
+    // and the decoded values are returned as they are, like with the older sws_scale() path.
+    rgb_picture.color_primaries = sw_picture->color_primaries;
+    rgb_picture.color_trc = sw_picture->color_trc;
+    int sws_ret = sws_scale_frame(img_convert_ctx, &rgb_picture, sw_picture);
+    if (sws_ret < 0)
+    {
+#if USE_AV_HW_CODECS
+        if (sw_picture != picture)
+            av_frame_free(&sw_picture);
+#endif
+        CV_LOG_ERROR(NULL, "sws_scale_frame failed: " << _opencv_ffmpeg_get_error_string(sws_ret));
+        return false;
+    }
 #else
     sws_scale(
             img_convert_ctx,
@@ -2272,7 +2301,7 @@ void CvCapture_FFMPEG::get_rotation_angle()
 #if LIBAVFORMAT_BUILD >= CALC_FFMPEG_VERSION(57, 68, 100)
     const uint8_t *data = 0;
     // av_stream_get_side_data removed in FFmpeg release 8.0
-# if (LIBAVCODEC_BUILD < CALC_FFMPEG_VERSION(61, 9, 108))
+# if (LIBAVCODEC_BUILD < CALC_FFMPEG_VERSION(62, 3, 100))
     data = av_stream_get_side_data(video_st, AV_PKT_DATA_DISPLAYMATRIX, NULL);
 # else
     AVPacketSideData* sd = video_st->codecpar->coded_side_data;
@@ -2319,6 +2348,8 @@ void CvCapture_FFMPEG::seek(int64_t _frame_number)
 
         AVStream* st = ic->streams[video_stream];
         int64_t time_stamp = st->start_time;
+        if (time_stamp == AV_NOPTS_VALUE_)  // same guard as dts_to_sec(): without it the target is INT64_MIN + offset,
+            time_stamp = 0;                 // av_seek_frame() lands at position 0 and the loop below decodes every frame
         double  time_base  = r2d(st->time_base);
         int64_t ts_norm = (int64_t)(sec / time_base + 0.5);
 
@@ -2627,6 +2658,38 @@ static AVCodecContext * icv_configure_video_stream_FFMPEG(AVFormatContext *oc,
     c->time_base.den = frame_rate;
     c->time_base.num = frame_rate_base;
     /* adjust time base for supported framerates */
+#if LIBAVCODEC_BUILD >= CALC_FFMPEG_VERSION(61, 13, 100)
+    if (codec){
+        const AVRational *supported_framerates = NULL;
+        int num_supported_framerates = 0;
+        int ret = avcodec_get_supported_config(NULL, codec, AV_CODEC_CONFIG_FRAME_RATE, 0,
+                                               (const void **)&supported_framerates, &num_supported_framerates);
+
+        if (ret >= 0 && supported_framerates && num_supported_framerates > 0){
+            AVRational req = {frame_rate, frame_rate_base};
+            const AVRational *best=NULL;
+            AVRational best_error= {INT_MAX, 1};
+            for(int i = 0; i < num_supported_framerates; i++){
+                const AVRational *p = &supported_framerates[i];
+                AVRational error = av_sub_q(req, *p);
+                if(error.num <0) error.num *= -1;
+                if(av_cmp_q(error, best_error) < 0){
+                    best_error = error;
+                    best = p;
+                }
+            }
+            if (best == NULL)
+            {
+#ifdef CV_FFMPEG_CODECPAR
+                avcodec_free_context(&c);
+#endif
+                return NULL;
+            }
+            c->time_base.den = best->num;
+            c->time_base.num = best->den;
+        }
+    }
+#else
     if(codec && codec->supported_framerates){
         const AVRational *p= codec->supported_framerates;
         AVRational req = {frame_rate, frame_rate_base};
@@ -2650,6 +2713,7 @@ static AVCodecContext * icv_configure_video_stream_FFMPEG(AVFormatContext *oc,
         c->time_base.den= best->num;
         c->time_base.num= best->den;
     }
+#endif
 
     c->gop_size = 12; /* emit one intra frame every twelve frames at most */
     c->pix_fmt = pixel_format;

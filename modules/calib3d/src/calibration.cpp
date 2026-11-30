@@ -79,17 +79,33 @@ public:
         nimages = _nimages;
         NINTRINSIC = _NINTRINSIC;
         n_global = NINTRINSIC + nObjPoints * 3;
+        nparts = std::min(nimages, 16);
+        {
+            const size_t partBytes = (size_t)n_global * n_global * sizeof(double);
+            const size_t maxTotalPartBytes = 256 * 1024 * 1024;
+            if (partBytes > 0)
+                nparts = std::min(nparts, (int)std::max<size_t>(1, maxTotalPartBytes / partBytes));
+        }
         criteria = _criteria;
 
         U.create(n_global, n_global, CV_64F);
         ea.create(n_global, 1, CV_64F);
         deltaGlobal.create(n_global, 1, CV_64F);
 
+        U_part.resize(nparts);
+        ea_part.resize(nparts);
+        error_img.resize(nimages);
         V.resize(nimages);
         V_inv.resize(nimages);
         W.resize(nimages);
         eb.resize(nimages);
         deltaLocal.resize(nimages);
+
+        for (int p = 0; p < nparts; p++)
+        {
+            U_part[p].create(n_global, n_global, CV_64F);
+            ea_part[p].create(n_global, 1, CV_64F);
+        }
 
         for (int i = 0; i < nimages; i++)
         {
@@ -118,6 +134,20 @@ public:
             W[i].setTo(0);
             eb[i].setTo(0);
         }
+    }
+
+    void reduceGlobal()
+    {
+        U_part[0].copyTo(U);
+        ea_part[0].copyTo(ea);
+        for (int p = 1; p < nparts; p++)
+        {
+            U += U_part[p];
+            ea += ea_part[p];
+        }
+        currentError = 0;
+        for (int i = 0; i < nimages; i++)
+            currentError += error_img[i];
     }
 
     void step(const cv::Mat& mask)
@@ -270,15 +300,19 @@ public:
     void setSolveMethod(int method) { solveMethod = method; }
 
     cv::Mat U;
+    std::vector<cv::Mat> U_part;
     std::vector<cv::Mat> V;
     std::vector<cv::Mat> W;
     cv::Mat ea;
+    std::vector<cv::Mat> ea_part;
     std::vector<cv::Mat> eb;
+    std::vector<double> error_img;
     double currentError;
 
     State state;
     int NINTRINSIC;
     int nimages;
+    int nparts;
     int n_global;
     int lambdaLg10;
 
@@ -299,12 +333,11 @@ public:
     JAccumulator(SchurLMSolver& _solver,
                  const cv::Mat& _matM, const cv::Mat& _m, const cv::Mat& _npoints,
                  const cv::Mat& _param, int _flags, double _aspectRatio,
-                 int _NINTRINSIC, bool _releaseObject, int _maxPoints,
-                 cv::Mutex& _globalMutex)
+                 int _NINTRINSIC, bool _releaseObject, int _maxPoints)
         : solver(_solver), matM(_matM), m(_m), npoints(_npoints),
           param(_param), flags(_flags), aspectRatio(_aspectRatio),
           NINTRINSIC(_NINTRINSIC), releaseObject(_releaseObject),
-          maxPoints(_maxPoints), globalMutex(_globalMutex) {}
+          maxPoints(_maxPoints) {}
 
     void operator()(const cv::Range& range) const CV_OVERRIDE
     {
@@ -323,14 +356,24 @@ public:
             JoBuf.create(maxPoints * 2, maxPoints * 3, CV_64F);
         cv::Mat errBuf(maxPoints * 2, 1, CV_64F);
 
+        int nparts = solver.nparts;
+        int istart = range.start * nimages_total / nparts;
+        int iend = range.end * nimages_total / nparts;
+        for (int p = range.start; p < range.end; p++)
+        {
+            solver.U_part[p].setTo(0);
+            solver.ea_part[p].setTo(0);
+        }
+
         int pos = 0;
-        for (int i = 0; i < range.start; i++)
+        for (int i = 0; i < istart; i++)
             pos += npoints.at<int>(i);
 
-        double localErr = 0;
-
-        for (int i = range.start; i < range.end; i++)
+        int p = range.start;
+        for (int i = istart; i < iend; i++)
         {
+            while (i >= (p + 1) * nimages_total / nparts)
+                p++;
             int ni = npoints.at<int>(i);
             int si = NINTRINSIC + i * 6;
 
@@ -404,7 +447,7 @@ public:
                 _dpdo.copyTo(Jo);
 
             cv::subtract(_mp, _mi, _mp);
-            localErr += cv::norm(err, cv::NORM_L2SQR);
+            solver.error_img[i] = cv::norm(err, cv::NORM_L2SQR);
 
             // Accumulate V and eb blocks (per-image)
             solver.V[i] = Je.t() * Je;
@@ -419,25 +462,21 @@ public:
             }
 
             // Accumulate U and ea blocks (shared parameters)
+            cv::Mat& Ui = solver.U_part[p];
+            cv::Mat& eai = solver.ea_part[p];
+            Ui(cv::Rect(0, 0, NINTRINSIC, NINTRINSIC)) += Ji.t() * Ji;
+            eai.rowRange(0, NINTRINSIC) += Ji.t() * err;
+
+            if (releaseObject)
             {
-                cv::AutoLock lock(globalMutex);
-                solver.U(cv::Rect(0, 0, NINTRINSIC, NINTRINSIC)) += Ji.t() * Ji;
-                solver.ea.rowRange(0, NINTRINSIC) += Ji.t() * err;
-
-                if (releaseObject)
-                {
-                    cv::Mat JitJo = Ji.t() * Jo;
-                    solver.U(cv::Rect(NINTRINSIC, 0, Jo.cols, NINTRINSIC)) += JitJo;
-                    solver.U(cv::Rect(0, NINTRINSIC, NINTRINSIC, Jo.cols)) += JitJo.t();
-                    solver.U(cv::Rect(NINTRINSIC, NINTRINSIC, Jo.cols, Jo.cols)) += Jo.t() * Jo;
-                    solver.ea.rowRange(NINTRINSIC, NINTRINSIC + Jo.cols) += Jo.t() * err;
-                }
-
-                solver.currentError += localErr;
+                cv::Mat JitJo = Ji.t() * Jo;
+                Ui(cv::Rect(NINTRINSIC, 0, Jo.cols, NINTRINSIC)) += JitJo;
+                Ui(cv::Rect(0, NINTRINSIC, NINTRINSIC, Jo.cols)) += JitJo.t();
+                Ui(cv::Rect(NINTRINSIC, NINTRINSIC, Jo.cols, Jo.cols)) += Jo.t() * Jo;
+                eai.rowRange(NINTRINSIC, NINTRINSIC + Jo.cols) += Jo.t() * err;
             }
 
             pos += ni;
-            localErr = 0;
         }
     }
 
@@ -452,7 +491,6 @@ private:
     int NINTRINSIC;
     bool releaseObject;
     int maxPoints;
-    cv::Mutex& globalMutex;
 };
 
 } // anonymous namespace
@@ -1538,7 +1576,6 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
 
     // 3. run the optimization
     Mat_<double> prev_param = param_m.clone();
-    Mutex globalMutex;
 
     // Compute initial error
     Mat allErrorsBuf(1, total, CV_64FC2);
@@ -1581,10 +1618,11 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
     {
         solver.reset();
 
-        parallel_for_(Range(0, nimages),
+        parallel_for_(Range(0, solver.nparts),
                       JAccumulator(solver, matM, _m, npoints, param_m,
                                    flags, aspectRatio, NINTRINSIC,
-                                   releaseObject, maxPoints, globalMutex));
+                                   releaseObject, maxPoints));
+        solver.reduceGlobal();
         jacobianAtCurrentParams = true;
         // JAccumulator acc(solver, matM, _m, npoints, param_m,
         //                         flags, aspectRatio, NINTRINSIC,
@@ -1672,10 +1710,11 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
 
                 // Compute new Jacobian at new position
                 solver.reset();
-                parallel_for_(Range(0, nimages),
+                parallel_for_(Range(0, solver.nparts),
                               JAccumulator(solver, matM, _m, npoints, param_m,
                                            flags, aspectRatio, NINTRINSIC,
-                                           releaseObject, maxPoints, globalMutex));
+                                           releaseObject, maxPoints));
+                solver.reduceGlobal();
                 jacobianAtCurrentParams = true;
             }else
             {
@@ -1783,10 +1822,11 @@ static double calibrateCameraInternalSchur( const Mat& objectPoints,
         if (!jacobianAtCurrentParams)
         {
             solver.reset();
-            parallel_for_(Range(0, nimages),
+            parallel_for_(Range(0, solver.nparts),
                           JAccumulator(solver, matM, _m, npoints, param_m,
                                        flags, aspectRatio, NINTRINSIC,
-                                       releaseObject, maxPoints, globalMutex));
+                                       releaseObject, maxPoints));
+            solver.reduceGlobal();
             jacobianAtCurrentParams = true;
         }
         Mat JtJ = Mat::zeros(nparams, nparams, CV_64F);
@@ -2471,14 +2511,14 @@ static void collectCalibrationData( InputArrayOfArrays objectPoints,
         Mat objectPoint = objectPoints.getMat(i);
         if (objectPoint.empty())
             CV_Error(cv::Error::StsBadSize, "objectPoints should not contain empty vector of vectors of points");
-        int numberOfObjectPoints = objectPoint.checkVector(3, CV_32F);
+        int numberOfObjectPoints = objectPoint.checkVector(3, CV_32F, false);
         if (numberOfObjectPoints <= 0)
             CV_Error(cv::Error::StsUnsupportedFormat, "objectPoints should contain vector of vectors of points of type Point3f");
 
         Mat imagePoint1 = imagePoints1.getMat(i);
         if (imagePoint1.empty())
             CV_Error(cv::Error::StsBadSize, "imagePoints1 should not contain empty vector of vectors of points");
-        int numberOfImagePoints = imagePoint1.checkVector(2, CV_32F);
+        int numberOfImagePoints = imagePoint1.checkVector(2, CV_32F, false);
         if (numberOfImagePoints <= 0)
             CV_Error(cv::Error::StsUnsupportedFormat, "imagePoints1 should contain vector of vectors of points of type Point2f");
         CV_CheckEQ(numberOfObjectPoints, numberOfImagePoints, "Number of object and image points must be equal");
@@ -2507,7 +2547,11 @@ static void collectCalibrationData( InputArrayOfArrays objectPoints,
     {
         Mat objpt = objectPoints.getMat(i);
         Mat imgpt1 = imagePoints1.getMat(i);
-        int numberOfObjectPoints = objpt.checkVector(3, CV_32F);
+        int numberOfObjectPoints = objpt.checkVector(3, CV_32F, false);
+        if (!objpt.isContinuous())
+            objpt = objpt.clone();
+        if (!imgpt1.isContinuous())
+            imgpt1 = imgpt1.clone();
         nPointsMat.at<int>(i) = numberOfObjectPoints;
         for (int n = 0; n < numberOfObjectPoints; ++n)
         {
@@ -2518,8 +2562,10 @@ static void collectCalibrationData( InputArrayOfArrays objectPoints,
         if (imgPtData2)
         {
             Mat imgpt2 = imagePoints2.getMat(i);
-            int numberOfImage2Points = imgpt2.checkVector(2, CV_32F);
+            int numberOfImage2Points = imgpt2.checkVector(2, CV_32F, false);
             CV_CheckEQ(numberOfObjectPoints, numberOfImage2Points, "Number of object and image(2) points must be equal");
+            if (!imgpt2.isContinuous())
+                imgpt2 = imgpt2.clone();
             for (int n = 0; n < numberOfImage2Points; ++n)
             {
                 imgPtData2[j + n] = imgpt2.ptr<Point2f>()[n];

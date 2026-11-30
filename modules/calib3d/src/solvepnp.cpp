@@ -42,7 +42,6 @@
 
 #include "precomp.hpp"
 //#include "upnp.h"
-#include "dls.h"
 #include "epnp.h"
 #include "p3p.h"
 #include "ap3p.h"
@@ -55,7 +54,6 @@
 
 namespace cv
 {
-#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
 {
     CV_CheckType(_objectPoints.type(), _objectPoints.type() == CV_32FC3 || _objectPoints.type() == CV_64FC3,
@@ -82,6 +80,7 @@ static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
     return (w.at<double>(2) < w.at<double>(1) * threshold);
 }
 
+#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool approxEqual(double a, double b, double eps)
 {
     return std::fabs(a-b) < eps;
@@ -147,6 +146,16 @@ bool solvePnP( InputArray opoints, InputArray ipoints,
     }
 
     return solutions > 0;
+}
+
+static double squaredReprojectionError(const std::vector<Point3d>& opoints,
+                                       const std::vector<Point2d>& ipoints,
+                                       const Mat& cameraMatrix, const Mat& distCoeffs,
+                                       const Mat& rvec, const Mat& tvec)
+{
+    std::vector<Point2d> projected;
+    projectPoints(opoints, rvec, tvec, cameraMatrix, distCoeffs, projected);
+    return norm(projected, ipoints, NORM_L2SQR);
 }
 
 class PnPRansacCallback CV_FINAL : public PointSetRegistrator::Callback
@@ -332,10 +341,18 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
 
     opoints_inliers.resize(npoints1);
     ipoints_inliers.resize(npoints1);
+    Mat rvecInit, tvecInit;
+    bool initFound = false;
     try
     {
        if (flags == SOLVEPNP_ITERATIVE && !useExtrinsicGuess)
        {
+          // For a planar object the minimal sample model can be the mirrored pose, and the
+          // refinement below stays in that local minimum. Also refine from the homography
+          // based initialization of SOLVEPNP_ITERATIVE and keep the pose with the lower error.
+          if (isPlanarObjectPoints(opoints_inliers, 1e-3))
+             initFound = solvePnP(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                  rvecInit, tvecInit, false, SOLVEPNP_ITERATIVE);
           rvec = _local_model.col(0).clone();
           tvec = _local_model.col(1).clone();
           useExtrinsicGuess = true;
@@ -363,6 +380,16 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
             // raise other exceptions
             throw;
         }
+    }
+
+    if (result > 0 && initFound &&
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvecInit, tvecInit) <
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvec, tvec))
+    {
+        rvec = rvecInit;
+        tvec = tvecInit;
     }
 
     if (result <= 0)
@@ -750,14 +777,14 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         Mat params(6, 1, CV_64FC1);
         for (int i = 0; i < 3; i++)
         {
-            params.at<double>(i,0) = rvec.at<double>(i,0);
-            params.at<double>(i+3,0) = tvec.at<double>(i,0);
+            params.at<double>(i,0) = rvec.at<double>(i);
+            params.at<double>(i+3,0) = tvec.at<double>(i);
         }
 
         LMSolver::create(makePtr<SolvePnPRefineLMCallback>(opoints, ipoints, cameraMatrix, distCoeffs), _criteria.maxCount, _criteria.epsilon)->run(params);
 
-        params.rowRange(0, 3).convertTo(rvec0, rvec0.depth());
-        params.rowRange(3, 6).convertTo(tvec0, tvec0.depth());
+        params.rowRange(0, 3).reshape(1, rvec0.rows).convertTo(rvec0, rvec0.depth());
+        params.rowRange(3, 6).reshape(1, tvec0.rows).convertTo(tvec0, tvec0.depth());
     }
     else if (_flags == SOLVEPNP_REFINE_VVS)
     {
@@ -765,6 +792,10 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         Mat rvec, tvec;
         rvec0.convertTo(rvec, CV_64F);
         tvec0.convertTo(tvec, CV_64F);
+        // tvec is used in matrix arithmetic below (R1 * tvec) which requires
+        // a Size(3,1) column vector; rvec0/tvec0 (and hence rvec/tvec) may
+        // be Size(1,3) row vectors per this function's own precondition check.
+        tvec = tvec.reshape(1, 3);
 
         std::vector<Point2d> ipoints_normalized;
         undistortPoints(ipoints, ipoints_normalized, cameraMatrix, distCoeffs);
@@ -799,8 +830,8 @@ static void solvePnPRefine(InputArray _objectPoints, InputArray _imagePoints,
         }
 
         Rodrigues(R, rvec);
-        rvec.convertTo(rvec0, rvec0.depth());
-        tvec.convertTo(tvec0, tvec0.depth());
+        rvec.reshape(1, rvec0.rows).convertTo(rvec0, rvec0.depth());
+        tvec.reshape(1, tvec0.rows).convertTo(tvec0, tvec0.depth());
     }
 }
 

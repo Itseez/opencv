@@ -94,15 +94,15 @@ void update_map( int &ind, Mat &map_x, Mat &map_y )
                 break;
             case 1:
                 map_x.at<float>(i, j) = (float)j;
-                map_y.at<float>(i, j) = (float)(map_x.rows - i);
+                map_y.at<float>(i, j) = (float)(map_x.rows - 1 - i);
                 break;
             case 2:
-                map_x.at<float>(i, j) = (float)(map_x.cols - j);
+                map_x.at<float>(i, j) = (float)(map_x.cols - 1 - j);
                 map_y.at<float>(i, j) = (float)i;
                 break;
             case 3:
-                map_x.at<float>(i, j) = (float)(map_x.cols - j);
-                map_y.at<float>(i, j) = (float)(map_x.rows - i);
+                map_x.at<float>(i, j) = (float)(map_x.cols - 1 - j);
+                map_y.at<float>(i, j) = (float)(map_x.rows - 1 - i);
                 break;
             default:
                 break;

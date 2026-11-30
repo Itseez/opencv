@@ -7,16 +7,7 @@
 
 #include "rvv_hal.hpp"
 
-#if defined (__clang__) && __clang_major__ < 18
-#define OPENCV_HAL_IMPL_RVV_VCREATE_x3(suffix, width, v0, v1, v2) \
-    __riscv_vset_v_##suffix##m##width##_##suffix##m##width##x3(v, 0, v0); \
-    v = __riscv_vset(v, 1, v1); \
-    v = __riscv_vset(v, 2, v2);
-#define __riscv_vcreate_v_u8m2x3(v0, v1, v2)  OPENCV_HAL_IMPL_RVV_VCREATE_x3(u8, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u16m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u16, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u32m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u32, 2, v0, v1, v2)
-#define __riscv_vcreate_v_u64m2x3(v0, v1, v2) OPENCV_HAL_IMPL_RVV_VCREATE_x3(u64, 2, v0, v1, v2)
-#endif
+#include "rvv_vcreate.hpp"
 
 namespace cv { namespace rvv_hal { namespace core {
 
@@ -24,24 +15,50 @@ namespace cv { namespace rvv_hal { namespace core {
 
 namespace {
 
+template <typename RVV>
+struct FlipC1 : RVV
+{
+    static inline typename RVV::VecType gather(typename RVV::VecType v,
+                                              typename RVV::VecType indices, size_t vl)
+    {
+        return __riscv_vrgather(v, indices, vl);
+    }
+};
+
+template <>
+struct FlipC1<RVV_U8M8> : RVV_U8M4
+{
+    // e8,m4 data and e16,m8 indices have the same number of lanes.
+    // 8-bit indices wrap when more than 256 bytes are reversed at once.
+    static inline RVV_U16M8::VecType vid(size_t vl)
+    {
+        return RVV_U16M8::vid(vl);
+    }
+
+    static inline VecType gather(VecType v, RVV_U16M8::VecType indices, size_t vl)
+    {
+        return __riscv_vrgatherei16(v, indices, vl);
+    }
+};
+
 #define CV_HAL_RVV_FLIP_C1(name, _Tps, RVV) \
 inline void flip_##name(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step, int src_width, int src_height, int flip_mode) { \
     for (int h = 0; h < src_height; h++) { \
         const _Tps* src_row = (const _Tps*)(src_data + src_step * h); \
-        _Tps* dst_row = (_Tps*)(dst_data + dst_step * (flip_mode < 0 ? (src_height - h) : (h + 1))); \
+        _Tps* dst_row = (_Tps*)(dst_data + dst_step * (flip_mode < 0 ? (src_height - 1 - h) : h)) + src_width; \
         int vl; \
         for (int w = 0; w < src_width; w += vl) { \
             vl = RVV::setvl(src_width - w); \
-            RVV::VecType indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
+            auto indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
             auto v = RVV::vload(src_row + w, vl); \
-            RVV::vstore(dst_row - w - vl, __riscv_vrgather(v, indices, vl), vl); \
+            RVV::vstore(dst_row - w - vl, RVV::gather(v, indices, vl), vl); \
         } \
     } \
 }
-CV_HAL_RVV_FLIP_C1(8UC1, uchar, RVV_U8M8)
-CV_HAL_RVV_FLIP_C1(16UC1, ushort, RVV_U16M8)
-CV_HAL_RVV_FLIP_C1(32UC1, unsigned, RVV_U32M8)
-CV_HAL_RVV_FLIP_C1(64UC1, uint64_t, RVV_U64M8)
+CV_HAL_RVV_FLIP_C1(8UC1, uchar, FlipC1<RVV_U8M8>)
+CV_HAL_RVV_FLIP_C1(16UC1, ushort, FlipC1<RVV_U16M8>)
+CV_HAL_RVV_FLIP_C1(32UC1, unsigned, FlipC1<RVV_U32M8>)
+CV_HAL_RVV_FLIP_C1(64UC1, uint64_t, FlipC1<RVV_U64M8>)
 
 #define CV_HAL_RVV_FLIP_INPLACE_C1(name, _Tps, RVV) \
 inline void flip_inplace_##name(uchar* data, size_t step, int width, int height, int flip_mode) { \
@@ -50,36 +67,36 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
     int h; \
     for (h = 0; h < new_height; h++) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
-        _Tps* row_end   = (_Tps*)(data + step * (flip_mode < 0 ? (height - h) : (h + 1))); \
+        _Tps* row_end   = (_Tps*)(data + step * (flip_mode < 0 ? (height - 1 - h) : h)) + width; \
         int vl; \
         for (int w = 0; w < new_width; w += vl) { \
             vl = RVV::setvl(new_width - w); \
-            RVV::VecType indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
+            auto indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
             auto v_left = RVV::vload(row_begin + w, vl); \
             auto v_right = RVV::vload(row_end - w - vl, vl); \
-            RVV::vstore(row_begin + w, __riscv_vrgather(v_right, indices, vl), vl); \
-            RVV::vstore(row_end - w - vl, __riscv_vrgather(v_left, indices, vl), vl); \
+            RVV::vstore(row_begin + w, RVV::gather(v_right, indices, vl), vl); \
+            RVV::vstore(row_end - w - vl, RVV::gather(v_left, indices, vl), vl); \
         } \
     } \
     if (flip_mode == -1 && new_height * 2 != height) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
-        _Tps* row_end   = (_Tps*)(data + step * (h + 1)); \
+        _Tps* row_end   = (_Tps*)(data + step * h) + width; \
         new_width /= 2; \
         int vl; \
         for (int w = 0; w < new_width; w += vl) { \
             vl = RVV::setvl(new_width - w); \
-            RVV::VecType indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
+            auto indices = __riscv_vrsub(RVV::vid(vl), vl - 1, vl); \
             auto v_left = RVV::vload(row_begin + w, vl); \
             auto v_right = RVV::vload(row_end - w - vl, vl); \
-            RVV::vstore(row_begin + w, __riscv_vrgather(v_right, indices, vl), vl); \
-            RVV::vstore(row_end - w - vl, __riscv_vrgather(v_left, indices, vl), vl); \
+            RVV::vstore(row_begin + w, RVV::gather(v_right, indices, vl), vl); \
+            RVV::vstore(row_end - w - vl, RVV::gather(v_left, indices, vl), vl); \
         } \
     } \
 }
-CV_HAL_RVV_FLIP_INPLACE_C1(8UC1, uchar, RVV_U8M8)
-CV_HAL_RVV_FLIP_INPLACE_C1(16UC1, ushort, RVV_U16M8)
-CV_HAL_RVV_FLIP_INPLACE_C1(32UC1, unsigned, RVV_U32M8)
-CV_HAL_RVV_FLIP_INPLACE_C1(64UC1, uint64_t, RVV_U64M8)
+CV_HAL_RVV_FLIP_INPLACE_C1(8UC1, uchar, FlipC1<RVV_U8M8>)
+CV_HAL_RVV_FLIP_INPLACE_C1(16UC1, ushort, FlipC1<RVV_U16M8>)
+CV_HAL_RVV_FLIP_INPLACE_C1(32UC1, unsigned, FlipC1<RVV_U32M8>)
+CV_HAL_RVV_FLIP_INPLACE_C1(64UC1, uint64_t, FlipC1<RVV_U64M8>)
 
 // Suppress warnings of "ignoring attributes applied to VecType after definition",
 // VecType is vuint8m2x3_t, vuint16m2x3_t, vuint32m2x3_t or vuint64m2x3_t
@@ -113,7 +130,7 @@ CV_HAL_RVV_FLIP_C3_TYPES(64)
 inline void flip_##name(const uchar* src_data, size_t src_step, uchar* dst_data, size_t dst_step, int src_width, int src_height, int flip_mode) { \
     for (int h = 0; h < src_height; h++) { \
         const _Tps* src_row = (const _Tps*)(src_data + src_step * h); \
-        _Tps* dst_row = (_Tps*)(dst_data + dst_step * (flip_mode < 0 ? (src_height - h) : (h + 1))); \
+        _Tps* dst_row = (_Tps*)(dst_data + dst_step * (flip_mode < 0 ? (src_height - 1 - h) : h)) + 3 * src_width; \
         int vl; \
         for (int w = 0; w < src_width; w += vl) { \
             vl = RVV::setvl(src_width - w); \
@@ -136,7 +153,7 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
     int h; \
     for (h = 0; h < new_height; h++) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
-        _Tps* row_end = (_Tps*)(data + step * (flip_mode < 0 ? (height - h) : (h + 1))); \
+        _Tps* row_end = (_Tps*)(data + step * (flip_mode < 0 ? (height - 1 - h) : h)) + 3 * width; \
         int vl; \
         for (int w = 0; w < new_width; w += vl) { \
             vl = RVV::setvl(new_width - w); \
@@ -151,7 +168,7 @@ inline void flip_inplace_##name(uchar* data, size_t step, int width, int height,
     } \
     if (flip_mode == -1 && new_height * 2 != height) { \
         _Tps* row_begin = (_Tps*)(data + step * h); \
-        _Tps* row_end   = (_Tps*)(data + step * (h + 1)); \
+        _Tps* row_end   = (_Tps*)(data + step * h) + 3 * width; \
         new_width /= 2; \
         int vl; \
         for (int w = 0; w < new_width; w += vl) { \
@@ -314,6 +331,43 @@ inline void flipXY(int esz,
     }
 }
 
+// Byte matrices may have addresses or row steps that are not aligned to the
+// wider storage type used by the specialized kernels. Preserve pixel byte
+// order without issuing unaligned wide vector loads or stores.
+static void flipUnaligned(int esz, const uchar* src_data, size_t src_step,
+                          int width, int height, uchar* dst_data, size_t dst_step,
+                          int flip_mode)
+{
+    if (src_data == dst_data)
+    {
+        const int rows = flip_mode < 0 ? (height + 1) / 2 : height;
+        for (int y = 0; y < rows; ++y)
+        {
+            const int dy = flip_mode < 0 ? height - 1 - y : y;
+            uchar* src_row = dst_data + static_cast<size_t>(y) * dst_step;
+            uchar* dst_row = dst_data + static_cast<size_t>(dy) * dst_step;
+            const int cols = y == dy ? width / 2 : width;
+            for (int x = 0; x < cols; ++x)
+            {
+                uchar* src = src_row + static_cast<size_t>(x) * esz;
+                uchar* dst = dst_row + static_cast<size_t>(width - 1 - x) * esz;
+                std::swap_ranges(src, src + esz, dst);
+            }
+        }
+    }
+    else
+    {
+        for (int y = 0; y < height; ++y)
+        {
+            const uchar* src_row = src_data + static_cast<size_t>(y) * src_step;
+            uchar* dst_row = dst_data + static_cast<size_t>(flip_mode < 0 ? height - 1 - y : y) * dst_step;
+            for (int x = 0; x < width; ++x)
+                std::memcpy(dst_row + static_cast<size_t>(width - 1 - x) * esz,
+                            src_row + static_cast<size_t>(x) * esz, esz);
+        }
+    }
+}
+
 } // namespace anonymous
 
 inline int flip_inplace(int esz, uchar* data, size_t step, int width, int height, int flip_mode) {
@@ -353,6 +407,21 @@ int flip(int src_type, const uchar* src_data, size_t src_step, int src_width, in
     int esz = CV_ELEM_SIZE(src_type);
     if (src_width < 0 || src_height < 0 || esz > 32)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
+
+    // Match the access width of the C1/C3 kernel selected by pixel size, not
+    // the channel depth: e.g. CV_8UC2 is dispatched to a 16-bit kernel.
+    const size_t alignment = esz == 2 || esz == 6 ? 2 :
+                             esz == 4 || esz == 12 ? 4 :
+                             esz == 8 || esz == 24 ? 8 : 1;
+    if (flip_mode != 0 &&
+        (reinterpret_cast<uintptr_t>(src_data) % alignment != 0 ||
+         reinterpret_cast<uintptr_t>(dst_data) % alignment != 0 ||
+         src_step % alignment != 0 || dst_step % alignment != 0))
+    {
+        flipUnaligned(esz, src_data, src_step, src_width, src_height,
+                      dst_data, dst_step, flip_mode);
+        return CV_HAL_ERROR_OK;
+    }
 
     if (src_data == dst_data) {
         return flip_inplace(esz, dst_data, dst_step, src_width, src_height, flip_mode);

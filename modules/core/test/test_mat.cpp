@@ -170,7 +170,7 @@ int Core_ReduceTest::checkOp( const Mat& src, int dstType, int opType, const Mat
         getMatTypeStr( dstType, dstTypeStr );
         const char* dimStr = dim == 0 ? "ROWS" : "COLS";
 
-        snprintf( msg, sizeof(msg), "bad accuracy with srcType = %s, dstType = %s, opType = %s, dim = %s",
+        snprintf( msg, sizeof(msg), "bad accuracy with srcType = %s, dstType = %s, opType = %s, dim = %s\n",
                 srcTypeStr.c_str(), dstTypeStr.c_str(), opTypeStr, dimStr );
         ts->printf( cvtest::TS::LOG, msg );
         return cvtest::TS::FAIL_BAD_ACCURACY;
@@ -1195,6 +1195,24 @@ TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }
 TEST(Core_Split, shape_operations) { Core_SplitTest test; test.safe_run(); }
 
+TEST(Core_Split, empty_std_array_output)
+{
+    std::array<Mat, 3> outputs = {
+        Mat::ones(2, 2, CV_8U),
+        Mat::ones(3, 1, CV_32F),
+        Mat::eye(2, 3, CV_64F)
+    };
+
+    for( size_t i = 0; i < outputs.size(); i++ )
+        ASSERT_FALSE(outputs[i].empty());
+
+    EXPECT_NO_THROW(split(Mat(), outputs));
+
+    EXPECT_EQ((size_t)3, outputs.size());
+    for( size_t i = 0; i < outputs.size(); i++ )
+        EXPECT_TRUE(outputs[i].empty());
+}
+
 
 TEST(Core_IOArray, submat_assignment)
 {
@@ -1434,6 +1452,49 @@ TEST(Core_Mat, copyNx1ToVector)
     ASSERT_PRED_FORMAT2(cvtest::MatComparator(0, 0), ref_dst16, cv::Mat_<ushort>(dst16));
 }
 
+typedef testing::TestWithParam<perf::MatType> Core_Mat_mask_8byte;
+
+// 8-byte elements: the mask has all-zero, all-set and mixed runs of pixels,
+// so every branch of the vectorized copyMask_<Vec2i> is used
+TEST_P(Core_Mat_mask_8byte, copyTo_setTo)
+{
+    int type = GetParam();
+    Mat mask(61, 127, CV_8UC1, Scalar(0));      // columns 0..39: nothing selected
+    mask.colRange(40, 80).setTo(255);           // columns 40..79: all selected
+    randu(mask.colRange(80, 127), 0, 2);        // columns 80..126: random 0/1
+
+    Mat src(mask.size(), type), dst0(mask.size(), type);
+    randu(src, 0, 100);
+    randu(dst0, 0, 100);
+    Mat value(1, 1, type, Scalar::all(3));
+
+    Mat expectedCopy = dst0.clone(), expectedSet = dst0.clone();
+    for (int y = 0; y < mask.rows; y++)
+    {
+        for (int x = 0; x < mask.cols; x++)
+        {
+            if (mask.at<uchar>(y, x))
+            {
+                memcpy(expectedCopy.ptr(y, x), src.ptr(y, x), src.elemSize());
+                memcpy(expectedSet.ptr(y, x), value.ptr(), src.elemSize());
+            }
+        }
+    }
+
+    Mat dst = dst0.clone();
+    src.copyTo(dst, mask);
+    EXPECT_EQ(0, cvtest::norm(dst, expectedCopy, NORM_INF));
+
+    dst = dst0.clone();
+    dst.setTo(Scalar::all(3), mask);
+    EXPECT_EQ(0, cvtest::norm(dst, expectedSet, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Core_Mat_mask_8byte, testing::Values(
+    perf::MatType(CV_64FC1),
+    perf::MatType(CV_16UC4)
+));
+
 TEST(Core_Mat, copyMakeBoderUndefinedBehavior)
 {
     Mat1b src(4, 4), dst;
@@ -1467,6 +1528,59 @@ TEST(Core_Matx, from_initializer_list)
     ASSERT_EQ( cvtest::norm(a, b, NORM_INF), 0.);
     Mat_<double> c({2, 2}, {10, 11, 12, 13});
     ASSERT_EQ( cvtest::norm(c, b, NORM_INF), 0.);
+}
+
+template<typename T, int m, int n>
+static void checkMatxL2Norms(const Matx<T, m, n>& src)
+{
+    long double expectedSquared = 0;
+    for (int i = 0; i < m * n; i++)
+    {
+        const long double value = src.val[i];
+        expectedSquared += value * value;
+    }
+    EXPECT_DOUBLE_EQ(static_cast<double>(expectedSquared), cv::norm(src, NORM_L2SQR));
+    EXPECT_DOUBLE_EQ(static_cast<double>(std::sqrt(expectedSquared)), cv::norm(src, NORM_L2));
+    EXPECT_DOUBLE_EQ(cv::norm(src), cv::norm(src, NORM_L2));
+}
+
+TEST(Core_Matx, norm_l2_integer_accumulation)
+{
+    checkMatxL2Norms(Matx<ushort, 1, 1>(USHRT_MAX));
+    checkMatxL2Norms(Vec3i(50000, -50000, 0));
+    checkMatxL2Norms(Matx<short, 2, 2>(SHRT_MIN, SHRT_MIN, SHRT_MIN, SHRT_MIN));
+    checkMatxL2Norms(Matx<int, 1, 5>(INT_MIN, INT_MAX, 1, -1, 0));
+}
+
+TEST(Core_Matx, norm_l2_float_range)
+{
+    const float scales[] = {1e20f, -1e20f, 1e-30f, -1e-30f};
+    for (size_t i = 0; i < sizeof(scales) / sizeof(scales[0]); i++)
+    {
+        const float value = scales[i];
+        checkMatxL2Norms(Vec3f(value, value, value));
+        checkMatxL2Norms(Matx<float, 2, 2>(value, -value, value, -value));
+        checkMatxL2Norms(Matx<float, 1, 5>(value, -value, 0, value, -value));
+    }
+}
+
+TEST(Core_Matx, norm_l1_integer_accumulation)
+{
+    EXPECT_DOUBLE_EQ(2.0 * INT_MAX, cv::norm(Vec2i(INT_MAX, -INT_MAX), NORM_L1));
+    EXPECT_DOUBLE_EQ(4.0 * INT_MAX,
+                    cv::norm(Matx<int, 2, 2>(INT_MAX, -INT_MAX, INT_MAX, -INT_MAX), NORM_L1));
+    EXPECT_DOUBLE_EQ(2.0 * INT_MAX + 2,
+                    cv::norm(Matx<int, 1, 5>(INT_MAX, -INT_MAX, 1, -1, 0), NORM_L1));
+}
+
+TEST(Core_Matx, norm_l1_float_accumulation)
+{
+    const float value = FLT_MAX / 2;
+    EXPECT_DOUBLE_EQ(3.0 * value, cv::norm(Vec3f(value, -value, value), NORM_L1));
+    EXPECT_DOUBLE_EQ(4.0 * value,
+                    cv::norm(Matx<float, 2, 2>(value, -value, value, -value), NORM_L1));
+    EXPECT_DOUBLE_EQ(4.0 * value,
+                    cv::norm(Matx<float, 1, 5>(value, -value, 0, value, -value), NORM_L1));
 }
 
 TEST(Core_Mat, regression_9507)

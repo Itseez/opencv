@@ -623,7 +623,7 @@ imread_( const String& filename, int flags, OutputArray mat,
 
     if( decoder->setScale( scale_denom ) > 1 ) // if decoder is JpegDecoder then decoder->setScale always returns 1
     {
-        resize( mat, mat, Size( size.width / scale_denom, size.height / scale_denom ), 0, 0, INTER_LINEAR_EXACT);
+        resize(mat, mat, Size(std::max(1, size.width / scale_denom), std::max(1, size.height / scale_denom)), 0, 0, INTER_LINEAR_EXACT);
     }
 
     /// optionally rotate the data if EXIF orientation flag says so
@@ -1267,6 +1267,8 @@ bool imwriteanimation(const String& filename, const Animation& animation, const 
 {
     CV_Assert(!animation.frames.empty());
     CV_Assert(animation.frames.size() == animation.durations.size());
+    CV_Check(params.size(), (params.size() & 1) == 0, "Encoding 'params' must be key-value pairs");
+    CV_CheckLE(params.size(), (size_t)(CV_IO_MAX_IMAGE_PARAMS*2), "");
     return imwriteanimation_(filename, animation, params);
 }
 
@@ -1299,6 +1301,8 @@ bool imencodeanimation(const String& ext, const Animation& animation, std::vecto
 {
     CV_Assert(!animation.frames.empty());
     CV_Assert(animation.frames.size() == animation.durations.size());
+    CV_Check(params.size(), (params.size() & 1) == 0, "Encoding 'params' must be key-value pairs");
+    CV_CheckLE(params.size(), (size_t)(CV_IO_MAX_IMAGE_PARAMS*2), "");
     return imencodeanimation_(ext, animation, buf, params);
 }
 
@@ -1428,7 +1432,7 @@ imdecode_( const Mat& buf, int flags, Mat& mat,
 
     if( decoder->setScale( scale_denom ) > 1 ) // if decoder is JpegDecoder then decoder->setScale always returns 1
     {
-        resize(mat, mat, Size( size.width / scale_denom, size.height / scale_denom ), 0, 0, INTER_LINEAR_EXACT);
+        resize(mat, mat, Size(std::max(1, size.width / scale_denom), std::max(1, size.height / scale_denom)), 0, 0, INTER_LINEAR_EXACT);
     }
 
     /// optionally rotate the data if EXIF' orientation flag says so

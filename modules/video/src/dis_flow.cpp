@@ -259,6 +259,11 @@ void DISOpticalFlowImpl::prepareBuffers(Mat &I0, Mat &I1, Mat &flow, bool use_fl
         initial_Ux.resize(coarsest_scale + 1);
         initial_Uy.resize(coarsest_scale + 1);
     }
+    else
+    {
+        initial_Ux.clear();
+        initial_Uy.clear();
+    }
 
     int fraction = 1;
     int cur_rows = 0, cur_cols = 0;
@@ -818,10 +823,12 @@ void DISOpticalFlowImpl::PatchInverseSearch_ParBody::operator()(const Range &ran
     int i, j, dir;
     int start_is, end_is, start_js, end_js;
     int start_i, start_j;
-    float i_lower_limit = bsz - psz + 1.0f;
-    float i_upper_limit = bsz + dis->h - 1.0f;
-    float j_lower_limit = bsz - psz + 1.0f;
-    float j_upper_limit = bsz + dis->w - 1.0f;
+    // Clamp so the psz+1 (bilinear) read stays inside the padded I1_ext buffer even when
+    // psz > bsz; unchanged for psz <= bsz (the common case). See #20185.
+    float i_lower_limit = std::max(bsz - psz + 1.0f, 0.0f);
+    float i_upper_limit = std::min(bsz + dis->h - 1.0f, dis->h + 2.0f * bsz - 1.0f - psz);
+    float j_lower_limit = std::max(bsz - psz + 1.0f, 0.0f);
+    float j_upper_limit = std::min(bsz + dis->w - 1.0f, dis->w + 2.0f * bsz - 1.0f - psz);
     float dUx, dUy, i_I1, j_I1, w00, w01, w10, w11, dx, dy;
 
 #define INIT_BILINEAR_WEIGHTS(Ux, Uy) \
@@ -1538,12 +1545,18 @@ void DISOpticalFlowImpl::collectGarbage()
     I0ys.clear();
     Ux.clear();
     Uy.clear();
+    initial_Ux.clear();
+    initial_Uy.clear();
     U.release();
     Sx.release();
     Sy.release();
+    I0x_buf.release();
+    I0y_buf.release();
     I0xx_buf.release();
     I0yy_buf.release();
     I0xy_buf.release();
+    I0x_buf_aux.release();
+    I0y_buf_aux.release();
     I0xx_buf_aux.release();
     I0yy_buf_aux.release();
     I0xy_buf_aux.release();
@@ -1555,18 +1568,22 @@ void DISOpticalFlowImpl::collectGarbage()
     u_I0xs.clear();
     u_I0ys.clear();
     u_U.clear();
+    u_initial_U.clear();
     u_S.release();
+    u_I0x_buf.release();
+    u_I0y_buf.release();
     u_I0xx_buf.release();
     u_I0yy_buf.release();
     u_I0xy_buf.release();
+    u_I0x_buf_aux.release();
+    u_I0y_buf_aux.release();
     u_I0xx_buf_aux.release();
     u_I0yy_buf_aux.release();
     u_I0xy_buf_aux.release();
 #endif
 
-    for (int i = finest_scale; i <= coarsest_scale; i++)
+    for (size_t i = 0; i < variational_refinement_processors.size(); i++)
         variational_refinement_processors[i]->collectGarbage();
-    variational_refinement_processors.clear();
 }
 
 Ptr<DISOpticalFlow> DISOpticalFlow::create(int preset)

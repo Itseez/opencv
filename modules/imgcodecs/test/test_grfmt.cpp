@@ -565,6 +565,25 @@ TEST(Imgcodecs_Pam, read_write)
     remove(writefile_no_param.c_str());
 }
 
+// PAM files written without IMWRITE_PAM_TUPLETYPE have no TUPLTYPE line;
+// the reader must still accept 4-channel and 16-bit ones
+TEST(Imgcodecs_Pam, read_write_without_tupltype)
+{
+    for (int type : {CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4})
+    {
+        Mat img(4, 5, type);
+        randu(img, 0, CV_MAT_DEPTH(type) == CV_8U ? 256 : 65536);
+
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", img, buf)) << typeToString(type);
+        Mat decoded = imdecode(buf, IMREAD_UNCHANGED);
+
+        ASSERT_FALSE(decoded.empty()) << typeToString(type);
+        EXPECT_EQ(type, decoded.type());
+        EXPECT_EQ(0, cvtest::norm(img, decoded, NORM_INF)) << typeToString(type);
+    }
+}
+
 // Regression test: a 2-channel (GRAYSCALE_ALPHA) PAM decoded as single channel
 // used to overflow the output row in basic_conversion() (3 bytes written per
 // source pixel into a 1-channel row). Verify it decodes safely and correctly.
@@ -598,6 +617,51 @@ TEST(Imgcodecs_Pam, decode_graya_as_gray)
 #endif
 
 #ifdef HAVE_IMGCODEC_PFM
+typedef testing::TestWithParam<tuple<int, int> > Imgcodecs_Pfm_ReadMode;
+
+TEST_P(Imgcodecs_Pfm_ReadMode, channel_conversion)
+{
+    const int channels = get<0>(GetParam());
+    const int flags = get<1>(GetParam());
+    Mat image(3, 5, CV_MAKETYPE(CV_32F, channels));
+    RNG& rng = theRNG();
+    rng.fill(image, RNG::UNIFORM, 0, 255);
+
+    const int outputChannels = flags == IMREAD_UNCHANGED || (flags & IMREAD_ANYCOLOR)
+        ? channels : (flags & (IMREAD_COLOR | IMREAD_COLOR_RGB)) ? 3 : 1;
+    const int outputDepth = flags == IMREAD_UNCHANGED || (flags & IMREAD_ANYDEPTH)
+        ? CV_32F : CV_8U;
+    Mat expected;
+    if (channels == 3 && outputChannels == 1)
+        cvtColor(image, expected, COLOR_BGR2GRAY);
+    else if (channels == 1 && outputChannels == 3)
+        cvtColor(image, expected, COLOR_GRAY2BGR);
+    else if (channels == 3 && flags != IMREAD_UNCHANGED && (flags & IMREAD_COLOR_RGB))
+        cvtColor(image, expected, COLOR_BGR2RGB);
+    else
+        image.copyTo(expected);
+    expected.convertTo(expected, outputDepth);
+
+    vector<uchar> encoded;
+    ASSERT_TRUE(imencode(".pfm", image, encoded));
+    Mat decoded(expected.size(), expected.type());
+    const uchar* originalData = decoded.data;
+    Mat result = imdecode(encoded, flags, &decoded);
+    EXPECT_EQ(originalData, decoded.data);
+    EXPECT_EQ(decoded.data, result.data);
+
+    ASSERT_FALSE(decoded.empty());
+    ASSERT_EQ(expected.type(), decoded.type());
+    ASSERT_EQ(expected.size(), decoded.size());
+    EXPECT_EQ(0, cvtest::norm(expected, decoded, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(All, Imgcodecs_Pfm_ReadMode, testing::Combine(
+    testing::Values(1, 3),
+    testing::Values(IMREAD_UNCHANGED, IMREAD_GRAYSCALE, IMREAD_COLOR, IMREAD_COLOR_RGB,
+                    IMREAD_ANYDEPTH | IMREAD_GRAYSCALE, IMREAD_ANYDEPTH | IMREAD_COLOR,
+                    IMREAD_ANYDEPTH | IMREAD_COLOR_RGB, IMREAD_ANYDEPTH | IMREAD_ANYCOLOR)));
+
 TEST(Imgcodecs_Pfm, read_write)
 {
   Mat img = imread(findDataFile("readwrite/lena.pam"));

@@ -2645,6 +2645,39 @@ TEST(Core_SolveCubic, regression_27748)
     }
 }
 
+TEST(Core_SolveCubic, regression_30790)
+{
+    {
+        const std::vector<double> coeffs{1., -2., -15., 36.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -4., 1e-8);
+        EXPECT_NEAR(roots[1], 3., 1e-8);
+    }
+
+    {
+        const std::vector<double> coeffs{1., 13., 56., 80.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -5., 1e-8);
+        EXPECT_NEAR(roots[1], -4., 1e-8);
+    }
+
+    {
+        const std::vector<double> coeffs{2., -4., -30., 72.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -4., 1e-8);
+        EXPECT_NEAR(roots[1], 3., 1e-8);
+    }
+}
+
 TEST(Core_SolvePoly, regression_5599)
 {
     // x^4 - x^2 = 0, roots: 1, -1, 0, 0
@@ -2691,6 +2724,132 @@ TEST(Core_SolvePoly, regression_23644)
     ASSERT_EQ(CV_32FC2, r.type());
     checkRoot<float>(r, 3, 0);
     checkRoot<float>(r, -1, 0);
+}
+
+static void checkQuadraticRoots(const Mat& roots, int depth, double constant, double leading = 1)
+{
+    ASSERT_EQ(Size(1, 2), roots.size());
+    ASSERT_EQ(CV_MAKETYPE(depth, 2), roots.type());
+    Mat roots64;
+    roots.convertTo(roots64, CV_64F);
+    complex_type actual[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        const Vec2d value = roots64.at<Vec2d>(i);
+        ASSERT_TRUE(std::isfinite(value[0])) << roots;
+        ASSERT_TRUE(std::isfinite(value[1])) << roots;
+        actual[i] = complex_type(value[0], value[1]);
+    }
+
+    const double tolerance = depth == CV_32F ? 1e-6 : 1e-12;
+    const double radius = std::sqrt(std::abs(constant) / leading);
+    const complex_type expected = constant < 0 ? complex_type(radius, 0) : complex_type(0, radius);
+    const double rootTolerance = tolerance * std::max(1.0, radius);
+    const bool direct = std::abs(actual[0] - expected) <= rootTolerance &&
+                        std::abs(actual[1] + expected) <= rootTolerance;
+    const bool swapped = std::abs(actual[1] - expected) <= rootTolerance &&
+                         std::abs(actual[0] + expected) <= rootTolerance;
+    ASSERT_TRUE(direct || swapped) << roots;
+
+    for (int i = 0; i < 2; ++i)
+    {
+        const complex_type z = actual[i];
+        const double magnitude = std::abs(z);
+        const double denominator = std::abs(constant) + leading * magnitude * magnitude;
+        ASSERT_TRUE(std::isfinite(denominator));
+        ASSERT_GT(denominator, 0);
+        EXPECT_LE(std::abs(leading * z * z + constant) / denominator, tolerance);
+    }
+}
+
+typedef testing::TestWithParam<std::tuple<MatDepth, int, double, int, bool> > Core_SolvePolyScaling;
+
+TEST_P(Core_SolvePolyScaling, coefficient_scale_invariance)
+{
+    const int depth = std::get<0>(GetParam());
+    const int channels = std::get<1>(GetParam());
+    const double scale = std::get<2>(GetParam());
+    const int constant = std::get<3>(GetParam());
+    const bool column = std::get<4>(GetParam());
+    Mat coeffs64 = Mat::zeros(column ? 3 : 1, column ? 1 : 3, CV_MAKETYPE(CV_64F, channels));
+    double* values = coeffs64.ptr<double>();
+    values[0] = constant * scale;
+    values[2 * channels] = scale;
+    if (channels == 2)
+    {
+        values[1] = constant * scale;
+        values[5] = scale;
+    }
+    Mat coeffs;
+    coeffs64.convertTo(coeffs, depth);
+    Mat components;
+    coeffs.reshape(1, 1).convertTo(components, CV_64F);
+    ASSERT_TRUE(checkRange(components));
+    ASSERT_NE(0, components.at<double>(0));
+    ASSERT_NE(0, components.at<double>(2 * channels));
+    const Mat original = coeffs.clone();
+
+    Mat roots;
+    const double error = solvePoly(coeffs, roots);
+    EXPECT_TRUE(std::isfinite(error)) << error;
+    EXPECT_EQ(0, cvtest::norm(coeffs, original, NORM_INF));
+    checkQuadraticRoots(roots, depth, constant);
+}
+
+INSTANTIATE_TEST_CASE_P(Float, Core_SolvePolyScaling, testing::Combine(
+    testing::Values(CV_32F), testing::Values(1, 2),
+    testing::Values(1., -1., 1e-20, 1e20), testing::Values(-1, 1), testing::Bool()));
+
+INSTANTIATE_TEST_CASE_P(Double, Core_SolvePolyScaling, testing::Combine(
+    testing::Values(CV_64F), testing::Values(1, 2),
+    testing::Values(1., -1., 1e-20, 1e20, 1e-200, 1e200),
+    testing::Values(-1, 1), testing::Bool()));
+
+TEST(Core_SolvePoly, small_nonzero_leading_coefficient)
+{
+    Mat coeffs = (Mat_<double>(1, 3) << -1, 0, 1e-20);
+    const Mat original = coeffs.clone();
+    Mat roots;
+    const double error = solvePoly(coeffs, roots);
+    EXPECT_TRUE(std::isfinite(error)) << error;
+    EXPECT_EQ(0, cvtest::norm(coeffs, original, NORM_INF));
+    checkQuadraticRoots(roots, CV_64F, -1, 1e-20);
+}
+
+TEST(Core_SolvePoly, zero_leading_coefficient)
+{
+    Mat coeffs = (Mat_<double>(1, 3) << -1, 1, 0);
+    const Mat original = coeffs.clone();
+    Mat roots;
+    const double error = solvePoly(coeffs, roots);
+    EXPECT_TRUE(std::isfinite(error)) << error;
+    EXPECT_EQ(0, cvtest::norm(coeffs, original, NORM_INF));
+    ASSERT_EQ(Size(1, 2), roots.size());
+    ASSERT_EQ(CV_64FC2, roots.type());
+    EXPECT_EQ(Vec2d(1, 0), roots.at<Vec2d>(0));
+    EXPECT_EQ(Vec2d(0, 0), roots.at<Vec2d>(1));
+}
+
+TEST(Core_SolvePoly, invalid_coefficient_representation)
+{
+    Mat roots;
+    EXPECT_THROW(solvePoly(Mat::ones(2, 2, CV_64F), roots), cv::Exception);
+    EXPECT_THROW(solvePoly(Mat::ones(1, 3, CV_32S), roots), cv::Exception);
+    EXPECT_THROW(solvePoly(Mat::ones(1, 3, CV_64FC3), roots), cv::Exception);
+}
+
+TEST(Core_SolvePoly, subnormal_coefficient_scale)
+{
+    const double scale = std::ldexp(1.0, -1050);
+    if (scale == 0)
+        throw SkipTestException("Subnormal double coefficients are unavailable");
+    Mat coeffs = (Mat_<double>(1, 3) << -scale, 0, scale);
+    const Mat original = coeffs.clone();
+    Mat roots;
+    const double error = solvePoly(coeffs, roots);
+    EXPECT_TRUE(std::isfinite(error)) << error;
+    EXPECT_EQ(0, cvtest::norm(coeffs, original, NORM_INF));
+    checkQuadraticRoots(roots, CV_64F, -1);
 }
 
 TEST(Core_SolvePoly, degree_2_polynomials)
@@ -3043,6 +3202,37 @@ TEST(Core_CrossProduct, accuracy) { Core_CrossProductTest test; test.safe_run();
 TEST(Core_Determinant, accuracy) { Core_DetTest test; test.safe_run(); }
 TEST(Core_DotProduct, accuracy) { Core_DotProductTest test; test.safe_run(); }
 TEST(Core_GEMM, accuracy) { Core_GEMMTest test; test.safe_run(); }
+
+TEST(Core_GEMM, inplace_complex)
+{
+    const Mat a64 = (Mat_<Vec2d>(2, 2) << Vec2d(1, 2), Vec2d(2, -1),
+                                        Vec2d(-3, 1), Vec2d(4, 2));
+    const Mat b64 = (Mat_<Vec2d>(2, 2) << Vec2d(3, 4), Vec2d(-2, 1),
+                                        Vec2d(1, -3), Vec2d(2, 5));
+    const Mat expected64 = (Mat_<Vec2d>(2, 2) << Vec2d(-6, 3), Vec2d(5, 5),
+                                               Vec2d(-3, -19), Vec2d(3, 19));
+    const int types[] = {CV_32FC2, CV_64FC2};
+    for (int i = 0; i < 2; ++i)
+    {
+        SCOPED_TRACE(types[i]);
+        Mat a, b, expected, actual;
+        a64.convertTo(a, types[i]);
+        b64.convertTo(b, types[i]);
+        expected64.convertTo(expected, types[i]);
+
+        gemm(a, b, 1, Mat(), 0, actual);
+        EXPECT_EQ(0., cvtest::norm(actual, expected, NORM_INF)) << "out-of-place";
+
+        Mat aliasA = a.clone();
+        gemm(aliasA, b, 1, Mat(), 0, aliasA);
+        EXPECT_EQ(0., cvtest::norm(aliasA, expected, NORM_INF)) << "destination aliases A";
+
+        Mat aliasB = b.clone();
+        gemm(a, aliasB, 1, Mat(), 0, aliasB);
+        EXPECT_EQ(0., cvtest::norm(aliasB, expected, NORM_INF)) << "destination aliases B";
+    }
+}
+
 TEST(Core_Invert, accuracy) { Core_InvertTest test; test.safe_run(); }
 TEST(Core_Mahalanobis, accuracy) { Core_MahalanobisTest test; test.safe_run(); }
 TEST(Core_MulTransposed, accuracy) { Core_MulTransposedTest test; test.safe_run(); }
@@ -3338,6 +3528,40 @@ TEST(CovariationMatrixVectorOfMatWithMean, accuracy)
     cv::absdiff(goldMean, actualMean.reshape(0,1), meanDiff);
     cv::Scalar sDiff = cv::sum(meanDiff);
     ASSERT_EQ(sDiff.dot(sDiff), 0.0);
+}
+
+TEST(CovariationMatrixVectorOfMatWithMean, non_contiguous_mean)
+{
+    std::vector<cv::Mat> samples;
+    samples.push_back((cv::Mat_<float>(2, 2) << 1, 2, 3, 4));
+    samples.push_back((cv::Mat_<float>(2, 2) << 2, 4, 6, 8));
+    samples.push_back((cv::Mat_<float>(2, 2) << 3, 6, 9, 12));
+
+    const float sentinel0 = 12345.0f;
+    const float sentinel1 = -12345.0f;
+    cv::Mat meanStorage = (cv::Mat_<float>(2, 3) <<
+        10, 20, sentinel0,
+        30, 40, sentinel1);
+    cv::Mat meanROI = meanStorage(cv::Rect(0, 0, 2, 2));
+    cv::Mat expectedMean = meanROI.clone();
+    cv::Mat continuousMean = expectedMean.clone();
+    ASSERT_TRUE(continuousMean.isContinuous());
+    ASSERT_FALSE(meanROI.isContinuous());
+    ASSERT_EQ(0, cvtest::norm(expectedMean, meanROI, cv::NORM_INF));
+
+    const int flags = cv::COVAR_ROWS | cv::COVAR_USE_AVG;
+    cv::Mat covContinuous, covROI, covPointer;
+    ASSERT_NO_THROW(cv::calcCovarMatrix(samples, covContinuous, continuousMean, flags, CV_32F));
+    ASSERT_NO_THROW(cv::calcCovarMatrix(&samples[0], static_cast<int>(samples.size()),
+                                       covPointer, meanROI, flags, CV_32F));
+    ASSERT_NO_THROW(cv::calcCovarMatrix(samples, covROI, meanROI, flags, CV_32F));
+
+    EXPECT_EQ(0, cvtest::norm(covContinuous, covROI, cv::NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(covPointer, covROI, cv::NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(expectedMean, continuousMean, cv::NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(expectedMean, meanROI, cv::NORM_INF));
+    EXPECT_EQ(sentinel0, meanStorage.at<float>(0, 2));
+    EXPECT_EQ(sentinel1, meanStorage.at<float>(1, 2));
 }
 
 TEST(Core_Pow, special)
@@ -4487,6 +4711,142 @@ testing::Values(
                       INT_MAX, INT_MAX, INT_MAX,
                       INT_MIN)
 ));
+
+///////////////////////////////////////////////////////////////////////////////////////////
+
+typedef testing::TestWithParam<MatDepth> Core_PatchNaNs;
+
+static float randomNanFlt(RNG& rng)
+{
+    uint32_t r = rng.next();
+    Cv32suf v;
+    v.u = r;
+    // set the exponent and one mantissa bit to get a NaN (and not an infinity)
+    v.u = v.u | 0x7f800001;
+    return v.f;
+}
+
+static double randomNanDbl(RNG& rng)
+{
+    uint32_t r0 = rng.next();
+    uint32_t r1 = rng.next();
+    Cv64suf v;
+    v.u = (uint64_t(r0) << 32) | uint64_t(r1);
+    // set the exponent and one mantissa bit to get a NaN (and not an infinity)
+    v.u = v.u | 0x7ff0000000000001;
+    return v.f;
+}
+
+static void fillReferenceWithNans(cv::RNG& rng, const Size& sz, int type, double val, cv::Mat& in, cv::Mat& gold)
+{
+    in.create(sz, type);
+    gold.create(sz, type);
+
+    for( int i = 0; i < in.rows; i++ )
+    {
+        for( int j = 0; j < in.cols; j++ )
+        {
+            if (CV_MAT_DEPTH(type) == CV_64F)
+            {
+                switch( rng.uniform(0, 4) )
+                {
+                    case 0:
+                        in.at<double>(i, j) = randomNanDbl(rng);
+                        gold.at<double>(i, j) = val;
+                        break;
+                    case 1:
+                        in.at<double>(i, j) = std::numeric_limits<double>::infinity();
+                        gold.at<double>(i, j) =  in.at<double>(i, j);
+                        break;
+                    case 2:
+                        in.at<double>(i, j) = -std::numeric_limits<double>::infinity();
+                        gold.at<double>(i, j) = in.at<double>(i, j);
+                        break;
+
+                    default:
+                        in.at<double>(i, j) = rng.uniform(-100.0, 100.0);
+                        gold.at<double>(i, j) = in.at<double>(i, j);
+                        break;
+                }
+            }
+            if (CV_MAT_DEPTH(type) == CV_32F)
+            {
+                switch( rng.uniform(0, 4) )
+                {
+                    case 0:
+                        in.at<float>(i, j) = randomNanFlt(rng);
+                        gold.at<float>(i, j) = static_cast<float>(val);
+                        break;
+                    case 1:
+                        in.at<float>(i, j) = std::numeric_limits<float>::infinity();
+                        gold.at<float>(i, j) =  in.at<float>(i, j);
+                        break;
+                    case 2:
+                        in.at<float>(i, j) = -std::numeric_limits<float>::infinity();
+                        gold.at<float>(i, j) = in.at<float>(i, j);
+                        break;
+
+                    default:
+                        in.at<float>(i, j) = rng.uniform(-100.0f, 100.0f);
+                        gold.at<float>(i, j) = in.at<float>(i, j);
+                        break;
+                }
+            }
+        }
+    }
+}
+
+TEST_P(Core_PatchNaNs, accuracy)
+{
+    const int depth = GetParam();
+    cv::Mat in, out, gold;
+    fillReferenceWithNans(theRNG(), cv::Size(127, 71), CV_MAKE_TYPE(depth, 1), 142., in, gold);
+    cv::patchNaNs(in, 142.);
+    // bit-exact check independant from
+    cv::Mat in_bin(in.rows, static_cast<int>(in.cols*in.elemSize()), CV_8UC1, in.data);
+    cv::Mat gold_bin(gold.rows, static_cast<int>(gold.cols*gold.elemSize()), CV_8UC1, gold.data);
+    EXPECT_EQ(0, cvtest::norm(gold_bin, in_bin, cv::NORM_INF));
+}
+
+TEST(Core_PatchNaNs_UnsupportedDepth, accuracy)
+{
+    Mat src(3, 3, CV_16F);
+    EXPECT_THROW(patchNaNs(src, 0), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/* */, Core_PatchNaNs, testing::Values(CV_32F, CV_64F));
+
+typedef testing::TestWithParam<std::tuple<MatDepth, double> > Core_Pow_NonIntegerPower;
+
+TEST_P(Core_Pow_NonIntegerPower, integer_depths)
+{
+    const int depth = std::get<0>(GetParam());
+    const double power = std::get<1>(GetParam());
+
+    Mat src64f(1, 100, CV_64F), src;
+    randu(src64f, 0, 100);
+    src64f.convertTo(src, depth);
+
+    // dst is a view on the start of a larger buffer: anything written past
+    // the end of dst would change the rest of the buffer.
+    Mat guard(1, 1000, depth, Scalar(7));
+    Mat dst = guard.colRange(0, src.cols);
+    cv::pow(src, power, dst);
+
+    ASSERT_EQ(guard.data, dst.data) << "dst must not be reallocated";
+    EXPECT_EQ(0, cvtest::norm(guard.colRange(src.cols, guard.cols), Mat(1, guard.cols - src.cols, depth, Scalar(7)), NORM_INF));
+
+    // Reference: the same power computed in double precision, then rounded to depth.
+    Mat srcRef, ref64f, ref;
+    src.convertTo(srcRef, CV_64F);
+    cv::pow(srcRef, power, ref64f);
+    ref64f.convertTo(ref, depth);
+    EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), 1);
+}
+
+INSTANTIATE_TEST_CASE_P(/* */, Core_Pow_NonIntegerPower, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S),
+    testing::Values(0.5, 1.5, 1.0/3)));
 
 }} // namespace
 /* End of file. */

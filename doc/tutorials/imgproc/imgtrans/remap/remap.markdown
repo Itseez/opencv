@@ -38,7 +38,7 @@ Theory
 -   Let's think in a quick example. Imagine that we have an image \f$I\f$ and, say, we want to do a
     remap such that:
 
-    \f[h(x,y) = (I.cols - x, y )\f]
+    \f[h(x,y) = (I.cols - 1 - x, y )\f]
 
     What would happen? It is easily seen that the image would flip in the \f$x\f$ direction. For
     instance, consider the input image:
@@ -157,9 +157,9 @@ Explanation
         \f[h(i,j) = ( 2 \times i - src.cols/2  + 0.5, 2 \times j - src.rows/2  + 0.5)\f]
         for all pairs \f$(i,j)\f$ such that: \f$\dfrac{src.cols}{4}<i<\dfrac{3 \cdot src.cols}{4}\f$ and
         \f$\dfrac{src.rows}{4}<j<\dfrac{3 \cdot src.rows}{4}\f$
-    -#  Turn the image upside down: \f$h( i, j ) = (i, src.rows - j)\f$
-    -#  Reflect the image from left to right: \f$h(i,j) = ( src.cols - i, j )\f$
-    -#  Combination of b and c: \f$h(i,j) = ( src.cols - i, src.rows - j )\f$
+    -#  Turn the image upside down: \f$h( i, j ) = (i, src.rows - 1 - j)\f$
+    -#  Reflect the image from left to right: \f$h(i,j) = ( src.cols - 1 - i, j )\f$
+    -#  Combination of b and c: \f$h(i,j) = ( src.cols - 1 - i, src.rows - 1 - j )\f$
 
 This is expressed in the following snippet. Here, *map_x* represents the first coordinate of
 *h(i,j)* and *map_y* the second coordinate.

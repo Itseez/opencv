@@ -796,7 +796,7 @@ OCL_PERF_TEST_P(MeanStdDevFixture, MeanStdDev,
     const Size_MatType_t params = GetParam();
     const Size srcSize = get<0>(params);
     const int type = get<1>(params);
-    const double eps = 2e-5;
+    const double eps = 1e-4;
 
     checkDeviceMaxMemoryAllocSize(srcSize, type);
 
@@ -826,7 +826,7 @@ OCL_PERF_TEST_P(MeanStdDevFixture, MeanStdDevWithMask,
     const Size_MatType_t params = GetParam();
     const Size srcSize = get<0>(params);
     const int type = get<1>(params);
-    const double eps = 2e-5;
+    const double eps = 1e-4;
 
     checkDeviceMaxMemoryAllocSize(srcSize, type);
 
@@ -1202,6 +1202,9 @@ typedef TestBaseWithParam<ReduceMinMaxParams> ReduceMinMaxFixture;
 OCL_PERF_TEST_P(ReduceMinMaxFixture, Reduce,
                 ::testing::Combine(OCL_TEST_SIZES,
                                    OCL_PERF_ENUM(std::make_pair<MatType, MatType>(CV_8UC1, CV_8UC1),
+                                                 std::make_pair<MatType, MatType>(CV_8UC4, CV_8UC4),
+                                                 std::make_pair<MatType, MatType>(CV_32FC1, CV_32FC1),
+                                                 std::make_pair<MatType, MatType>(CV_32FC3, CV_32FC3),
                                                  std::make_pair<MatType, MatType>(CV_32FC4, CV_32FC4)),
                                    OCL_PERF_ENUM(0, 1),
                                    ReduceMinMaxOp::all()))

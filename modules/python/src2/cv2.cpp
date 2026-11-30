@@ -115,7 +115,7 @@ static PyMethodDef special_methods[] = {
 #ifdef HAVE_OPENCV_HIGHGUI
   {"createTrackbar", (PyCFunction)pycvCreateTrackbar, METH_VARARGS, "createTrackbar(trackbarName, windowName, value, count, onChange) -> None"},
   {"createButton", CV_PY_FN_WITH_KW(pycvCreateButton), "createButton(buttonName, onChange [, userData, buttonType, initialButtonState]) -> None"},
-  {"setMouseCallback", CV_PY_FN_WITH_KW(pycvSetMouseCallback), "setMouseCallback(windowName, onMouse [, param]) -> None"},
+  {"setMouseCallback", CV_PY_FN_WITH_KW(pycvSetMouseCallback), "setMouseCallback(window_name, on_mouse [, param]) -> None"},
 #endif
 #ifdef HAVE_OPENCV_DNN
   {"dnn_registerLayer", CV_PY_FN_WITH_KW(pyopencv_cv_dnn_registerLayer), "registerLayer(type, class) -> None"},
@@ -255,9 +255,18 @@ static bool init_submodule(PyObject * root, const char * name, PyMethodDef * met
     }
     // populate module's dict
     PyObject * d = PyModule_GetDict(submodule);
+    PySafeObject module_name(PyString_FromString(name));
+    if (!module_name)
+    {
+        return false;
+    }
     for (PyMethodDef * m = methods; m->ml_name != NULL; ++m)
     {
-        PyObject * method_obj = PyCFunction_NewEx(m, NULL, NULL);
+        PyObject * method_obj = PyCFunction_NewEx(m, NULL, module_name);
+        if (!method_obj)
+        {
+            return false;
+        }
         if (PyDict_SetItemString(d, m->ml_name, method_obj) < 0)
         {
             PyErr_Format(PyExc_ImportError,

@@ -236,8 +236,10 @@ bool TiffDecoder::checkSignature( const String& signature ) const
 
 int TiffDecoder::normalizeChannelsNumber(int channels) const
 {
-    CV_Check(channels, channels >= 1 && channels <= 4, "Unsupported number of channels");
-    return channels;
+    CV_Check(channels, channels >= 1, "Unsupported number of channels");
+    // TIFFs may have >4 samples per pixel (CMYK, CMYK + alpha, ...); libtiff's RGBA
+    // reader collapses them to 4 channels, so clamp instead of rejecting.
+    return std::min(channels, 4);
 }
 
 ImageDecoder TiffDecoder::newDecoder() const
@@ -383,7 +385,7 @@ bool TiffDecoder::readHeader()
 
             if( bpp > 8 &&
                ((photometric > 2) ||
-                (ncn != 1 && ncn != 3 && ncn != 4)))
+                (ncn != 1 && (ncn != 2 || !isGrayScale) && ncn != 3 && ncn != 4)))
                 bpp = 8;
 
             uint16_t sample_format = SAMPLEFORMAT_UINT;
@@ -677,6 +679,80 @@ static void _unpack14To16(const uchar* src, const uchar* srcEnd, ushort* dst, us
 }
 //end _unpack14To16()
 
+// Reads one strip (or tile) per sample and interleaves the planes, so that the
+// conversion code below sees the same pixel layout as for PLANARCONFIG_CONTIG.
+// Packed 10/12/14-bit planes are unpacked here, per plane row.
+static void readSeparatePlanesBand(TIFF* tif, int band_x, int band_y, int rows,
+                                   bool is_tiled, uint32_t tile_width, uint16_t ncn,
+                                   uint16_t bpp, int dst_bpp, uchar* dst,
+                                   size_t dst_bytes_per_row, uchar* plane_buffer,
+                                   size_t plane_buffer_size, size_t plane_bytes_per_row,
+                                   ushort* plane_row_unpacked)
+{
+    constexpr const int bitsPerByte = 8;
+    const bool needsUnpacking = bpp < dst_bpp;
+    const int elem_bytes = (needsUnpacking ? dst_bpp : (int)bpp) / bitsPerByte;
+    for (uint16_t sample = 0; sample < ncn; sample++)
+    {
+        if (is_tiled)
+        {
+            const uint32_t tile = TIFFComputeTile(tif, band_x, band_y, 0, sample);
+            CV_TIFF_CHECK_CALL((int)TIFFReadEncodedTile(
+                    tif, tile, plane_buffer, plane_buffer_size) >= 0);
+        }
+        else
+        {
+            const uint32_t strip = TIFFComputeStrip(tif, band_y, sample);
+            CV_TIFF_CHECK_CALL((int)TIFFReadEncodedStrip(
+                    tif, strip, plane_buffer, plane_buffer_size) >= 0);
+        }
+        for (int row = 0; row < rows; row++)
+        {
+            const uchar* src_row = plane_buffer + row * plane_bytes_per_row;
+            if (needsUnpacking)
+            {
+                if (bpp == 10)
+                    _unpack10To16(src_row, src_row + plane_bytes_per_row,
+                                  plane_row_unpacked,
+                                  plane_row_unpacked + tile_width, tile_width);
+                else if (bpp == 12)
+                    _unpack12To16(src_row, src_row + plane_bytes_per_row,
+                                  plane_row_unpacked,
+                                  plane_row_unpacked + tile_width, tile_width);
+                else if (bpp == 14)
+                    _unpack14To16(src_row, src_row + plane_bytes_per_row,
+                                  plane_row_unpacked,
+                                  plane_row_unpacked + tile_width, tile_width);
+                src_row = (const uchar*)plane_row_unpacked;
+            }
+            uchar* dst_row = dst + row * dst_bytes_per_row;
+            if (elem_bytes == 2)
+            {
+                const ushort* s = (const ushort*)src_row;
+                ushort* d = (ushort*)dst_row;
+                for (uint32_t j = 0; j < tile_width; j++)
+                    d[static_cast<size_t>(j) * ncn + sample] = s[j];
+            }
+            else if (elem_bytes == 4)
+            {
+                const uint32_t* s = (const uint32_t*)src_row;
+                uint32_t* d = (uint32_t*)dst_row;
+                for (uint32_t j = 0; j < tile_width; j++)
+                    d[static_cast<size_t>(j) * ncn + sample] = s[j];
+            }
+            else
+            {
+                // 8-byte rows may be only 4-aligned on 32-bit platforms (AutoBuffer
+                // inline storage), so copy without a uint64_t* dereference
+                CV_DbgAssert(elem_bytes == 8);
+                for (uint32_t j = 0; j < tile_width; j++)
+                    memcpy(dst_row + (static_cast<size_t>(j) * ncn + sample) * 8,
+                           src_row + static_cast<size_t>(j) * 8, 8);
+            }
+        }
+    }
+}
+
 bool  TiffDecoder::readData( Mat& img )
 {
     int type = img.type();
@@ -708,6 +784,9 @@ bool  TiffDecoder::readData( Mat& img )
             bpp = 1;
         }
         CV_TIFF_CHECK_CALL_DEBUG(TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &ncn));
+        uint16_t planar_config = PLANARCONFIG_CONTIG;
+        CV_TIFF_CHECK_CALL_DEBUG(TIFFGetField(tif, TIFFTAG_PLANARCONFIG, &planar_config));
+        const bool is_planar = ncn > 1 && planar_config == PLANARCONFIG_SEPARATE;
         uint16_t img_orientation = ORIENTATION_TOPLEFT;
         CV_TIFF_CHECK_CALL_DEBUG(TIFFGetField(tif, TIFFTAG_ORIENTATION, &img_orientation));
         constexpr const int bitsPerByte = 8;
@@ -744,7 +823,10 @@ bool  TiffDecoder::readData( Mat& img )
             CV_Assert((int)tile_width0 > 0 && (int)tile_width0 <= TILE_MAX_WIDTH);
             CV_Assert((int)tile_height0 > 0 && (int)tile_height0 <= TILE_MAX_HEIGHT);
             const uint64_t MAX_TILE_SIZE = (CV_BIG_UINT(1) << 30);
-            CV_CheckLE((int)ncn, 4, "");
+            // 8-bit images are read via libtiff's RGBA reader, which handles >4 samples
+            // per pixel; deeper depths read raw samples and support at most 4 channels.
+            if (dst_bpp != 8)
+                CV_CheckLE((int)ncn, 4, "");
             CV_CheckLE((int)bpp, 64, "");
 
             if (dst_bpp == 8)
@@ -860,16 +942,64 @@ bool  TiffDecoder::readData( Mat& img )
                 tile_height0 = 1;
             }
 
-            const size_t src_buffer_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * bpp), static_cast<size_t>(bitsPerByte));
-            const size_t src_buffer_size = tile_height0 * src_buffer_bytes_per_row;
-            CV_CheckLT(src_buffer_size, MAX_TILE_SIZE, "buffer_size is too large: >= 1Gb");
-            const size_t src_buffer_unpacked_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * dst_bpp), static_cast<size_t>(bitsPerByte));
-            const size_t src_buffer_unpacked_size = tile_height0 * src_buffer_unpacked_bytes_per_row;
+            const uint64_t src_buffer_bits_per_row =
+                    static_cast<uint64_t>(ncn) * tile_width0 * bpp;
+            const uint64_t src_buffer_bytes_per_row64 =
+                    (src_buffer_bits_per_row + bitsPerByte - 1) / bitsPerByte;
+            const uint64_t src_buffer_size64 =
+                    static_cast<uint64_t>(tile_height0) * src_buffer_bytes_per_row64;
+            if (src_buffer_size64 >= MAX_TILE_SIZE)
+                CV_Error(Error::StsError, "buffer_size is too large: >= 1Gb");
+            const size_t src_buffer_bytes_per_row = static_cast<size_t>(src_buffer_bytes_per_row64);
+            const size_t src_buffer_size = static_cast<size_t>(src_buffer_size64);
+            const uint64_t src_buffer_unpacked_bits_per_row =
+                    static_cast<uint64_t>(ncn) * tile_width0 * dst_bpp;
+            const uint64_t src_buffer_unpacked_bytes_per_row64 =
+                    (src_buffer_unpacked_bits_per_row + bitsPerByte - 1) / bitsPerByte;
+            const uint64_t src_buffer_unpacked_size64 =
+                    static_cast<uint64_t>(tile_height0) * src_buffer_unpacked_bytes_per_row64;
+            if (src_buffer_unpacked_size64 >
+                    static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+                CV_Error(Error::StsError, "unpacked buffer size is too large");
+            const size_t src_buffer_unpacked_bytes_per_row =
+                    static_cast<size_t>(src_buffer_unpacked_bytes_per_row64);
+            const size_t src_buffer_unpacked_size =
+                    static_cast<size_t>(src_buffer_unpacked_size64);
             const bool needsUnpacking = (bpp < dst_bpp);
             AutoBuffer<uchar> _src_buffer(src_buffer_size);
             uchar* src_buffer = _src_buffer.data();
             AutoBuffer<uchar> _src_buffer_unpacked(needsUnpacking ? src_buffer_unpacked_size : 0);
             uchar* src_buffer_unpacked = needsUnpacking ? _src_buffer_unpacked.data() : nullptr;
+
+            // In PLANARCONFIG_SEPARATE files all strips (or tiles) of sample 0 are stored
+            // first, then all strips of sample 1, and so on (TIFF 6.0). The dst_bpp == 8 path
+            // is not affected because TIFFReadRGBA* handles both planar configurations.
+            const bool doReadSeparatePlanes = is_planar && dst_bpp > 8 && !doReadScanline;
+            const uint64_t plane_bits_per_row = static_cast<uint64_t>(tile_width0) * bpp;
+            const uint64_t plane_bytes_per_row64 =
+                    (plane_bits_per_row + bitsPerByte - 1) / bitsPerByte;
+            const uint64_t plane_buffer_size64 =
+                    static_cast<uint64_t>(tile_height0) * plane_bytes_per_row64;
+            if (plane_buffer_size64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+                CV_Error(Error::StsError, "plane buffer size is too large");
+            const size_t plane_bytes_per_row = static_cast<size_t>(plane_bytes_per_row64);
+            const size_t plane_buffer_size = static_cast<size_t>(plane_buffer_size64);
+            AutoBuffer<uchar> _plane_buffer(doReadSeparatePlanes ? plane_buffer_size : 0);
+            uchar* plane_buffer = _plane_buffer.data();
+            AutoBuffer<ushort> _plane_row_unpacked(
+                    doReadSeparatePlanes && needsUnpacking ? tile_width0 : 0);
+            ushort* plane_row_unpacked = _plane_row_unpacked.data();
+
+            if (doReadSeparatePlanes)
+            {
+                CV_CheckGE(plane_buffer_size,
+                           static_cast<size_t>(is_tiled ? TIFFTileSize(tif) : TIFFStripSize(tif)),
+                           "plane buffer is smaller than libtiff strip/tile size");
+            }
+
+            uchar* separate_planes_dst = needsUnpacking ? src_buffer_unpacked : src_buffer;
+            const size_t separate_planes_dst_bytes_per_row =
+                    needsUnpacking ? src_buffer_unpacked_bytes_per_row : src_buffer_bytes_per_row;
 
             if ( doReadScanline )
             {
@@ -1028,6 +1158,15 @@ bool  TiffDecoder::readData( Mat& img )
                             {
                                 CV_TIFF_CHECK_CALL((int)TIFFReadScanline(tif, (uint32_t*)src_buffer, y) >= 0);
                             }
+                            else if (doReadSeparatePlanes)
+                            {
+                                readSeparatePlanesBand(
+                                        tif, x, y, tile_height, is_tiled, tile_width0, ncn,
+                                        bpp, dst_bpp, separate_planes_dst,
+                                        separate_planes_dst_bytes_per_row, plane_buffer,
+                                        plane_buffer_size, plane_bytes_per_row,
+                                        plane_row_unpacked);
+                            }
                             else if (!is_tiled)
                             {
                                 CV_TIFF_CHECK_CALL((int)TIFFReadEncodedStrip(tif, tileidx, (uint32_t*)src_buffer, src_buffer_size) >= 0);
@@ -1040,7 +1179,13 @@ bool  TiffDecoder::readData( Mat& img )
                             for (int i = 0; i < tile_height; i++)
                             {
                                 ushort* buffer16 = (ushort*)(src_buffer+i*src_buffer_bytes_per_row);
-                                if (needsUnpacking)
+                                if (needsUnpacking && doReadSeparatePlanes)
+                                {
+                                    // readSeparatePlanesBand already unpacked while interleaving
+                                    buffer16 = (ushort*)(src_buffer_unpacked +
+                                            i * src_buffer_unpacked_bytes_per_row);
+                                }
+                                else if (needsUnpacking)
                                 {
                                     const uchar* src_packed = src_buffer+i*src_buffer_bytes_per_row;
                                     uchar* dst_unpacked = src_buffer_unpacked+i*src_buffer_unpacked_bytes_per_row;
@@ -1108,6 +1253,12 @@ bool  TiffDecoder::readData( Mat& img )
                                                     buffer16,
                                                     tile_width*sizeof(ushort));
                                     }
+                                    else if( ncn == 2 )
+                                    {
+                                        ushort* dst = img.ptr<ushort>(img_y + i, x);
+                                        for (int j = 0; j < tile_width; j++)
+                                            dst[j] = buffer16[j * 2];
+                                    }
                                     else
                                     {
                                         icvCvt_BGRA2Gray_16u_CnC1R(buffer16, 0,
@@ -1122,7 +1273,16 @@ bool  TiffDecoder::readData( Mat& img )
                         case 32:
                         case 64:
                         {
-                            if( !is_tiled )
+                            if( doReadSeparatePlanes )
+                            {
+                                readSeparatePlanesBand(
+                                        tif, x, y, tile_height, is_tiled, tile_width0, ncn,
+                                        bpp, dst_bpp, separate_planes_dst,
+                                        separate_planes_dst_bytes_per_row, plane_buffer,
+                                        plane_buffer_size, plane_bytes_per_row,
+                                        plane_row_unpacked);
+                            }
+                            else if( !is_tiled )
                             {
                                 CV_TIFF_CHECK_CALL((int)TIFFReadEncodedStrip(tif, tileidx, src_buffer, src_buffer_size) >= 0);
                             }
@@ -1176,7 +1336,7 @@ TiffEncoder::TiffEncoder()
 {
     m_description = "TIFF Files (*.tiff;*.tif)";
     m_buf_supported = true;
-    m_supported_encode_key = {IMWRITE_TIFF_RESUNIT, IMWRITE_TIFF_XDPI, IMWRITE_TIFF_YDPI, IMWRITE_TIFF_COMPRESSION, IMWRITE_TIFF_ROWSPERSTRIP, IMWRITE_TIFF_PREDICTOR};
+    m_supported_encode_key = {IMWRITE_TIFF_RESUNIT, IMWRITE_TIFF_XDPI, IMWRITE_TIFF_YDPI, IMWRITE_TIFF_COMPRESSION, IMWRITE_TIFF_ROWSPERSTRIP, IMWRITE_TIFF_PREDICTOR, IMWRITE_TIFF_COMPRESSION_LEVEL};
 }
 
 TiffEncoder::~TiffEncoder()
@@ -1317,6 +1477,8 @@ bool TiffEncoder::writeLibTiff( const std::vector<Mat>& img_vec, const std::vect
     const int predictor_default_32F = IMWRITE_TIFF_PREDICTOR_FLOATINGPOINT;
     const int predictor_default = IMWRITE_TIFF_PREDICTOR_HORIZONTAL;
     int compression = -1;
+    int compressionLevel = -1;
+    std::pair<int, int> compressionLevelValidRange = {-1, -1};
     int predictor = -1;
     int resUnit = -1, dpiX = -1, dpiY = -1;
 
@@ -1359,6 +1521,62 @@ bool TiffEncoder::writeLibTiff( const std::vector<Mat>& img_vec, const std::vect
                 CV_LOG_WARNING(nullptr, cv::format("The value(%d) for IMWRITE_TIFF_COMPRESSION must be one of ImwriteTiffCompressionFlags. It is fallbacked to IMWRITE_TIFF_COMPRESSION_LZW", compression));
                 compression = IMWRITE_TIFF_COMPRESSION_LZW;
                 break;
+        }
+
+        if (!TIFFIsCODECConfigured(static_cast<uint16_t>(compression)))
+        {
+            // this compression schema is not available with using libtiff.
+            if (TIFFIsCODECConfigured(static_cast<uint16_t>(IMWRITE_TIFF_COMPRESSION_LZW)))
+            {
+                // use LZW instead of specified compression schema.
+                CV_LOG_WARNING(nullptr, cv::format("The value(%d) for IMWRITE_TIFF_COMPRESSION is not available, It is fallbacked to IMWRITE_TIFF_COMPRESSION_LZW", compression));
+                compression = IMWRITE_TIFF_COMPRESSION_LZW;
+            }
+            else
+            {
+                // use NONE instead of LZW which is not available too.
+                CV_LOG_WARNING(nullptr, cv::format("The value(%d) for IMWRITE_TIFF_COMPRESSION is not available, It is fallbacked to IMWRITE_TIFF_COMPRESSION_NONE", compression));
+                compression = IMWRITE_TIFF_COMPRESSION_NONE;
+            }
+        }
+    }
+    switch (compression) {
+        case IMWRITE_TIFF_COMPRESSION_DEFLATE:
+        case IMWRITE_TIFF_COMPRESSION_ADOBE_DEFLATE:
+            compressionLevelValidRange = std::make_pair(1, 9);
+            break;
+        case IMWRITE_TIFF_COMPRESSION_LZMA:
+            compressionLevelValidRange = std::make_pair(0, 9);
+            break;
+        case IMWRITE_TIFF_COMPRESSION_ZSTD:
+            compressionLevelValidRange = std::make_pair(1, 22);
+            break;
+        case IMWRITE_TIFF_COMPRESSION_WEBP:
+            compressionLevelValidRange = std::make_pair(1, 100);
+            break;
+        default:
+          break;
+    }
+
+    if (readParam(params, IMWRITE_TIFF_COMPRESSION_LEVEL, compressionLevel))
+    {
+        const bool isValidCompression =
+          (compression == IMWRITE_TIFF_COMPRESSION_DEFLATE) ||
+          (compression == IMWRITE_TIFF_COMPRESSION_ADOBE_DEFLATE) ||
+          (compression == IMWRITE_TIFF_COMPRESSION_LZMA) ||
+          (compression == IMWRITE_TIFF_COMPRESSION_ZSTD) ||
+          (compression == IMWRITE_TIFF_COMPRESSION_WEBP);
+        const bool isValidValue = (compressionLevel == -1) ||
+          ((compressionLevel >= compressionLevelValidRange.first) && (compressionLevel <= compressionLevelValidRange.second));
+        if (!isValidCompression) {
+            CV_LOG_WARNING(nullptr, cv::format("IMWRITE_TIFF_COMPRESSION_LEVEL can only be used for DEFLATE, LZMA, ZSTD or WEBP compression. It is ignored."));
+            compressionLevel = -1;
+        }
+        else if (!isValidValue) {
+            CV_LOG_WARNING(nullptr, cv::format("The value(%d) for IMWRITE_TIFF_COMPRESSION_LEVEL=%d must be in the range %d-%d (or -1 for default). It is set to default.",
+              compressionLevel, compression,
+              compressionLevelValidRange.first, compressionLevelValidRange.second));
+            compressionLevel = -1;
         }
     }
     if(readParam(params, IMWRITE_TIFF_PREDICTOR, predictor))
@@ -1515,6 +1733,40 @@ bool TiffEncoder::writeLibTiff( const std::vector<Mat>& img_vec, const std::vect
 
         CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bitsPerChannel));
         CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_COMPRESSION, page_compression));
+        if (compressionLevel >= 0)
+        {
+          switch(page_compression)
+          {
+            case IMWRITE_TIFF_COMPRESSION_DEFLATE:
+            case IMWRITE_TIFF_COMPRESSION_ADOBE_DEFLATE:
+                CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_ZIPQUALITY, compressionLevel));
+                break;
+            case IMWRITE_TIFF_COMPRESSION_LZMA:
+                #ifdef TIFFTAG_LZMAPRESET // libtiff 4.0.0+
+                CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_LZMAPRESET, compressionLevel));
+                #else
+                CV_LOG_WARNING(nullptr, cv::format("The LZMA compression(%d) is not supported in that build of the TIFF library. It is ignored.", page_compression));
+                #endif
+                break;
+            case IMWRITE_TIFF_COMPRESSION_ZSTD:
+                #ifdef TIFFTAG_ZSTD_LEVEL // libtiff 4.0.10+
+                CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_ZSTD_LEVEL, compressionLevel));
+                #else
+                CV_LOG_WARNING(nullptr, cv::format("The ZSTD compression(%d) is not supported in that build of the TIFF library. It is ignored.", page_compression));
+                #endif
+                break;
+            case IMWRITE_TIFF_COMPRESSION_WEBP:
+                #ifdef TIFFTAG_WEBP_LEVEL // libtiff 4.0.10+
+                CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_WEBP_LEVEL, compressionLevel));
+                #else
+                CV_LOG_WARNING(nullptr, cv::format("The WEBP compression(%d) is not supported in that build of the TIFF library. It is ignored.", page_compression));
+                #endif
+                break;
+            default:
+                CV_LOG_WARNING(nullptr, cv::format("Unexpected page_compression %d", page_compression));
+                break;
+          }//end switch(page_compression)
+        }//end if (compressionLevel >= 0)
         CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, colorspace));
         CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, channels));
         CV_TIFF_CHECK_CALL(TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG));

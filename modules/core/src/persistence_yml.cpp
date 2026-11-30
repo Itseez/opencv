@@ -565,7 +565,7 @@ public:
             endptr = ptr + (c == '-' || c == '+');
             while( cv_isdigit(*endptr) )
                 endptr++;
-            if( *endptr == '.' || *endptr == 'e' )
+            if( *endptr == '.' || *endptr == 'e' || *endptr == 'E' )
             {
             force_real:
                 double fval = fs->strtod( ptr, &endptr );
@@ -818,6 +818,8 @@ public:
                     }
                     else if( first )
                         break;
+                    else
+                        CV_PARSE_ERROR_CPP( "The YAML streams must start with '---', except the first one" );
                 }
                 else if( cv_isalnum(*ptr) || *ptr=='_')
                 {

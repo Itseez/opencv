@@ -38,6 +38,15 @@ TrackerVit::Params::Params()
 
 #ifdef HAVE_OPENCV_DNN
 
+// Per-channel 1/(255*std). Note: (1.0 / Scalar) is the quaternion inverse, not an elementwise reciprocal
+static Scalar getScaleFactor(const Scalar& stdvalue)
+{
+    Scalar scalefactor;
+    for (int i = 0; i < 4; i++)
+        scalefactor[i] = stdvalue[i] != 0 ? 1.0 / (stdvalue[i] * 255.0) : 0.0;
+    return scalefactor;
+}
+
 class TrackerVitImpl : public TrackerVit
 {
 public:
@@ -50,7 +59,7 @@ public:
         net.setPreferableTarget(parameters.target);
 
         i2bp.mean = parameters.meanvalue * 255.0;
-        i2bp.scalefactor = (1.0 / parameters.stdvalue) * (1 / 255.0);
+        i2bp.scalefactor = getScaleFactor(parameters.stdvalue);
         tracking_score_threshold = parameters.tracking_score_threshold;
     }
 
@@ -60,7 +69,7 @@ public:
 
         net = model;
         i2bp.mean = meanvalue * 255.0;
-        i2bp.scalefactor = (1.0 / stdvalue) * (1 / 255.0);
+        i2bp.scalefactor = getScaleFactor(stdvalue);
         tracking_score_threshold = _tracking_score_threshold;
     }
 
@@ -98,12 +107,13 @@ static int crop_image(const Mat& src, Mat& dst, Rect box, int factor)
 
     int x1_pad = std::max(0, -x1);
     int y1_pad = std::max(0, -y1);
-    int x2_pad = std::max(x2 - src.size[1] + 1, 0);
-    int y2_pad = std::max(y2 - src.size[0] + 1, 0);
+    int x2_pad = std::max(x2 - src.size[1], 0);
+    int y2_pad = std::max(y2 - src.size[0], 0);
 
     Rect roi(x1 + x1_pad, y1 + y1_pad, x2 - x2_pad - x1 - x1_pad, y2 - y2_pad - y1 - y1_pad);
     Mat im_crop = src(roi);
-    copyMakeBorder(im_crop, dst, y1_pad, y2_pad, x1_pad, x2_pad, BORDER_CONSTANT);
+    // Keep padding inside src when src is itself an ROI of a larger image.
+    copyMakeBorder(im_crop, dst, y1_pad, y2_pad, x1_pad, x2_pad, BORDER_CONSTANT | BORDER_ISOLATED);
 
     return crop_sz;
 }
@@ -162,6 +172,17 @@ static void updateLastRect(float cx, float cy, float w, float h, int crop_size, 
     rect_last.height = cvFloor(h * crop_size);
 }
 
+static void clipRect(Rect &rect, Size imgSize, int margin)
+{
+    int mx = std::min(margin, imgSize.width);
+    int my = std::min(margin, imgSize.height);
+    int x1 = std::min(std::max(0, rect.x), imgSize.width - mx);
+    int y1 = std::min(std::max(0, rect.y), imgSize.height - my);
+    int x2 = std::min(std::max(mx, rect.x + rect.width), imgSize.width);
+    int y2 = std::min(std::max(my, rect.y + rect.height), imgSize.height);
+    rect = Rect(x1, y1, std::max(mx, x2 - x1), std::max(my, y2 - y1));
+}
+
 void TrackerVitImpl::init(InputArray image_, const Rect &boundingBox_)
 {
     Mat image = image_.getMat();
@@ -206,6 +227,7 @@ bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
         float h = size_map.at<float>(1, maxLoc.y, maxLoc.x);
 
         updateLastRect(cx, cy, w, h, crop_size, rect_last);
+        clipRect(rect_last, image.size(), 10);
         boundingBoxRes = rect_last;
         return true;
     } else {

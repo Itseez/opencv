@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include "opencv2/imgcodecs.hpp"
 
 using namespace std;
 
@@ -845,8 +846,6 @@ TEST(videoio_ffmpeg, create_with_property_badarg)
     EXPECT_FALSE(cap.isOpened());
 }
 
-// requires FFmpeg wrapper rebuild on Windows
-#ifndef _WIN32
 TEST(videoio_ffmpeg, open_with_format_cv8uc3)
 {
     if (!videoio_registry::hasBackend(CAP_FFMPEG))
@@ -862,7 +861,6 @@ TEST(videoio_ffmpeg, open_with_format_cv8uc3)
     ASSERT_TRUE(cap.read(frame));
     EXPECT_EQ(frame.channels(), 3);
 }
-#endif
 
 // related issue: https://github.com/opencv/opencv/issues/16821
 TEST(videoio_ffmpeg, DISABLED_open_from_web)
@@ -1049,12 +1047,9 @@ inline static std::string videoio_ffmpeg_mismatch_name_printer(const testing::Te
 
 INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_channel_mismatch, testing::ValuesIn(mismatch_cases), videoio_ffmpeg_mismatch_name_printer);
 
-#ifndef _WIN32
-
 typedef tuple<string, string> AlphaChannelParams;
 typedef testing::TestWithParam< AlphaChannelParams > videoio_ffmpeg_alpha_channel;
 
-// New feature in https://github.com/opencv/opencv/pull/28751 requires FFmpeg wrapper rebuild on Windows
 TEST_P(videoio_ffmpeg_alpha_channel, write_read)
 {
     if (!videoio_registry::hasBackend(CAP_FFMPEG))
@@ -1116,7 +1111,6 @@ AlphaChannelParams alpha_params[] =
 };
 
 INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_alpha_channel, testing::ValuesIn(alpha_params));
-#endif
 
 // related issue: https://github.com/opencv/opencv/issues/23088
 TEST(ffmpeg_cap_properties, set_pos_get_msec)
@@ -1194,5 +1188,124 @@ TEST(videoio_ffmpeg, seek_with_negative_dts)
         EXPECT_GE(cap.get(CAP_PROP_POS_FRAMES), f);
     }
 }
+
+// The test requires FFmpeg wrapper rebuild on Windows
+#ifndef _WIN32
+// MJPEG stream whose chroma subsampling changes mid-stream at constant
+// frame size must not reuse a conversion context built for the previous frame.
+// related issue: https://github.com/opencv/opencv/issues/29699
+TEST(videoio_ffmpeg, mjpeg_pixel_format_change)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend was not found");
+
+    Mat frame0(64, 64, CV_8UC3, Scalar(0, 0, 255));
+    Mat frame1(64, 64, CV_8UC3);
+    for (int y = 0; y < frame1.rows; y++)
+        for (int x = 0; x < frame1.cols; x++)
+            frame1.at<Vec3b>(y, x) = Vec3b((uchar)(x * 4), (uchar)(y * 4), (uchar)((x + y) * 2));
+
+    vector<uchar> buf0, buf1;
+    ASSERT_TRUE(imencode(".jpg", frame0, buf0,
+        {IMWRITE_JPEG_SAMPLING_FACTOR, IMWRITE_JPEG_SAMPLING_FACTOR_422, IMWRITE_JPEG_QUALITY, 100}));
+    ASSERT_TRUE(imencode(".jpg", frame1, buf1,
+        {IMWRITE_JPEG_SAMPLING_FACTOR, IMWRITE_JPEG_SAMPLING_FACTOR_420, IMWRITE_JPEG_QUALITY, 100}));
+
+    const string filename = tempfile("test_pixfmt_change.mjpeg");
+    std::ofstream file(filename.c_str(), ios::out | ios::trunc | std::ios::binary);
+    file.write(reinterpret_cast<char*>(buf0.data()), buf0.size());
+    file.write(reinterpret_cast<char*>(buf1.data()), buf1.size());
+    file.close();
+
+    VideoCapture cap(filename, CAP_FFMPEG);
+    ASSERT_TRUE(cap.isOpened());
+
+    Mat read0, read1;
+    ASSERT_TRUE(cap.read(read0));
+    ASSERT_TRUE(cap.read(read1));
+
+    Mat decodedRef0 = imdecode(buf0, IMREAD_COLOR);
+    Mat decodedRef1 = imdecode(buf1, IMREAD_COLOR);
+    ASSERT_FALSE(decodedRef0.empty());
+    ASSERT_FALSE(decodedRef1.empty());
+    ASSERT_EQ(read0.size(), decodedRef0.size());
+    ASSERT_EQ(read1.size(), decodedRef1.size());
+
+    // JPEG re-encoding is not bit exact, but a correctly decoded frame stays
+    // within a couple of intensity levels per channel; a stale conversion
+    // context (the bug) produces gross corruption of tens of levels.
+    const double maeThreshold = 5.0;
+
+    Mat diff0, diff1;
+    absdiff(read0, decodedRef0, diff0);
+    absdiff(read1, decodedRef1, diff1);
+    Scalar mae0 = mean(diff0);
+    Scalar mae1 = mean(diff1);
+    for (int c = 0; c < 3; c++)
+    {
+        EXPECT_LE(mae0[c], maeThreshold)
+            << "First frame (channel " << c << ") decoded incorrectly";
+        EXPECT_LE(mae1[c], maeThreshold)
+            << "Second frame (channel " << c << ") decoded incorrectly after pixel format change mid-stream";
+    }
+
+    remove(filename.c_str());
+}
+
+// Decoded frames of an interlaced stream used to be converted silently to black by retrieveFrame().
+// Sample video/interlaced_tff_8x8_gray.mkv (opencv_extra): 8x8 gray rawvideo in Matroska, field_order=tt, generated with:
+//   ffmpeg -f lavfi -i testsrc=size=8x8 -frames:v 1 -vf setfield=tff,format=gray -c:v rawvideo \
+//          -fflags +bitexact -flags:v +bitexact -map_metadata -1 -f matroska - > interlaced_tff_8x8_gray.mkv
+// Expected sum comes from the same command without "setfield=tff,".
+// related issue: https://github.com/opencv/opencv/issues/30299
+TEST(videoio_ffmpeg, interlaced_frame_conversion_30299)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend was not found");
+
+    VideoCapture cap(findDataFile("video/interlaced_tff_8x8_gray.mkv"), CAP_FFMPEG);
+    if (!cap.isOpened())
+        throw SkipTestException("FFmpeg backend can not open the Matroska test stream");
+
+    Mat frame;
+    ASSERT_TRUE(cap.read(frame));
+    ASSERT_EQ(Size(8, 8), frame.size());
+    EXPECT_EQ(Scalar(7037, 7037, 7037), cv::sum(frame));
+}
+
+// HLG/PQ frames must not be converted to SDR (swscale >= 8.12.100 clipped them).
+// Samples: 64x4 10-bit gray ramps (Y=64..800), see opencv_extra#1473 for the generation command.
+// related issue: https://github.com/opencv/opencv/issues/30955
+typedef testing::TestWithParam<std::string> videoio_ffmpeg_hdr;
+TEST_P(videoio_ffmpeg_hdr, keep_decoded_values_30955)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend was not found");
+
+    VideoCapture cap(findDataFile("video/hdr_" + GetParam() + "_ramp_64x4.mkv"), CAP_FFMPEG);
+    if (!cap.isOpened())
+        throw SkipTestException("FFmpeg backend can not open the Matroska/FFV1 test stream");
+
+    Mat frame;
+    ASSERT_TRUE(cap.read(frame));
+    ASSERT_EQ(Size(64, 4), frame.size());
+    ASSERT_EQ(CV_8UC3, frame.type());
+
+    // swscale dithers when it reduces 10-bit samples to 8 bits, so allow a few levels. Converted to SDR,
+    // the mid-tones move by 10 to 20 levels and the right part of the ramp is clipped to 255.
+    for (int x = 0; x < frame.cols; x++)
+    {
+        const int y10 = 64 + x * 736 / 63;  // limited range: 64 is black, 940 is white
+        const double expected = (y10 - 64) * 255.0 / 876.0;
+        for (int y = 0; y < frame.rows; y++)
+        {
+            const Vec3b px = frame.at<Vec3b>(y, x);
+            for (int c = 0; c < 3; c++)
+                ASSERT_NEAR(expected, px[c], 3.0) << "x=" << x << " y=" << y << " c=" << c;
+        }
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_hdr, testing::Values("hlg", "pq"));
+#endif
 
 }} // namespace
