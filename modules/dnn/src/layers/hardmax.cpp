@@ -8,11 +8,13 @@ namespace cv
 namespace dnn
 {
 
+// ONNX Hardmax: https://onnx.ai/onnx/operators/onnx__Hardmax.html
+// Opset 13 and later find the maximum along the selected axis alone.
 class LayerHardmaxImpl CV_FINAL : public HardmaxLayer
 {
 public:
     int axis;
-    bool coerced2d;
+    bool coerced2d;  // Before opset 13, reduce the flattened tail starting at axis.
     LayerHardmaxImpl(const LayerParams& params)
     {
         axis = params.get<int>("axis", -1);

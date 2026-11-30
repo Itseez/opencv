@@ -1635,6 +1635,14 @@ TEST_P(Test_ONNX_layers, Softmax)
     }
 }
 
+TEST_P(Test_ONNX_layers, Hardmax_opset11)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only the OpenCV CPU backend is supported");
+    testONNXModels("hardmax_11_axis0");
+    testONNXModels("hardmax_11_default");
+}
+
 TEST_P(Test_ONNX_layers, Split_EltwiseMax)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2023000000)
@@ -4158,26 +4166,6 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     EXPECT_GT(outIds[0], 0);
     Ptr<Layer> layer = net.getLayer(outIds[0]);
     ASSERT_TRUE(layer);
-}
-
-TEST(Test_ONNX_importer, legacy_hardmax_axis)
-{
-    const int shape[] = {2, 2, 3};
-    Mat x(3, shape, CV_32F);
-    for (int i = 0; i < 12; ++i)
-        x.ptr<float>()[i] = static_cast<float>(i);
-    for (bool useDefault : {false, true})
-    {
-        const String file = useDefault ? "hardmax_11_default.onnx" : "hardmax_11_axis0.onnx";
-        SCOPED_TRACE(file);
-        Net net = readNetFromONNX(_tf("models/" + file), cv::dnn::ENGINE_OPENCV);
-        net.setInput(x);
-        Mat y = net.forward();
-        ASSERT_EQ(x.size, y.size);
-        ASSERT_EQ(CV_32F, y.type());
-        for (int i = 0; i < 12; ++i)
-            EXPECT_EQ(i == 11 || (useDefault && i == 5) ? 1.f : 0.f, y.ptr<float>()[i]);
-    }
 }
 
 // A Resize node that carries only its data input makes the importer pick input

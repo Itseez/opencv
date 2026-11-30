@@ -2528,11 +2528,11 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     const std::string& layer_type = node_proto.op_type();
     int axis;
     if (onnx_opset_map.find(str_domain_ai_onnx) == onnx_opset_map.end()) {
-        CV_Error(Error::StsParseError , "ONNX/Softmax: opset for ai.onnx domain is not found");
+        CV_Error(Error::StsParseError, "ONNX/" + layer_type + ": opset for ai.onnx domain is not found");
     }
     const int opset_onnx_ai = onnx_opset_map[str_domain_ai_onnx];
 
-    // Softmax-13 is the first version that reduces along "axis" alone; up to opset 12 the
+    // Softmax, LogSoftmax and Hardmax reduce along axis alone from opset 13. In earlier opsets the
     // spec coerces the input to 2D and reduces over the flattened dims [axis, rank), and
     // the default axis is 1 rather than -1.  A node fused from an Exp/ReduceSum/Div
     // subgraph states its own meaning through the attribute added by the simplifier.
