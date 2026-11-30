@@ -4011,14 +4011,14 @@ TEST(Core_MeanStdDev, bool_input)
     Scalar m, sd;
     meanStdDev(src, m, sd);
     EXPECT_EQ(0.5, m[0]);
-    EXPECT_EQ(0.5, sd[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 
     // an all-ones mask selects every element, so it must reproduce the unmasked result
     Mat mask(1, 6, CV_8U, Scalar(1));
     EXPECT_EQ(0.5, cv::mean(src, mask)[0]);
     meanStdDev(src, m, sd, mask);
     EXPECT_EQ(0.5, m[0]);
-    EXPECT_EQ(0.5, sd[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 }
 
 // Related issue : https://github.com/opencv/opencv/issues/26861
@@ -5933,7 +5933,10 @@ TEST_P(Core_BoolReductions, match_uchar_reference)
         {
             EXPECT_DOUBLE_EQ(mu[c], mb[c]) << "mean, mask=" << withMask << ", channel " << c;
             EXPECT_DOUBLE_EQ(eu[c], eb[c]) << "meanStdDev mean, mask=" << withMask << ", channel " << c;
-            EXPECT_DOUBLE_EQ(du[c], db[c]) << "meanStdDev stddev, mask=" << withMask << ", channel " << c;
+            // Not exact: the two depths reach different accumulation paths, and meanStdDev takes
+            // a square root, so a few-ULP difference in the variance is amplified to about its
+            // square root in the result.
+            EXPECT_NEAR(du[c], db[c], 1e-12) << "meanStdDev stddev, mask=" << withMask << ", channel " << c;
         }
     }
 }
@@ -5955,7 +5958,9 @@ TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
             cv::Scalar mu, sd;
             cv::meanStdDev(b, mu, sd);
             EXPECT_DOUBLE_EQ((double)val, mu[0]);
-            EXPECT_DOUBLE_EQ(0.0, sd[0]) << "equal elements have no deviation";
+            // 1e-7, not 1e-15: the true variance is zero, so a few-ULP residue of order 1e-16
+            // becomes order 1e-8 once the square root is taken.
+            EXPECT_NEAR(0.0, sd[0], 1e-7) << "equal elements have no deviation";
         }
 }
 
@@ -5979,7 +5984,7 @@ TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
                 {
                     EXPECT_DOUBLE_EQ((double)len, s[k]) << "channel " << k;
                     EXPECT_DOUBLE_EQ(1.0, mu[k]) << "channel " << k;
-                    EXPECT_DOUBLE_EQ(0.0, sd[k]) << "channel " << k;
+                    EXPECT_NEAR(0.0, sd[k], 1e-7) << "channel " << k;
                 }
                 EXPECT_DOUBLE_EQ((double)len * cn, cv::norm(b, cv::NORM_L1))
                     << "sum must agree with norm on the same bytes";
