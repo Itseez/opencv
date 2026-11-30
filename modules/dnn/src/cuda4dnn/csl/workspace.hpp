@@ -16,26 +16,6 @@
 
 namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
-    namespace detail {
-        template <class T, class ForwardItr>
-        inline std::size_t checked_tensor_element_count(
-            ForwardItr start, ForwardItr end, std::size_t max_bytes)
-        {
-            const std::size_t max_elems = max_bytes / sizeof(T);
-            std::size_t required_size = 1;
-            for (auto it = start; it != end; ++it)
-            {
-                if (!(*it > 0))
-                    CV_Error(Error::StsBadArg, "invalid axis size");
-                const std::size_t dim = static_cast<std::size_t>(*it);
-                if (required_size > max_elems / dim)
-                    CV_Error(Error::StsNoMem, "memory not sufficient");
-                required_size *= dim;
-            }
-            return required_size;
-        }
-    }
-
     /** @brief maintains a single block of reusable device memory
      *
      * Each Workspace object is intended to be used by a single entity at a time but by
@@ -72,9 +52,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
         /** request memory for \p count number of elements of the type \tparam T */
         template <class T = std::int8_t>
-        void require(std::size_t count) noexcept {
+        void require(std::size_t count) {
+            if (count > (std::numeric_limits<std::size_t>::max() - 255) / sizeof(T))
+                CV_Error(Error::StsNoMem, "workspace size overflows size_t");
             auto blocks256 = (count * sizeof(T) + 255) / 256;
-            max_size_in_bytes += blocks256 * 256;
+            auto aligned_bytes = blocks256 * 256;
+            if (max_size_in_bytes > std::numeric_limits<std::size_t>::max() - aligned_bytes)
+                CV_Error(Error::StsNoMem, "workspace size overflows size_t");
+            max_size_in_bytes += aligned_bytes;
         }
 
         /** returns the total workspace memory that is required */
@@ -114,7 +99,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         /** creates a TensorSpan<T> of the given shape from the workspace memory */
         template <class T, class ForwardItr>
         TensorSpan<T> get_tensor_span(ForwardItr shape_begin, ForwardItr shape_end) const {
-            detail::checked_tensor_element_count<T>(shape_begin, shape_end, size_in_bytes_);
+            CV_Assert(shape_begin != shape_end);
+            CV_Assert(std::distance(shape_begin, shape_end) <= CSL_MAX_TENSOR_RANK);
+            detail::checked_shape_product(
+                shape_begin, shape_end, size_in_bytes_ / sizeof(T),
+                Error::StsNoMem, "memory not sufficient");
             return TensorSpan<T>(static_cast<DevicePtr<T>>(ptr), shape_begin, shape_end);
         }
 
@@ -147,8 +136,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         /** allocates a TensorSpan<T> of the given shape from the workspace memory */
         template <class T, class ForwardItr>
         TensorSpan<T> get_tensor_span(ForwardItr start, ForwardItr end) {
-            const std::size_t required_size =
-                detail::checked_tensor_element_count<T>(start, end, bytes_remaining);
+            CV_Assert(start != end);
+            CV_Assert(std::distance(start, end) <= CSL_MAX_TENSOR_RANK);
+            const std::size_t required_size = detail::checked_shape_product(
+                start, end, bytes_remaining / sizeof(T),
+                Error::StsNoMem, "memory not sufficient");
             return TensorSpan<T>(accquire<T>(required_size).data(), start, end);
         }
 
