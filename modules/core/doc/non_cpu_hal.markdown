@@ -164,7 +164,10 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   row buffer) comes from the pool ordered on the operation's stream, so neither taking nor giving it back
   waits for the device. It implements `flip` and `transpose`,
   and for imgproc `GaussianBlur` (bit-exact with the CPU for 8U and 16U) and `warpAffine` with nearest
-  and linear interpolation. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
+  and linear interpolation. GaussianBlur runs in one pass of tiles, each filtered along rows into shared
+  memory and then down its columns from there, which saves writing and reading a row buffer the size of
+  the image; it runs in two passes through such a buffer when the output is the input or a tile does
+  not fit the device's shared memory. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
   CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
   `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
   module (`flip`, `transpose`, `smooth`, `warp`) has three files in its `src/`:
@@ -189,8 +192,8 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
 
 ### Tuning the GPU kernels
 
-A launch of a tunable kernel (GaussianBlur's passes `blurRows` and `blurCols`, and `warpAffine`) has five kinds
-of parameters:
+A launch of a tunable kernel (GaussianBlur's `blurTiled` or its two passes `blurRows` and `blurCols`,
+and `warpAffine`) has five kinds of parameters:
 
 * compile-time tunables: a configuration type the kernel template takes. A kernel is compiled ahead of time
   for the few configurations it lists, its variants, each an instance per type; a parameter may be a number,
@@ -204,11 +207,14 @@ of parameters:
 
 | Kernel | Compile-time | Run-time | Default |
 |---|---|---|---|
+| `gaussianBlur` | `algo`: `tiled` (`blurTiled`), `twopass` (`blurRows`, then `blurCols`) | | tiled |
+| `blurTiled` | `px`, `py`: 2x4, 1x4, 2x2, 1x8 | `block`, `loopy` | 2x4, 16x16, 1 |
 | `blurRows` | `px`, `py`: 1x1, 1x4 | `block`, `loopy` (patches a thread covers down the image) | 1x1, 32x8, 1 |
 | `blurCols` | `px`, `py`: 1x1, 4x1, 2x2, 1x4 | `block`, `loopy` | 1x1, 32x8, 1 |
 | `warpAffine` | `px`, `py`: 1x1, 2x1 | `block`, `loopy` | 1x1, 32x8, 1 |
 
-The patch shapes are those that win somewhere in sweeps on an RTX 4080 and a Radeon 8060S (gfx1151). The
+`gaussianBlur` launches nothing itself: it chooses the algorithm, and the chosen kernels are then tuned as their
+own. The patch shapes are those that win somewhere in sweeps on an RTX 4080 and a Radeon 8060S (gfx1151). The
 arithmetic, which keeps GaussianBlur's 8U and 16U bit-exact, is not tunable.
 
 A launch runs as a manual tuning says, else as a selection policy says, else as the kernel's default. Each
@@ -223,7 +229,7 @@ fails is an error; a policy's runs the default instead; when not even the defaul
 device, which overrides the kernel's:
 
 ```
-OPENCV_ACCEL_HIP_TUNING="blurRows:block=64x4,py=4;blurCols@32FC1:px=2,py=2,loopy=2;warpAffine#0:px=2"
+OPENCV_ACCEL_HIP_TUNING="blurTiled:block=32x16;blurTiled@8UC4:px=1,py=8,block=16x8;warpAffine#0:px=2"
 ```
 
 Tests and tuning runs call `cv::accel::setTuning("hip", spec)` (`opencv2/core/private/accel_backend.hpp`),
@@ -322,8 +328,8 @@ delay, so a missing wait shows up as wrong data, and work on freed memory or on 
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
 HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
 on the first CUDA or HIP device. The
-`Imgproc_Accel` tests compare GaussianBlur and warpAffine with the CPU on every device of the build,
-for every compiled variant and type, manual tunings, selection policies, concurrent calls while the
+`Imgproc_Accel` tests compare GaussianBlur (with both algorithms) and warpAffine with the CPU on every
+device of the build, for every compiled variant and type, manual tunings, selection policies, concurrent calls while the
 tuning changes, and launches made to fail. imgproc's `perf_accel.cpp` measures them on the first
 device, with the host's cost per call (16x16 images) and a pipeline waited for once; every perf test
 fails when the CPU ran instead of the device.

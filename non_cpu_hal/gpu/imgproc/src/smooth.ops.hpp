@@ -89,23 +89,59 @@ const TunableKernel& blurColsTunable()
     return k;
 }
 
+TunableKernel makeBlurTiledTunable()
+{
+    TunableKernel k = patchTunable<kernels::BlurTiledKernel>("blurTiled", &kernels::blurTiledResources);
+    k.defaults.launch.blockX = k.defaults.launch.blockY = 16;      // tiles of 32x64 pixels
+    return k;
+}
+
+//! GaussianBlur's one pass of tiles, as tunings name it
+const TunableKernel& blurTiledTunable()
+{
+    static const TunableKernel k = makeBlurTiledTunable();
+    return k;
+}
+
+TunableKernel makeGaussianBlurTunable()
+{
+    TunableKernel k = tunableKernel<kernels::GaussianBlurAlgorithm>("gaussianBlur", 0, 0, 0, 0);
+    k.defaults.variant = kernels::BLUR_TILED;
+    return k;
+}
+
+//! GaussianBlur's choice of algorithm (kernels::BlurAlgorithms), as tunings name it
+const TunableKernel& gaussianBlurTunable()
+{
+    static const TunableKernel k = makeGaussianBlurTunable();
+    return k;
+}
+
 //! gaussianBlur, one of the ImgprocOps the module mixes together (ops.hpp)
 template<typename Base>
 struct GpuSmoothOps : Base
 {
     GpuSmoothOps()
     {
+        registerKernel(gaussianBlurTunable());
+        registerKernel(blurTiledTunable());
         registerKernel(blurRowsTunable());
         registerKernel(blurColsTunable());
     }
 
     bool gaussianBlur(const UMat& src, UMat& dst, const Mat& kx64, const Mat& ky64, int borderType,
                       Stream& stream) CV_OVERRIDE;
+
+private:
+    //! GaussianBlur in one pass of tiles; false, for two passes, when its tile does not fit the device or nothing
+    //! was queued
+    bool runTiled(const UMat& src, const UMat& dst, kernels::GaussianBlurArgs& a, const TuningSnapshot& tuning,
+                  kernels::Workload w, GpuStream& s, Stream& stream);
 };
 
-// two passes through a buffer, so the output may alias the input in any way; BORDER_WRAP is left to
-// the CPU, whose floating-point filters reject it, and so is a region without BORDER_ISOLATED, which
-// reads its parent beyond its edges
+// one pass of tiles where the output is another buffer, else two passes through a row buffer, which let
+// the output alias the input in any way; BORDER_WRAP is left to the CPU, whose floating-point filters
+// reject it, and so is a region without BORDER_ISOLATED, which reads its parent beyond its edges
 template<typename Base>
 bool GpuSmoothOps<Base>::gaussianBlur(const UMat& src, UMat& dst, const Mat& kx64, const Mat& ky64, int borderType,
                                       Stream& stream)
@@ -121,28 +157,12 @@ bool GpuSmoothOps<Base>::gaussianBlur(const UMat& src, UMat& dst, const Mat& kx6
     const Mat kx = cpuTaps(kx64, depth), ky = cpuTaps(ky64, depth);
     GpuStream& s = gpuStreamOf(stream);
     DeviceGuard g(s.device_);
-    const TuningSnapshot& tuning = currentTuning();     // one view for both passes
-    BlurPassWork rowWork = { (int)kx.total() }, colWork = { (int)ky.total() };
+    const TuningSnapshot& tuning = currentTuning();     // one view for every launch
     kernels::Workload w;
     w.rows = src.rows;
     w.cols = src.cols;
     w.type = src.type();
-    w.detail = &rowWork;
-    kernels::KernelChoice rowPass, colPass;
-    if (!selectLaunch(tuning, blurRowsTunable(), s.device_, w, rowPass))
-        return false;
-    w.detail = &colWork;
-    if (!selectLaunch(tuning, blurColsTunable(), s.device_, w, colPass))
-        return false;
-    const size_t bufBytes = blurBufferBytes(rowPass, w);
-    const Workspace buf(s, getDevice(src), src.rows, bufBytes / src.rows);
     kernels::GaussianBlurArgs a;
-    a.src = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
-    a.sstep = src.step[0];
-    a.buf = buf.data();
-    a.bstep = bufBytes / src.rows;
-    a.dst = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
-    a.dstep = dst.step[0];
     a.rows = src.rows;
     a.cols = src.cols;
     a.depth = depth;
@@ -152,12 +172,57 @@ bool GpuSmoothOps<Base>::gaussianBlur(const UMat& src, UMat& dst, const Mat& kx6
     a.ky = ky.ptr();
     a.kyn = (int)ky.total();
     a.border = borderType;
+    kernels::KernelChoice algorithm;
+    if (selectLaunch(tuning, gaussianBlurTunable(), s.device_, w, algorithm) && src.u != dst.u &&
+        kernels::variantInfo(kernels::BlurAlgorithms(), algorithm.variant).params[0].value == kernels::BLUR_TILED &&
+        runTiled(src, dst, a, tuning, w, s, stream))
+        return true;
+    BlurPassWork rowWork = { a.kxn }, colWork = { a.kyn };
+    w.detail = &rowWork;
+    kernels::KernelChoice rowPass, colPass;
+    if (!selectLaunch(tuning, blurRowsTunable(), s.device_, w, rowPass))
+        return false;
+    w.detail = &colWork;
+    if (!selectLaunch(tuning, blurColsTunable(), s.device_, w, colPass))
+        return false;
+    const size_t bufBytes = blurBufferBytes(rowPass, w);
+    const Workspace buf(s, getDevice(src), src.rows, bufBytes / src.rows);
+    a.src = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
+    a.sstep = src.step[0];
+    a.buf = buf.data();
+    a.bstep = bufBytes / src.rows;
+    a.dst = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
+    a.dstep = dst.step[0];
     clearStaleError();
     int submitted = 0;
     const CV_GPU(Error_t) r = kernels::gaussianBlur(a, rowPass, colPass, w, submitted, s.s_);
     if (!finished(r, submitted, s, "GaussianBlur"))
         return false;
     buf.keepUntilDone(stream);
+    stream.retain({ src, dst });
+    return true;
+}
+
+template<typename Base>
+bool GpuSmoothOps<Base>::runTiled(const UMat& src, const UMat& dst, kernels::GaussianBlurArgs& a,
+                                  const TuningSnapshot& tuning, kernels::Workload w, GpuStream& s, Stream& stream)
+{
+    const kernels::BlurTiledWork taps = { a.kxn, a.kyn };
+    w.detail = &taps;
+    kernels::KernelChoice c;
+    if (!selectLaunch(tuning, blurTiledTunable(), s.device_, w, c))
+        return false;
+    a.src = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
+    a.sstep = src.step[0];
+    a.buf = 0;
+    a.bstep = 0;
+    a.dst = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
+    a.dstep = dst.step[0];
+    clearStaleError();
+    int submitted = 0;
+    const CV_GPU(Error_t) r = kernels::gaussianBlurTiled(a, c, w, submitted, s.s_);
+    if (!finished(r, submitted, s, "GaussianBlur"))
+        return false;
     stream.retain({ src, dst });
     return true;
 }

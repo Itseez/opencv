@@ -52,29 +52,47 @@ double blurTolerance(int depth)
 
 struct BlurCase { Size ksize; double sigmaX, sigmaY; };
 
+//! gives @p backend its own tuning back when it goes out of scope
+struct TuningReset
+{
+    explicit TuningReset(const String& backend) : backend_(backend) {}
+    ~TuningReset() { accel::setTuning(backend_, String()); }
+    String backend_;
+};
+
+//! the tunings that make GaussianBlur run each of its algorithms
+const char* const BLUR_ALGORITHMS[] = { "gaussianBlur:algo=twopass", "gaussianBlur:algo=tiled" };
+
 TEST(Imgproc_Accel, GaussianBlur_matches_cpu)
 {
-    const int types[] = { CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC2, CV_16SC1, CV_32FC1, CV_32FC3 };
+    // 61 taps on CV_32FC4 need more shared memory per tile than CUDA gives by default, so it runs in two passes there
+    const int types[] = { CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC2, CV_16SC1, CV_32FC1, CV_32FC3, CV_32FC4 };
     const BlurCase cases[] = { { Size(3, 3), 0, 0 }, { Size(5, 5), 0, 0 }, { Size(7, 3), 1.3, 0.8 },
-                               { Size(1, 9), 0, 2 }, { Size(0, 0), 2.5, 0 } };
+                               { Size(1, 9), 0, 2 }, { Size(0, 0), 2.5, 0 }, { Size(61, 61), 9, 0 } };
     const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
     for (const accel::Device& d : devices())
-        for (int type : types)
+        for (const char* algorithm : BLUR_ALGORITHMS)
         {
-            const Mat src = randomImage(Size(641, 361), type);
-            const UMat u = src.upload(d);
-            for (const BlurCase& c : cases)
-                for (int border : borders)
-                {
-                    UMat dst;
-                    cv::GaussianBlur(u, dst, c.ksize, c.sigmaX, c.sigmaY, border);
-                    EXPECT_EQ(d, accel::getDevice(dst));
-                    EXPECT_TRUE(writtenByDevice(dst));
-                    Mat expected;
-                    cv::GaussianBlur(src, expected, c.ksize, c.sigmaX, c.sigmaY, border);
-                    EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(CV_MAT_DEPTH(type)))
-                        << d.name() << " " << typeToString(type) << " ksize " << c.ksize << " border " << border;
-                }
+            TuningReset reset(d.backend());
+            accel::setTuning(d.backend(), algorithm);
+            for (int type : types)
+            {
+                const Mat src = randomImage(Size(641, 361), type);
+                const UMat u = src.upload(d);
+                for (const BlurCase& c : cases)
+                    for (int border : borders)
+                    {
+                        UMat dst;
+                        cv::GaussianBlur(u, dst, c.ksize, c.sigmaX, c.sigmaY, border);
+                        EXPECT_EQ(d, accel::getDevice(dst));
+                        EXPECT_TRUE(writtenByDevice(dst));
+                        Mat expected;
+                        cv::GaussianBlur(src, expected, c.ksize, c.sigmaX, c.sigmaY, border);
+                        EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(CV_MAT_DEPTH(type)))
+                            << d.name() << " " << algorithm << " " << typeToString(type) << " ksize " << c.ksize
+                            << " border " << border;
+                    }
+            }
         }
 }
 
@@ -83,6 +101,10 @@ TEST(Imgproc_Accel, GaussianBlur_images_smaller_than_the_kernel)
     const Size sizes[] = { Size(1, 1), Size(7, 1), Size(1, 7), Size(3, 2), Size(2, 5) };
     const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
     for (const accel::Device& d : devices())
+      for (const char* algorithm : BLUR_ALGORITHMS)
+      {
+        TuningReset reset(d.backend());
+        accel::setTuning(d.backend(), algorithm);
         for (int type : { CV_8UC1, CV_32FC1 })
             for (Size sz : sizes)
                 for (int border : borders)
@@ -94,8 +116,9 @@ TEST(Imgproc_Accel, GaussianBlur_images_smaller_than_the_kernel)
                     Mat expected;
                     cv::GaussianBlur(src, expected, Size(5, 7), 0, 0, border);
                     EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(CV_MAT_DEPTH(type)))
-                        << d.name() << " " << typeToString(type) << " " << sz << " border " << border;
+                        << d.name() << " " << algorithm << " " << typeToString(type) << " " << sz << " border " << border;
                 }
+      }
 }
 
 TEST(Imgproc_Accel, GaussianBlur_long_kernels_run_on_the_cpu)
@@ -138,6 +161,14 @@ TEST(Imgproc_Accel, GaussianBlur_in_place_and_regions)
             cv::GaussianBlur(src(r), expected, Size(7, 7), 0, 0, BORDER_REFLECT_101 | isolated);
             EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << d.name() << " isolated " << isolated;
         }
+
+        // the output a region of another image: written through its parent's step, the rest left alone
+        UMat canvas = Mat(src.size(), src.type(), Scalar::all(7)).upload(d), out = canvas(r);
+        cv::GaussianBlur(whole(r), out, Size(7, 7), 0, 0, BORDER_REFLECT_101 | BORDER_ISOLATED);
+        EXPECT_TRUE(writtenByDevice(canvas));
+        Mat expectedCanvas(src.size(), src.type(), Scalar::all(7));
+        cv::GaussianBlur(src(r), expectedCanvas(r), Size(7, 7), 0, 0, BORDER_REFLECT_101 | BORDER_ISOLATED);
+        EXPECT_EQ(0, cvtest::norm(expectedCanvas, toHost(canvas), NORM_INF)) << d.name() << " into a region";
     }
 }
 
@@ -185,31 +216,29 @@ TEST(Imgproc_Accel, warpAffine_matches_cpu)
         }
 }
 
-//! gives @p backend its own tuning back when it goes out of scope
-struct TuningReset
-{
-    explicit TuningReset(const String& backend) : backend_(backend) {}
-    ~TuningReset() { accel::setTuning(backend_, String()); }
-    String backend_;
-};
-
 //! GaussianBlur on @p d, tuned as @p spec says, matches the CPU
 void expectBlurMatchesCpu(const accel::Device& d, const String& spec)
 {
+    // kernel heights that end a patch's loop over its taps in different ways
+    const Size ksizes[] = { Size(7, 5), Size(5, 1), Size(3, 9) };
     for (int depth : { CV_8U, CV_16U, CV_16S, CV_32F })
         for (int cn = 1; cn <= 4; cn++)
-            for (int border : { BORDER_CONSTANT, BORDER_REFLECT_101 })
-            {
-                const int type = CV_MAKETYPE(depth, cn);
-                const Mat src = randomImage(Size(203, 131), type);
-                UMat dst;
-                cv::GaussianBlur(src.upload(d), dst, Size(7, 5), 1.7, 1.1, border);
-                EXPECT_TRUE(writtenByDevice(dst));
-                Mat expected;
-                cv::GaussianBlur(src, expected, Size(7, 5), 1.7, 1.1, border);
-                EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(depth))
-                    << d.name() << " " << spec << " " << typeToString(type) << " border " << border;
-            }
+        {
+            const int type = CV_MAKETYPE(depth, cn);
+            const Mat src = randomImage(Size(203, 131), type);
+            for (Size ksize : ksizes)
+                for (int border : { BORDER_CONSTANT, BORDER_REFLECT_101 })
+                {
+                    UMat dst;
+                    cv::GaussianBlur(src.upload(d), dst, ksize, 1.7, 1.1, border);
+                    EXPECT_TRUE(writtenByDevice(dst));
+                    Mat expected;
+                    cv::GaussianBlur(src, expected, ksize, 1.7, 1.1, border);
+                    EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), blurTolerance(depth))
+                        << d.name() << " " << spec << " " << typeToString(type) << " ksize " << ksize << " border "
+                        << border;
+                }
+        }
 }
 
 //! warpAffine on @p d, tuned as @p spec says, matches the CPU
@@ -234,7 +263,7 @@ void expectWarpMatchesCpu(const accel::Device& d, const String& spec)
 
 TEST(Imgproc_Accel, kernels_match_cpu_in_every_tuning)
 {
-    const char* kernels[] = { "blurRows", "blurCols", "warpAffine" };
+    const char* kernels[] = { "blurRows", "blurCols", "blurTiled", "warpAffine" };
     const char* blocks[] = { "32x8", "7x5", "64x2", "128x1", "16x16" };
     unsigned n = 0;
     for (const accel::Device& d : devices())
@@ -244,7 +273,9 @@ TEST(Imgproc_Accel, kernels_match_cpu_in_every_tuning)
             for (int px : { 1, 2, 4 })
                 for (int py : { 1, 2, 4 })
                 {
-                    const String spec = String(kernel) + cv::format(":px=%d,py=%d,block=", px, py) + blocks[n % 5] +
+                    const String algorithm = String(kernel) == "blurTiled" ? "gaussianBlur:algo=tiled;"
+                                           : String(kernel).compare(0, 4, "blur") == 0 ? "gaussianBlur:algo=twopass;" : "";
+                    const String spec = algorithm + kernel + cv::format(":px=%d,py=%d,block=", px, py) + blocks[n % 5] +
                                         cv::format(",loopy=%d", (int)(1 + n % 3));
                     n++;
                     TuningReset reset(d.backend());
@@ -281,7 +312,8 @@ TEST(Imgproc_Accel, tunings_are_checked)
         for (const char* spec : bad)
             EXPECT_THROW(accel::setTuning(d.backend(), spec), cv::Exception) << d.name() << " " << spec;
         TuningReset reset(d.backend());
-        accel::setTuning(d.backend(), " blurRows:block=64x4 ; blurRows@8UC1:py=4 ; blurCols@CV_32FC1:px=4,loopy=2 ;");
+        accel::setTuning(d.backend(), " gaussianBlur:algo=twopass ; blurRows:block=64x4 ; blurRows@8UC1:py=4 ;"
+                                      " blurCols@CV_32FC1:px=4,loopy=2 ;");
         const Mat src = randomImage(Size(99, 77), CV_8UC1);
         UMat dst;
         cv::GaussianBlur(src.upload(d), dst, Size(5, 5), 0);
@@ -290,7 +322,7 @@ TEST(Imgproc_Accel, tunings_are_checked)
         EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << d.name();
 
         // well formed, but the patch kernels take 2-D blocks only: an error where it is used
-        accel::setTuning(d.backend(), "blurRows:block=8x8x2");
+        accel::setTuning(d.backend(), "gaussianBlur:algo=twopass;blurRows:block=8x8x2");
         EXPECT_THROW(cv::GaussianBlur(src.upload(d), dst, Size(5, 5), 0), cv::Exception) << d.name();
     }
     EXPECT_THROW(accel::setTuning("nosuch", String()), cv::Exception);
@@ -405,6 +437,8 @@ TEST(Imgproc_Accel, failed_launches_are_errors_and_never_run_on_the_cpu)
         const Mat M = getRotationMatrix2D(Point2f(30.f, 20.f), 10., 1.);
         cv::warpAffine(src, warped, M, src.size());
         UMat dst;
+        TuningReset tuning(d.backend());
+        accel::setTuning(d.backend(), "gaussianBlur:algo=twopass");
         accel::injectLaunchFailure(d.backend(), 2);     // the column pass, once the row pass is queued
         EXPECT_THROW(cv::GaussianBlur(src.upload(d), dst, Size(5, 5), 0), cv::Exception) << d.name();
         accel::injectLaunchFailure(d.backend(), 1);     // the first launch: nothing queued, still an error

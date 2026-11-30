@@ -148,6 +148,107 @@ __global__ void blurCols(BlurPassArgs<typename Blur<T>::K> a)
     }
 }
 
+//! the taps of the tiled kernel, in whole 32-bit words: with 16-bit ones in its arguments, gfx1151 code read some
+//! taps of the second row of a patch from the wrong address
+template<typename K> struct TapWord { typedef K type; };
+template<> struct TapWord<unsigned short> { typedef unsigned type; };
+
+//! both passes in one launch: @p src filtered with @p kx along rows and @p ky along columns into @p dst
+template<typename K>
+struct BlurTiledArgs
+{
+    const unsigned char* src;
+    size_t sstep;
+    unsigned char* dst;
+    size_t dstep;
+    int rows, cols, border;
+    Taps<K> kx, ky;
+};
+
+/* A block per tile of TW x TH output pixels (blockDim times PX x PY). First the tile's columns are filtered along x
+   into shared memory, RX neighbours per thread, for its rows and the ry rows above and below that the y taps reach,
+   as the row pass would filter them; then each thread filters PY rows down PX columns, blockDim.x apart so that its
+   writes coalesce, from shared memory. Every sum takes its taps in the order the two passes do, so the results are
+   theirs. */
+template<typename T, int CN, typename Config>
+__global__ void blurTiled(BlurTiledArgs<typename TapWord<typename Blur<T>::K>::type> a)
+{
+    typedef typename Blur<T>::W W;
+    typedef typename Blur<T>::A A;
+    extern __shared__ unsigned long long blurTile[];
+    W* mid = (W*)blurTile;
+    const int PX = Config::PX, PY = Config::PY;
+    const int RX = 4;   // 2 and 8 were slower on an RTX 4080
+    const int rows = a.rows, cols = a.cols, border = a.border;
+    const int rx = a.kx.n / 2, ry = a.ky.n / 2;
+    const int TW = blockDim.x * PX, TH = blockDim.y * PY, midRows = TH + 2 * ry;
+    const int x0 = blockIdx.x * TW;
+    const int groups = (TW + RX - 1) / RX, threads = blockDim.x * blockDim.y;
+    const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const unsigned tiles = (unsigned)((rows + TH - 1) / TH);
+    for (unsigned tile = blockIdx.y; tile < tiles; tile += gridDim.y)
+    {
+        const int y0 = (int)tile * TH;
+        for (int k = tid; k < midRows * groups; k += threads)
+        {
+            const int r = k / groups, c = (k - r * groups) * RX;
+            const int y = borderIndex(y0 + r - ry, rows, border);
+            W acc[1][RX][CN];
+            if (y >= 0)
+                convolve(a.kx, x0 + c, cols, border, (const T*)(a.src + (size_t)y * a.sstep), CN * sizeof(T), 0, 1,
+                         acc);
+            else
+                for (int i = 0; i < RX; i++)
+                    for (int ch = 0; ch < CN; ch++)
+                        acc[0][i][ch] = 0;
+#pragma unroll
+            for (int i = 0; i < RX; i++)
+                if (c + i < TW)
+                    for (int ch = 0; ch < CN; ch++)
+                        mid[(r * TW + c + i) * CN + ch] = acc[0][i][ch];
+        }
+        __syncthreads();
+        const int r0 = threadIdx.y * PY;
+#pragma unroll
+        for (int i = 0; i < PX; i++)
+        {
+            const int c = threadIdx.x + i * blockDim.x;
+            if (x0 + c >= cols)
+                continue;
+            A acc[PY][CN];
+#pragma unroll
+            for (int m = 0; m < PY; m++)
+                for (int ch = 0; ch < CN; ch++)
+                    acc[m][ch] = 0;
+            for (int t = 0; t < a.ky.n + PY - 1; t++)
+            {
+                const W* line = mid + ((r0 + t) * TW + c) * CN;
+                A v[CN];
+                for (int ch = 0; ch < CN; ch++)
+                    v[ch] = line[ch];
+#pragma unroll
+                for (int m = 0; m < PY; m++)
+                {
+                    const int j = t - m;
+                    if (j >= 0 && j < a.ky.n)
+                        for (int ch = 0; ch < CN; ch++)
+                            acc[m][ch] += (A)a.ky.v[j] * v[ch];
+                }
+            }
+#pragma unroll
+            for (int m = 0; m < PY; m++)
+            {
+                if (y0 + r0 + m >= rows)
+                    break;
+                T* out = (T*)(a.dst + (size_t)(y0 + r0 + m) * a.dstep) + (x0 + c) * CN;
+                for (int ch = 0; ch < CN; ch++)
+                    out[ch] = blurResult<T>(acc[m][ch]);
+            }
+        }
+        __syncthreads();
+    }
+}
+
 // the instances of the two passes for T and CN
 template<typename T, int CN>
 struct BlurRowsInstances : BlurRowsKernel
@@ -179,6 +280,37 @@ BlurPassArgs<K> blurPass(const GaussianBlurArgs& a, const unsigned char* src, si
     p.k.n = n;
     memcpy(p.k.v, k, n * sizeof(K));
     return p;
+}
+
+template<typename T, int CN>
+struct BlurTiledInstances : BlurTiledKernel
+{
+    typedef BlurTiledArgs<typename TapWord<typename Blur<T>::K>::type> Args;
+    template<typename Config> static const void* function() { return (const void*)blurTiled<T, CN, Config>; }
+};
+
+template<typename T, int CN>
+CV_GPU(Error_t) gaussianBlurTiledN(const GaussianBlurArgs& a, const KernelChoice& c, const Workload& w, int& submitted,
+                                   CV_GPU(Stream_t) s)
+{
+    typedef typename Blur<T>::K K;
+    BlurTiledArgs<typename TapWord<K>::type> t;
+    t.src = a.src;
+    t.sstep = a.sstep;
+    t.dst = a.dst;
+    t.dstep = a.dstep;
+    t.rows = a.rows;
+    t.cols = a.cols;
+    t.border = a.border;
+    t.kx.n = a.kxn;
+    t.ky.n = a.kyn;
+    for (int j = 0; j < a.kxn; j++)
+        t.kx.v[j] = ((const K*)a.kx)[j];
+    for (int j = 0; j < a.kyn; j++)
+        t.ky.v[j] = ((const K*)a.ky)[j];
+    const CV_GPU(Error_t) r = launchVariant<BlurTiledInstances<T, CN> >(c, w, t, s);
+    submitted = r == CV_GPU(Success);
+    return r;
 }
 
 template<typename T, int CN>
@@ -225,6 +357,12 @@ CV_GPU(Error_t) gaussianBlur(const GaussianBlurArgs& a, const KernelChoice& rowP
 }
 
 template<typename T, int CN>
+bool blurTiledResourcesN(int id, int device, KernelResources& r)
+{
+    return variantResources<BlurTiledInstances<T, CN> >(id, device, r);
+}
+
+template<typename T, int CN>
 bool blurRowsResourcesN(int id, int device, KernelResources& r)
 {
     return variantResources<BlurRowsInstances<T, CN> >(id, device, r);
@@ -258,6 +396,38 @@ bool blurColsResources(int type, int id, int device, KernelResources& r)
     case CV_16U: CV_ACCEL_GPU_BY_CN_BOOL(blurColsResourcesN, unsigned short, id, device, r)
     case CV_16S: CV_ACCEL_GPU_BY_CN_BOOL(blurColsResourcesN, short, id, device, r)
     case CV_32F: CV_ACCEL_GPU_BY_CN_BOOL(blurColsResourcesN, float, id, device, r)
+    default: return false;
+    }
+}
+
+CV_GPU(Error_t) gaussianBlurTiled(const GaussianBlurArgs& a, const KernelChoice& c, const Workload& w, int& submitted,
+                                  CV_GPU(Stream_t) s)
+{
+    submitted = 0;
+    if (a.rows <= 0 || a.cols <= 0)
+        return CV_GPU(Success);
+    if (a.kxn < 1 || a.kxn > GAUSSIAN_MAX_TAPS || a.kyn < 1 || a.kyn > GAUSSIAN_MAX_TAPS)
+        return CV_GPU(ErrorInvalidValue);
+    const int cn = a.cn;
+    switch (a.depth)
+    {
+    case CV_8U: CV_ACCEL_GPU_BY_CN(gaussianBlurTiledN, unsigned char, a, c, w, submitted, s)
+    case CV_16U: CV_ACCEL_GPU_BY_CN(gaussianBlurTiledN, unsigned short, a, c, w, submitted, s)
+    case CV_16S: CV_ACCEL_GPU_BY_CN(gaussianBlurTiledN, short, a, c, w, submitted, s)
+    case CV_32F: CV_ACCEL_GPU_BY_CN(gaussianBlurTiledN, float, a, c, w, submitted, s)
+    default: return CV_GPU(ErrorInvalidValue);
+    }
+}
+
+bool blurTiledResources(int type, int id, int device, KernelResources& r)
+{
+    const int cn = channelsOf(type);
+    switch (CV_MAT_DEPTH(type))
+    {
+    case CV_8U: CV_ACCEL_GPU_BY_CN_BOOL(blurTiledResourcesN, unsigned char, id, device, r)
+    case CV_16U: CV_ACCEL_GPU_BY_CN_BOOL(blurTiledResourcesN, unsigned short, id, device, r)
+    case CV_16S: CV_ACCEL_GPU_BY_CN_BOOL(blurTiledResourcesN, short, id, device, r)
+    case CV_32F: CV_ACCEL_GPU_BY_CN_BOOL(blurTiledResourcesN, float, id, device, r)
     default: return false;
     }
 }
