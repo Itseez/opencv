@@ -5,14 +5,14 @@
 #include "test_precomp.hpp"
 #include <opencv2/core/cuda.hpp>
 
-#ifdef HAVE_CUDA
+#if defined(CV_CUDA4DNN) && CV_CUDA4DNN
 #include "../src/cuda4dnn/csl/workspace.hpp"
 #include <limits>
 #endif
 
 namespace opencv_test { namespace {
 
-#ifdef HAVE_CUDA
+#if defined(CV_CUDA4DNN) && CV_CUDA4DNN
 
 #define EXPECT_CV_ERROR_CODE(expr, expected_code) \
     do { \
@@ -141,6 +141,7 @@ TEST(CUDA_Workspace, TensorResizeAndManagedPtrOverflow)
         EXPECT_CV_ERROR_CODE(tensor.resize(0, 1), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(-1, 4), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(-1, -1), cv::Error::StsBadArg);
+        EXPECT_CV_ERROR_CODE(tensor.resize(std::numeric_limits<std::size_t>::max()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(zero_shape.begin(), zero_shape.end()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(neg_shape.begin(), neg_shape.end()), cv::Error::StsBadArg);
         EXPECT_CV_ERROR_CODE(tensor.resize(neg_pair.begin(), neg_pair.end()), cv::Error::StsBadArg);

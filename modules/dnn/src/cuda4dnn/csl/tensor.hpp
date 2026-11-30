@@ -97,6 +97,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             return false;
         }
 
+        template <class T>
+        inline std::int64_t to_int64_extent(T x) noexcept {
+            return exceeds_int64_max(x) ? std::int64_t{ 0 } : static_cast<std::int64_t>(x);
+        }
+
         template <class ForwardItr>
         inline std::size_t checked_shape_product(
             ForwardItr start, ForwardItr end, std::size_t max_elems,
@@ -363,19 +368,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         void resize(Sizes... new_sizes_) {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "required rank exceeds maximum supported rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool valid[] = { (new_sizes_ > 0)... };
-            for (bool ok : valid) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "invalid axis size");
-                }
-            }
-            const bool fits[] = { !detail::exceeds_size_t(new_sizes_)... };
-            for (bool ok : fits) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "tensor shape overflows size_t");
-                }
-            }
-            std::array<size_type, sizeof...(Sizes)> new_sizes = { static_cast<size_type>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             resize(std::begin(new_sizes), std::end(new_sizes));
         }
 
@@ -431,13 +424,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         void reshape(Sizes... new_sizes_) {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "required rank exceeds maximum supported rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool too_large[] = { detail::exceeds_int64_max(new_sizes_)... };
-            for (bool bad : too_large) {
-                if (bad) {
-                    CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-                }
-            }
-            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { static_cast<std::int64_t>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             reshape(std::begin(new_sizes), std::end(new_sizes));
         }
 
@@ -719,13 +706,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         void reshape(Sizes... new_sizes_) {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "unsupported tensor rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool too_large[] = { detail::exceeds_int64_max(new_sizes_)... };
-            for (bool bad : too_large) {
-                if (bad) {
-                    CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-                }
-            }
-            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { static_cast<std::int64_t>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             reshape(std::begin(new_sizes), std::end(new_sizes));
         }
 
@@ -838,14 +819,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
             /* the number of elements must not exceed the remaining span size */
             auto max_size = (cur_size - offset);
             detail::checked_shape_product(
@@ -864,19 +837,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         TensorSpan subspan(size_type offset, Sizes... new_sizes_) const {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "required rank exceeds maximum supported rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool valid[] = { (new_sizes_ > 0)... };
-            for (bool ok : valid) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "invalid axis size");
-                }
-            }
-            const bool fits[] = { !detail::exceeds_size_t(new_sizes_)... };
-            for (bool ok : fits) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "axis lengths lead to OOB accesses");
-                }
-            }
-            std::array<size_type, sizeof...(Sizes)> new_sizes = { static_cast<size_type>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             return subspan(offset, std::begin(new_sizes), std::end(new_sizes));
         }
 
@@ -1066,13 +1027,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         void reshape(Sizes... new_sizes_) {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "required rank exceeds maximum supported rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool too_large[] = { detail::exceeds_int64_max(new_sizes_)... };
-            for (bool bad : too_large) {
-                if (bad) {
-                    CV_Error(Error::StsBadArg, "new axes do not preserve the tensor element count");
-                }
-            }
-            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { static_cast<std::int64_t>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             reshape(std::begin(new_sizes), std::end(new_sizes));
         }
 
@@ -1188,14 +1143,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             auto cur_size = size();
             CV_Assert(offset < cur_size);
 
-            using ItrValueType = typename std::iterator_traits<ForwardItr>::value_type;
-
-            /* sizes must be positive numbers */
-            auto invalid_sizes = std::count_if(start, end, [](ItrValueType x) {
-                return !(x > 0);
-            });
-            if (invalid_sizes) { CV_Error(Error::StsBadArg, "invalid axis size"); }
-
             /* the number of elements must not exceed the remaining view size */
             auto max_size = (cur_size - offset);
             detail::checked_shape_product(
@@ -1214,19 +1161,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         TensorView subview(size_type offset, Sizes... new_sizes_) const {
             static_assert(sizeof...(Sizes) <= CSL_MAX_TENSOR_RANK, "required rank exceeds maximum supported rank");
             static_assert(sizeof...(Sizes) > 0, "no sizes provided");
-            const bool valid[] = { (new_sizes_ > 0)... };
-            for (bool ok : valid) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "invalid axis size");
-                }
-            }
-            const bool fits[] = { !detail::exceeds_size_t(new_sizes_)... };
-            for (bool ok : fits) {
-                if (!ok) {
-                    CV_Error(Error::StsBadArg, "axes lengths lead to OOB accesses");
-                }
-            }
-            std::array<size_type, sizeof...(Sizes)> new_sizes = { static_cast<size_type>(new_sizes_)... };
+            std::array<std::int64_t, sizeof...(Sizes)> new_sizes = { detail::to_int64_extent(new_sizes_)... };
             return subview(offset, std::begin(new_sizes), std::end(new_sizes));
         }
 
