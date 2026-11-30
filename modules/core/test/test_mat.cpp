@@ -1282,34 +1282,61 @@ TEST(Core_Reduce, int8_signed_extremes)
 }
 
 // The 2D reduce has no lookup-table kernels for these depths, so it hands them to the n-D path.
-TEST(Core_Reduce, new_depths_match_double_reference)
+typedef testing::TestWithParam<testing::tuple<int, int, int> > Core_ReduceNewDepths;
+
+TEST_P(Core_ReduceNewDepths, matches_double_reference)
 {
-    const double vals[6] = { 1, 5, 2, 7, 0, 3 };
-    for (int depth : { CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S })
-    {
-        Mat src;
-        Mat(2, 3, CV_64F, (void*)vals).convertTo(src, depth);
+    const int depth = get<0>(GetParam());
+    const int dim = get<1>(GetParam());
+    const int op = get<2>(GetParam());
+    // CV_64S and CV_16BF are signed, so they also get negative values.
+    const bool isSigned = depth == CV_64S || depth == CV_16BF;
+    const double vals[6] = { 1, isSigned ? -5. : 5., 2, 7, 0, isSigned ? -3. : 3. };
+    Mat src;
+    Mat(2, 3, CV_64F, (void*)vals).convertTo(src, depth);
 
-        for (int dim = 0; dim <= 1; dim++)
-        {
-            for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX })
-            {
-                SCOPED_TRACE(cv::format("depth=%d dim=%d op=%d", depth, dim, op));
-                const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
-                const int dtype = extrema ? depth : CV_64F;
-
-                Mat dst, wide, expected;
-                ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, dtype));
-                ASSERT_EQ(dst.type(), dtype);
-                src.convertTo(wide, CV_64F);
-                cv::reduce(wide, expected, dim, op, CV_64F);
-                dst.convertTo(dst, CV_64F);
-                EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-12);
-            }
-        }
-    }
+    const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
+    const int dtype = extrema ? depth : CV_64F;
+    Mat dst, wide, expected;
+    ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, dtype));
+    ASSERT_EQ(dst.type(), dtype);
+    src.convertTo(wide, CV_64F);
+    cv::reduce(wide, expected, dim, op, CV_64F);
+    dst.convertTo(dst, CV_64F);
+    EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), 1e-12);
 }
 
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNewDepths,
+                        testing::Combine(testing::Values(CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S),
+                                         testing::Values(0, 1),
+                                         testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX)));
+
+// MIN and MAX must keep 64-bit values exact; going through double would round these.
+TEST(Core_Reduce, min_max_keep_64bit_extremes)
+{
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        SCOPED_TRACE(cv::format("dim=%d", dim));
+        const int rows = dim == 0 ? 3 : 1, cols = dim == 0 ? 1 : 3;
+        int64 s[3] = { std::numeric_limits<int64>::max() - 1, std::numeric_limits<int64>::min() + 1, -1 };
+        uint64 u[3] = { std::numeric_limits<uint64>::max() - 1, 1, 2 };
+        unsigned w[3] = { std::numeric_limits<unsigned>::max(), 1, 2 };
+        Mat r;
+
+        cv::reduce(Mat(rows, cols, CV_64S, s), r, dim, REDUCE_MAX);
+        EXPECT_EQ(s[0], r.at<int64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64S, s), r, dim, REDUCE_MIN);
+        EXPECT_EQ(s[1], r.at<int64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64U, u), r, dim, REDUCE_MAX);
+        EXPECT_EQ(u[0], r.at<uint64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_64U, u), r, dim, REDUCE_MIN);
+        EXPECT_EQ(u[1], r.at<uint64>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_32U, w), r, dim, REDUCE_MAX);
+        EXPECT_EQ(w[0], r.at<unsigned>(0, 0));
+        cv::reduce(Mat(rows, cols, CV_32U, w), r, dim, REDUCE_MIN);
+        EXPECT_EQ(w[1], r.at<unsigned>(0, 0));
+    }
+}
 
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
