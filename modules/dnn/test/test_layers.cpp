@@ -6623,12 +6623,14 @@ TEST(Layer_Test_Hardmax_Axis, coercedTail)
     lp.set("axis", 1);
     lp.set("coerced_2d", true);
     Ptr<Layer> layer = LayerFactory::createLayerInstance("Hardmax", lp);
+    ASSERT_TRUE(layer);
     int dims[] = {2, 2, 3};
     Mat input(3, dims, CV_32F);
     for (int i = 0; i < 12; ++i)
         input.ptr<float>()[i] = static_cast<float>(i);
     std::vector<Mat> inputs = {input}, outputs;
     runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
     for (int i = 0; i < 12; ++i)
         EXPECT_EQ(i % 6 == 5 ? 1.f : 0.f, outputs[0].ptr<float>()[i]);
 }
