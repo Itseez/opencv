@@ -3160,8 +3160,9 @@ TEST_F(FastFilterEngineTest, FullImage) {
 TEST(Imgproc_BoxFilter, small_roi_parent_border)
 {
     const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
-    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1), Rect(3, 3, 2, 4) };
-    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(5, 5), Size(2, 4) };
+    const Rect rois[] = { Rect(7, 4, 1, 4), Rect(0, 6, 2, 2), Rect(6, 7, 2, 1),
+                          Rect(3, 0, 2, 4), Rect(3, 3, 2, 4) };
+    const Size ksizes[] = { Size(5, 3), Size(3, 5), Size(3, 3), Size(5, 5), Size(2, 4) };
     for (int type : { CV_32FC1, CV_32FC3, CV_64FC1 })
     for (int border : borders)
     for (const Rect& r : rois)
@@ -3170,6 +3171,9 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     for (int ax = 0; ax < k.width; ax++)
     for (int inplace = 0; inplace < 2; inplace++)
     {
+        SCOPED_TRACE(testing::Message() << "type=" << typeToString(type) << " border=" << border
+                     << " roi=" << r << " ksize=" << k << " anchor=" << Point(ax, ay)
+                     << " inplace=" << inplace);
         Mat img(8, 8, type);
         randu(img, 0, 100);
         const int cn = img.channels();
@@ -3202,9 +3206,7 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
             boxFilter(img(r), dst, -1, k, Point(ax, ay), false, border);
         Mat dst64;
         dst.convertTo(dst64, CV_64F);
-        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3)
-            << "type=" << typeToString(type) << " border=" << border << " roi=" << r << " ksize=" << k
-            << " anchor=" << Point(ax, ay) << " inplace=" << inplace;
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), 1e-3);
     }
 }
 
