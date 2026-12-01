@@ -483,7 +483,7 @@ class aruco_objdetect_test(NewOpenCVTests):
         vis = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners)
         self.assertFalse(np.array_equal(vis, board_img))
         vis_with_ids = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners, charuco_ids)
-        self.assertFalse(np.array_equal(vis_with_ids, board_img))
+        self.assertFalse(np.array_equal(vis_with_ids, vis))
 
         # invalid shapes must throw Exception
         img = np.zeros((60, 60), dtype=np.uint8)

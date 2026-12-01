@@ -559,36 +559,35 @@ void drawDetectedCornersCharuco(InputOutputArray _image, InputArray _charucoCorn
         return;
     }
 
-    Mat charucoCorners = _charucoCorners.getMat();
+    const Mat charucoCorners = _charucoCorners.getMat();
     const int nCorners = charucoCorners.checkVector(2, -1, false);
     CV_Assert(nCorners >= 0);
 
-    Mat charucoIds;
+    Mat ids32s;
     if (!_charucoIds.empty()) {
-        charucoIds = _charucoIds.getMat();
+        const Mat charucoIds = _charucoIds.getMat();
         CV_Assert(charucoIds.checkVector(1, CV_32S, false) == nCorners);
-        if (!charucoIds.isContinuous())
-            charucoIds = charucoIds.clone();
-        if (charucoIds.dims > 2)
-            charucoIds = charucoIds.reshape(1, nCorners);
+        charucoIds.convertTo(ids32s, CV_32S);
+        if (!ids32s.isContinuous())
+            ids32s = ids32s.clone();
     }
 
-    if (charucoCorners.depth() != CV_32S)
-        charucoCorners.convertTo(charucoCorners, CV_32S);
-    if (!charucoCorners.isContinuous())
-        charucoCorners = charucoCorners.clone();
-    if (charucoCorners.channels() == 1 || charucoCorners.dims > 2)
-        charucoCorners = charucoCorners.reshape(2, nCorners);
+    Mat corners32s;
+    charucoCorners.convertTo(corners32s, CV_32S);
+    if (!corners32s.isContinuous())
+        corners32s = corners32s.clone();
+
+    const int* p = corners32s.ptr<int>();
+    const int* idsPtr = ids32s.empty() ? nullptr : ids32s.ptr<int>();
 
     for(int i = 0; i < nCorners; i++) {
-        Point corner = charucoCorners.at<Point>(i);
+        Point corner(p[2 * i], p[2 * i + 1]);
         // draw first corner mark
         rectangle(_image, corner - Point(3, 3), corner + Point(3, 3), cornerColor, 1, LINE_AA);
         // draw ID
-        if(!charucoIds.empty()) {
-            int id = charucoIds.at<int>(i);
+        if(idsPtr) {
             stringstream s;
-            s << "id=" << id;
+            s << "id=" << idsPtr[i];
             putText(_image, s.str(), corner + Point(5, -5), FONT_HERSHEY_SIMPLEX, 0.5,
                     cornerColor, 2);
         }

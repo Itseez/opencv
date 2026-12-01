@@ -774,12 +774,23 @@ TEST_P(CharucoDraw, testDrawDetected) {
     // 1D 2-channel layout (as returned by C++ 5.x detectBoard)
     std::vector<int> shape1d = {4};
     checkDrawCharuco(detected[0].reshape(2, shape1d));
+    // 3D (4, 1, 2) 1-channel layout
+    int sz3d[] = {4, 1, 2};
+    Mat corners3d(3, sz3d, CV_32F);
+    for (int i = 0; i < 4; i++) {
+        corners3d.at<float>(i, 0, 0) = (float)detected_golds[0][i].x;
+        corners3d.at<float>(i, 0, 1) = (float)detected_golds[0][i].y;
+    }
+    checkDrawCharuco(corners3d);
 
     // check drawDetectedCornersCharuco with ids
-    img = Mat::zeros(100, 100, CV_8UC1);
+    Mat imgNoIds = Mat::zeros(100, 100, CV_8UC1);
+    Mat imgWithIds = Mat::zeros(100, 100, CV_8UC1);
     vector<int> charucoIds = {0, 1, 2, 3};
-    ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(img, detected[0].reshape(1, 4), charucoIds, Scalar(255, 255, 255)));
-    EXPECT_GT(countNonZero(img), 0);
+    ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(imgNoIds, detected[0].reshape(1, 4), noArray(), Scalar(255, 255, 255)));
+    ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(imgWithIds, detected[0].reshape(1, 4), charucoIds, Scalar(255, 255, 255)));
+    EXPECT_GT(countNonZero(imgNoIds), 0);
+    EXPECT_GT(cvtest::norm(imgNoIds, imgWithIds, NORM_INF), 0.);
 
     // check empty and invalid inputs for drawDetectedCornersCharuco
     img = Mat::zeros(100, 100, CV_8UC1);
