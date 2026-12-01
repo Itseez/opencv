@@ -113,8 +113,13 @@ static void scaleRow(const float* src, float* dst, int n, float a)
 static void flashAttentionEngine(const float* Q, const float* K, const float* V, float* out,
                                  int B, int H, int Sq, int Skv, int D, int Dv, float scale, bool kTransposed)
 {
-    // Same block sizes as the MLAS kernel: Q rows per task and K/V rows per step.
-    const int QB = std::min(Sq, 256), KB = std::min(Skv, 256);
+    // Q rows per task and K/V rows per step as in the MLAS kernel; the Q block is halved
+    // until there are four tasks per thread, since every GEMM here is single-threaded.
+    const int nthreads = std::max(1, getNumThreads());
+    int QB = std::min(Sq, 256);
+    while (QB > FLASH_ATTN_MIN_Q_BLOCK && (int64_t)B * H * ((Sq + QB - 1) / QB) < 4 * (int64_t)nthreads)
+        QB /= 2;
+    const int KB = std::min(Skv, 256);
     const int qBlocks = (Sq + QB - 1) / QB, tasks = B * H * qBlocks;
     const size_t fsz = sizeof(float);
     const size_t qPackBytes = alignSize(hal::gemm32fPackBSize(QB, D, CV_HAL_GEMM_2_T), 64);

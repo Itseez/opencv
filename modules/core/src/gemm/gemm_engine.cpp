@@ -32,9 +32,7 @@ static void scaleC(float* C, size_t ldc, int m, int n, float beta)
 bool smeEnabled()
 {
 #if defined(CV_GEMM_HAVE_SME)
-    static const bool enabled = checkHardwareSupport(CPU_SME) &&
-                                utils::getConfigurationParameterBool("OPENCV_CORE_GEMM_SME", true) &&
-                                sme::vectorLength() >= 4;
+    static const bool enabled = checkHardwareSupport(CPU_SME) && sme::vectorLength() >= 4;
     return enabled;
 #else
     return false;
