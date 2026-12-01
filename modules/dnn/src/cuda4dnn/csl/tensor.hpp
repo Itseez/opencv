@@ -172,33 +172,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             }
             return 0;
         }
-
-        template <class ShapeArray, class ForwardItr>
-        inline void assign_shape(ShapeArray& shape, ForwardItr start, ForwardItr end) {
-            const auto new_rank = static_cast<typename ShapeArray::size_type>(std::distance(start, end));
-            CV_Assert(new_rank <= shape.capacity());
-            shape.resize(new_rank);
-            auto dst = std::begin(shape);
-            for (auto it = start; it != end; ++it, ++dst) {
-                *dst = static_cast<typename ShapeArray::value_type>(*it);
-            }
-        }
-
-        template <class ShapeArray, class ForwardItr>
-        inline void assign_reshaped_shape(
-            ShapeArray& shape, ForwardItr start, ForwardItr end,
-            typename ShapeArray::value_type unknown_size)
-        {
-            const auto new_rank = static_cast<typename ShapeArray::size_type>(std::distance(start, end));
-            CV_Assert(new_rank <= shape.capacity());
-            shape.resize(new_rank);
-            auto dst = std::begin(shape);
-            for (auto it = start; it != end; ++it, ++dst) {
-                *dst = is_deduce_sentinel(*it)
-                    ? unknown_size
-                    : static_cast<typename ShapeArray::value_type>(*it);
-            }
-        }
     }
 
     /** @brief multi-dimensional contiguous non-copyable GPU tensor
@@ -358,7 +331,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 Error::StsBadArg, "tensor shape overflows size_t");
             data.reset(total);
 
-            detail::assign_shape(shape, start, end);
+            shape.assign(start, end);
         }
 
         /** @brief resizes the tensor
@@ -414,7 +387,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and replace -1 with deduced value */
-            detail::assign_reshaped_shape(shape, start, end, unknown_size);
+            shape.assign(start, end);
+            if (unknown_size > 0)
+                std::replace(std::begin(shape), std::end(shape), size_type(-1), unknown_size);
         }
 
         /** @brief reshapes the tensor
@@ -568,7 +543,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 start, end, std::numeric_limits<size_type>::max() / sizeof(value_type),
                 Error::StsBadArg, "tensor shape overflows size_t");
 
-            detail::assign_shape(shape, start, end);
+            shape.assign(start, end);
         }
 
         /** creates a subspan of a tensor (or span); refer to subspan method for more details */
@@ -696,7 +671,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and replace -1 with deduced value */
-            detail::assign_reshaped_shape(shape, start, end, unknown_size);
+            shape.assign(start, end);
+            if (unknown_size > 0)
+                std::replace(std::begin(shape), std::end(shape), size_type(-1), unknown_size);
         }
 
         /** @brief reshapes the tensor
@@ -825,7 +802,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 start, end, max_size, Error::StsBadArg, "axis lengths lead to OOB accesses");
 
             TensorSpan temp;
-            detail::assign_shape(temp.shape, start, end);
+            temp.shape.assign(start, end);
             temp.ptr = ptr + offset;
             return temp;
         }
@@ -895,7 +872,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 start, end, std::numeric_limits<size_type>::max() / sizeof(value_type),
                 Error::StsBadArg, "tensor shape overflows size_t");
 
-            detail::assign_shape(shape, start, end);
+            shape.assign(start, end);
         }
 
         /** creates a subview of a tensor (or span or view); refer to subview method for more details */
@@ -1017,7 +994,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             const auto unknown_size = detail::validate_reshape_shape(start, end, size());
 
             /* copy shape from given iterator and replace -1 with deduced value */
-            detail::assign_reshaped_shape(shape, start, end, unknown_size);
+            shape.assign(start, end);
+            if (unknown_size > 0)
+                std::replace(std::begin(shape), std::end(shape), size_type(-1), unknown_size);
         }
 
         /** @brief reshapes the view
@@ -1149,7 +1128,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
                 start, end, max_size, Error::StsBadArg, "axes lengths lead to OOB accesses");
 
             TensorView temp;
-            detail::assign_shape(temp.shape, start, end);
+            temp.shape.assign(start, end);
             temp.ptr = ptr + offset;
             return temp;
         }
