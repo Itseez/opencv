@@ -1362,7 +1362,7 @@ status("    Unavailable:"            OPENCV_MODULES_DISABLED_FORCE THEN ${OPENCV
 ocv_build_features_string(apps_status
   IF BUILD_TESTS AND HAVE_opencv_ts THEN "tests"
   IF BUILD_PERF_TESTS AND HAVE_opencv_ts THEN "perf_tests"
-  IF BUILD_FUZZ_TESTS AND HAVE_opencv_ts THEN "fuzz_tests"
+  IF BUILD_FUZZ_TESTS AND HAVE_FUZZTEST AND PYTHON_DEFAULT_AVAILABLE AND HAVE_opencv_ts THEN "fuzz_tests"
   IF BUILD_EXAMPLES THEN "examples"
   IF BUILD_opencv_apps THEN "apps"
   IF BUILD_ANDROID_SERVICE THEN "android_service"

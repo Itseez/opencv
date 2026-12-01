@@ -5,12 +5,14 @@
 #ifndef OPENCV_TS_FUZZTEST_HPP
 #define OPENCV_TS_FUZZTEST_HPP
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <vector>
 
 #include "fuzztest/fuzztest.h"
 #include "opencv2/core.hpp"
+#include "opencv2/core/utils/logger.hpp"
 
 namespace opencv_fuzztest {
 
@@ -18,7 +20,7 @@ namespace opencv_fuzztest {
 // The size of the matrix is determined from the length of the data available.
 // Domain of arbitrary OpenCV matrices, including empty matrices and Inf/NaN values.
 inline auto Arbitrary2DMat() {
-    auto depth = fuzztest::InRange(0, static_cast<int>(CV_64F));
+    auto depth = fuzztest::InRange(0, CV_DEPTH_CURR_MAX - 1);
     auto channels = fuzztest::InRange(1, 4);
     auto ratio = fuzztest::InRange(0.f, 1.f);
     auto bytes = fuzztest::Arbitrary<std::vector<uint8_t>>().WithMaxSize(4096);
@@ -52,41 +54,31 @@ inline auto Arbitrary2DMat() {
                 return cv::Mat(height, width, type);
             }
 
-            cv::Mat mat(height, width, type, const_cast<uint8_t*>(bytes.data()));
-            mat = mat.clone();
-
-            if (special_mode == 2 && (depth == CV_32F || depth == CV_64F)) {
+            if (special_mode == 2 && CV_IS_FLOAT_TYPE(depth)) {
                 // Explicitly generate Inf / NaN / 0.0 values
-                if (depth == CV_32F) {
-                    float* ptr = mat.ptr<float>();
-                    size_t total = static_cast<size_t>(mat.rows * mat.cols * mat.channels());
-                    for (size_t i = 0; i < total; ++i) {
-                        if (i % 4 == 0)
-                            ptr[i] = std::numeric_limits<float>::quiet_NaN();
-                        else if (i % 4 == 1)
-                            ptr[i] = std::numeric_limits<float>::infinity();
-                        else if (i % 4 == 2)
-                            ptr[i] = -std::numeric_limits<float>::infinity();
-                        else
-                            ptr[i] = 0.0f;
-                    }
-                } else {
-                    double* ptr = mat.ptr<double>();
-                    size_t total = static_cast<size_t>(mat.rows * mat.cols * mat.channels());
-                    for (size_t i = 0; i < total; ++i) {
-                        if (i % 4 == 0)
-                            ptr[i] = std::numeric_limits<double>::quiet_NaN();
-                        else if (i % 4 == 1)
-                            ptr[i] = std::numeric_limits<double>::infinity();
-                        else if (i % 4 == 2)
-                            ptr[i] = -std::numeric_limits<double>::infinity();
-                        else
-                            ptr[i] = 0.0;
-                    }
+                cv::Mat tmp(height, width, CV_MAKETYPE(CV_64F, channels));
+                double* ptr = tmp.ptr<double>();
+                size_t total = static_cast<size_t>(tmp.rows) * tmp.cols * tmp.channels();
+                for (size_t i = 0; i < total; ++i) {
+                    if (i % 4 == 0)
+                        ptr[i] = std::numeric_limits<double>::quiet_NaN();
+                    else if (i % 4 == 1)
+                        ptr[i] = std::numeric_limits<double>::infinity();
+                    else if (i % 4 == 2)
+                        ptr[i] = -std::numeric_limits<double>::infinity();
+                    else
+                        ptr[i] = 0.0;
                 }
+                if (depth == CV_64F) {
+                    return tmp;
+                }
+                cv::Mat mat;
+                tmp.convertTo(mat, depth);
+                return mat;
             }
 
-            return mat;
+            cv::Mat mat(height, width, type, const_cast<uint8_t*>(bytes.data()));
+            return mat.clone();
         },
         depth, channels, ratio, bytes, special_mode);
 }
@@ -130,8 +122,8 @@ inline auto ArbitrarySize() {
         [](int w, int h) {
             return cv::Size(w, h);
         },
-        fuzztest::Arbitrary<int>(),
-        fuzztest::Arbitrary<int>());
+        fuzztest::InRange(-1, 1024),
+        fuzztest::InRange(-1, 1024));
 }
 
 // Domain of arbitrary cv::Point
@@ -318,7 +310,19 @@ inline auto ArbitraryVector2DMat() {
 }
 
 // Initializes OpenCV to throw on errors and not redirect errors.
-void InitializeOpenCV();
+inline void InitializeOpenCV() {
+    // Disable aborting on error to allow multiple fuzzing runs. OpenCV now
+    // throws.
+    cv::setBreakOnError(false);
+    // Disable error reporting.
+    cv::redirectError(
+        [](int, const char*, const char*, const char*, int, void*) -> int {
+            return 0;
+        },
+        nullptr, nullptr);
+    // Silence warnings and info logs during fuzzing.
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_SILENT);
+}
 
 } // namespace opencv_fuzztest
 

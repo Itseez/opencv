@@ -19,17 +19,13 @@ import hdr_parser
 TYPE_SPECS = {
     "Mat": ("cv::Mat", "opencv_fuzztest::Arbitrary2DMat()"),
     "vector_Mat": ("std::vector<cv::Mat>", "opencv_fuzztest::ArbitraryVector2DMat()"),
-    "vector<Mat>": ("std::vector<cv::Mat>", "opencv_fuzztest::ArbitraryVector2DMat()"),
     "int": ("int", "fuzztest::Arbitrary<int>()"),
     "int32_t": ("int", "fuzztest::Arbitrary<int>()"),
     "vector_int": ("std::vector<int>", "fuzztest::Arbitrary<std::vector<int>>()"),
-    "vector<int>": ("std::vector<int>", "fuzztest::Arbitrary<std::vector<int>>()"),
     "float": ("float", "fuzztest::Arbitrary<float>()"),
     "vector_float": ("std::vector<float>", "fuzztest::Arbitrary<std::vector<float>>()"),
-    "vector<float>": ("std::vector<float>", "fuzztest::Arbitrary<std::vector<float>>()"),
     "double": ("double", "fuzztest::Arbitrary<double>()"),
     "vector_double": ("std::vector<double>", "fuzztest::Arbitrary<std::vector<double>>()"),
-    "vector<double>": ("std::vector<double>", "fuzztest::Arbitrary<std::vector<double>>()"),
     "bool": ("bool", "fuzztest::Arbitrary<bool>()"),
     "size_t": ("size_t", "fuzztest::Arbitrary<size_t>()"),
     "uchar": ("unsigned char", "fuzztest::Arbitrary<unsigned char>()"),
@@ -38,7 +34,6 @@ TYPE_SPECS = {
     "int64_t": ("int64_t", "fuzztest::Arbitrary<int64_t>()"),
     "string": ("std::string", "fuzztest::Arbitrary<std::string>()"),
     "String": ("std::string", "fuzztest::Arbitrary<std::string>()"),
-    "std::string": ("std::string", "fuzztest::Arbitrary<std::string>()"),
     "Scalar": ("cv::Scalar", "opencv_fuzztest::ArbitraryScalar()"),
     "Size": ("cv::Size", "opencv_fuzztest::ArbitrarySize()"),
     "Point": ("cv::Point", "opencv_fuzztest::ArbitraryPoint()"),
@@ -49,34 +44,18 @@ TYPE_SPECS = {
     "Rect": ("cv::Rect", "opencv_fuzztest::ArbitraryRect()"),
     "TermCriteria": ("cv::TermCriteria", "opencv_fuzztest::ArbitraryTermCriteria()"),
     "vector_Point": ("std::vector<cv::Point>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint())"),
-    "vector<Point>": ("std::vector<cv::Point>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint())"),
     "vector_Point2f": ("std::vector<cv::Point2f>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint2f())"),
-    "vector<Point2f>": ("std::vector<cv::Point2f>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint2f())"),
     "vector_Point3f": ("std::vector<cv::Point3f>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3f())"),
-    "vector<Point3f>": ("std::vector<cv::Point3f>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3f())"),
     "vector_Point3d": ("std::vector<cv::Point3d>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3d())"),
-    "vector<Point3d>": ("std::vector<cv::Point3d>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3d())"),
     "vector_Point3i": ("std::vector<cv::Point3i>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3i())"),
-    "vector<Point3i>": ("std::vector<cv::Point3i>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint3i())"),
     "vector_Size": ("std::vector<cv::Size>", "fuzztest::VectorOf(opencv_fuzztest::ArbitrarySize())"),
-    "vector<Size>": ("std::vector<cv::Size>", "fuzztest::VectorOf(opencv_fuzztest::ArbitrarySize())"),
     "vector_Rect": ("std::vector<cv::Rect>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryRect())"),
-    "vector<Rect>": ("std::vector<cv::Rect>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryRect())"),
     "vector_vector_Point": ("std::vector<std::vector<cv::Point>>", "fuzztest::VectorOf(fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint()))"),
-    "vector<vector<Point>>": ("std::vector<std::vector<cv::Point>>", "fuzztest::VectorOf(fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint()))"),
     "vector_vector_Point2f": ("std::vector<std::vector<cv::Point2f>>", "fuzztest::VectorOf(fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint2f()))"),
-    "vector<vector<Point2f>>": ("std::vector<std::vector<cv::Point2f>>", "fuzztest::VectorOf(fuzztest::VectorOf(opencv_fuzztest::ArbitraryPoint2f()))"),
     "vector_vector_Mat": ("std::vector<std::vector<cv::Mat>>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryVector2DMat())"),
-    "vector<vector<Mat>>": ("std::vector<std::vector<cv::Mat>>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryVector2DMat())"),
     "vector_uchar": ("std::vector<uchar>", "fuzztest::Arbitrary<std::vector<uchar>>().WithMaxSize(4096)"),
-    "vector<uchar>": ("std::vector<uchar>", "fuzztest::Arbitrary<std::vector<uchar>>().WithMaxSize(4096)"),
-    "vector<unsigned char>": ("std::vector<unsigned char>", "fuzztest::Arbitrary<std::vector<unsigned char>>().WithMaxSize(4096)"),
-    "vector<uint8_t>": ("std::vector<uint8_t>", "fuzztest::Arbitrary<std::vector<uint8_t>>().WithMaxSize(4096)"),
     "vector_char": ("std::vector<char>", "fuzztest::Arbitrary<std::vector<char>>().WithMaxSize(4096)"),
-    "vector<char>": ("std::vector<char>", "fuzztest::Arbitrary<std::vector<char>>().WithMaxSize(4096)"),
     "vector_String": ("std::vector<std::string>", "fuzztest::VectorOf(fuzztest::Arbitrary<std::string>()).WithMaxSize(10)"),
-    "vector<String>": ("std::vector<std::string>", "fuzztest::VectorOf(fuzztest::Arbitrary<std::string>()).WithMaxSize(10)"),
-    "vector<std::string>": ("std::vector<std::string>", "fuzztest::VectorOf(fuzztest::Arbitrary<std::string>()).WithMaxSize(10)"),
     "Point2d": ("cv::Point2d", "opencv_fuzztest::ArbitraryPoint2d()"),
     "Point2i": ("cv::Point2i", "opencv_fuzztest::ArbitraryPoint()"),
     "Size2f": ("cv::Size2f", "opencv_fuzztest::ArbitrarySize2f()"),
@@ -86,10 +65,8 @@ TYPE_SPECS = {
     "Range": ("cv::Range", "opencv_fuzztest::ArbitraryRange()"),
     "KeyPoint": ("cv::KeyPoint", "opencv_fuzztest::ArbitraryKeyPoint()"),
     "vector_KeyPoint": ("std::vector<cv::KeyPoint>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryKeyPoint()).WithMaxSize(100)"),
-    "vector<KeyPoint>": ("std::vector<cv::KeyPoint>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryKeyPoint()).WithMaxSize(100)"),
     "DMatch": ("cv::DMatch", "opencv_fuzztest::ArbitraryDMatch()"),
     "vector_DMatch": ("std::vector<cv::DMatch>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryDMatch()).WithMaxSize(100)"),
-    "vector<DMatch>": ("std::vector<cv::DMatch>", "fuzztest::VectorOf(opencv_fuzztest::ArbitraryDMatch()).WithMaxSize(100)"),
     "Vec2f": ("cv::Vec2f", "opencv_fuzztest::ArbitraryVec<float, 2>()"),
     "Vec3f": ("cv::Vec3f", "opencv_fuzztest::ArbitraryVec<float, 3>()"),
     "Vec4f": ("cv::Vec4f", "opencv_fuzztest::ArbitraryVec<float, 4>()"),
@@ -365,8 +342,6 @@ FUZZ_TEST(OpencvFuzz_{module_name}, Fuzz_{test_name})
             f.write(f'#include "{inc}"\n')
 
         f.write(f"""
-#ifdef OPENCV_BUILD_FUZZ_TESTS
-
 namespace {{
 
 static const bool initialized = []() {{
@@ -380,8 +355,6 @@ static const bool initialized = []() {{
 
         f.write(f"""
 }} // namespace
-
-#endif // OPENCV_BUILD_FUZZ_TESTS
 """)
 
 

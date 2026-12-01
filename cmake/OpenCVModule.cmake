@@ -1389,7 +1389,7 @@ function(ocv_add_fuzz_tests)
   ocv_debug_message("ocv_add_fuzz_tests(" ${ARGN} ")")
 
   set(fuzz_path "${CMAKE_CURRENT_LIST_DIR}/fuzz")
-  if(BUILD_FUZZ_TESTS AND HAVE_FUZZTEST
+  if(BUILD_FUZZ_TESTS AND HAVE_FUZZTEST AND PYTHON_DEFAULT_AVAILABLE
       AND (NOT DEFINED OPENCV_BUILD_FUZZ_TEST_MODULES_LIST
           OR OPENCV_BUILD_FUZZ_TEST_MODULES_LIST STREQUAL "all"
           OR ";${OPENCV_BUILD_FUZZ_TEST_MODULES_LIST};" MATCHES ";${name};"
@@ -1403,14 +1403,6 @@ function(ocv_add_fuzz_tests)
     if(OCV_DEPENDENCIES_FOUND)
       set(the_target "opencv_fuzz_${name}")
       # project(${the_target})
-
-      set(fuzz_py_exe "${PYTHON_DEFAULT_EXECUTABLE}")
-      if(NOT fuzz_py_exe)
-        set(fuzz_py_exe "${PYTHON3_EXECUTABLE}")
-      endif()
-      if(NOT fuzz_py_exe)
-        set(fuzz_py_exe "python3")
-      endif()
 
       set(fuzz_defs_file "${OpenCV_BINARY_DIR}/fuzz_preprocessor_defs.json")
       get_property(_fuzz_defs_ready GLOBAL PROPERTY OPENCV_FUZZ_DEFS_GENERATED)
@@ -1434,7 +1426,7 @@ function(ocv_add_fuzz_tests)
       set(fuzz_generated_src "${CMAKE_CURRENT_BINARY_DIR}/fuzz_generated.cpp")
       add_custom_command(
         OUTPUT "${fuzz_generated_src}"
-        COMMAND "${fuzz_py_exe}" "${OpenCV_SOURCE_DIR}/modules/ts/src/fuzz_generator.py"
+        COMMAND "${PYTHON_DEFAULT_EXECUTABLE}" "${OpenCV_SOURCE_DIR}/modules/ts/src/fuzz_generator.py"
                 "--defs" "${fuzz_defs_file}"
                 "${name}" "${fuzz_generated_src}" ${OPENCV_MODULE_${the_module}_HEADERS}
         DEPENDS "${OpenCV_SOURCE_DIR}/modules/ts/src/fuzz_generator.py"

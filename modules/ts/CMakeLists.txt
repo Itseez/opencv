@@ -59,8 +59,3 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     ocv_target_link_libraries(${the_module} PUBLIC regex)
   endif()
 endif()
-
-if(BUILD_FUZZ_TESTS AND HAVE_FUZZTEST)
-  ocv_target_compile_definitions(${the_module} PUBLIC OPENCV_BUILD_FUZZ_TESTS)
-  ocv_target_link_libraries(${the_module} PRIVATE fuzztest::fuzztest)
-endif()
