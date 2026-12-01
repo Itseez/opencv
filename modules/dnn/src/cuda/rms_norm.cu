@@ -61,7 +61,14 @@ namespace rms_norm_detail {
         return res;
     }
 
-    // Single-pass register-cached RMSNorm (norm_size <= 4096).
+    constexpr int REG_BLOCK = 256;
+    static_assert(REG_BLOCK > 0 && REG_BLOCK <= 1024 && (REG_BLOCK % 32) == 0,
+                  "REG_BLOCK must be a positive multiple of warp size (<= 1024)");
+    constexpr int MAX_REG_ITEMS_PER_THREAD = 16;
+    constexpr std::size_t MAX_REG_NORM_SIZE =
+        static_cast<std::size_t>(REG_BLOCK) * MAX_REG_ITEMS_PER_THREAD;
+
+    // Single-pass register-cached RMSNorm (norm_size <= MAX_REG_NORM_SIZE).
     // V = 16/sizeof(T) for 16-byte-aligned rows, V = 1 for unaligned / odd-width rows.
     // Static unrolling over MAX_VECS x V keeps reg[][] in hardware registers with 0 local spills.
     template <class T, int V, int MAX_VECS>
@@ -71,7 +78,6 @@ namespace rms_norm_detail {
     {
         using vec_t = device::vector_type<T, V>;
         __shared__ float smem[32];
-        constexpr int BLOCK = 256;
         const int tid = threadIdx.x;
         const auto* s_v = reinterpret_cast<const vec_t*>(scale);
 
@@ -83,7 +89,7 @@ namespace rms_norm_detail {
             float sq = 0.f;
 #pragma unroll
             for (int i = 0; i < MAX_VECS; ++i) {
-                const int vc = tid + i * BLOCK;
+                const int vc = tid + i * REG_BLOCK;
                 if (vc < nvec) {
                     vec_t xv;
                     device::v_load(xv, in_v[vc]);
@@ -99,7 +105,7 @@ namespace rms_norm_detail {
 
 #pragma unroll
             for (int i = 0; i < MAX_VECS; ++i) {
-                const int vc = tid + i * BLOCK;
+                const int vc = tid + i * REG_BLOCK;
                 if (vc < nvec) {
                     vec_t sv, ov;
                     device::v_load(sv, s_v[vc]);
@@ -112,7 +118,7 @@ namespace rms_norm_detail {
         }
     }
 
-    // Two-pass streaming RMSNorm for large rows (norm_size > 4096), zero workspace.
+    // Two-pass streaming RMSNorm for large rows (norm_size > MAX_REG_NORM_SIZE), zero workspace.
     template <class T>
     __global__ void fused_rmsnorm_2pass_kernel(
         T* output, const T* input, const T* __restrict__ scale,
@@ -141,15 +147,18 @@ namespace rms_norm_detail {
     void launch_reg_rmsnorm(const Stream& stream, T* out_p, const T* in_p, const T* s_p,
                             std::int64_t n_rows, std::size_t norm_size, float inv_n, float eps)
     {
-        constexpr int BLOCK = 256;
+        static_assert(MAX_REG_ITEMS_PER_THREAD % V == 0, "MAX_REG_ITEMS_PER_THREAD must be divisible by V");
+        constexpr int FULL_VECS = MAX_REG_ITEMS_PER_THREAD / V;
+        CV_Assert(norm_size <= MAX_REG_NORM_SIZE);
         const unsigned int grid = static_cast<unsigned int>(std::min<std::int64_t>(n_rows, 65535LL));
         const int nvec = static_cast<int>(norm_size / V);
-        auto policy = execution_policy(dim3(grid), dim3(BLOCK), stream);
-        if (nvec <= BLOCK) {
+        CV_Assert(nvec <= FULL_VECS * REG_BLOCK);
+        auto policy = execution_policy(dim3(grid), dim3(REG_BLOCK), stream);
+        if (nvec <= REG_BLOCK) {
             auto kernel = fused_rmsnorm_reg_kernel<T, V, 1>;
             launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec, inv_n, eps);
         } else {
-            auto kernel = fused_rmsnorm_reg_kernel<T, V, 16 / V>;
+            auto kernel = fused_rmsnorm_reg_kernel<T, V, FULL_VECS>;
             launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, nvec, inv_n, eps);
         }
     }
@@ -171,9 +180,8 @@ void fused_rmsnorm(const Stream& stream, Span<T> output, View<T> input,
     const T* in_p = input.data().get();
     const T* s_p = scale.data().get();
     const std::int64_t n_rows = static_cast<std::int64_t>(loops);
-    constexpr int BLOCK = 256;
 
-    if (norm_size <= 4096) {
+    if (norm_size <= rms_norm_detail::MAX_REG_NORM_SIZE) {
         const float inv_n = 1.f / static_cast<float>(norm_size);
         constexpr std::size_t V16 = 16 / sizeof(T);
         if (is_fully_aligned<T>(output, V16) && is_fully_aligned<T>(input, V16) && is_fully_aligned<T>(scale, V16)) {
@@ -185,7 +193,7 @@ void fused_rmsnorm(const Stream& stream, Span<T> output, View<T> input,
         }
     } else {
         const unsigned int grid = static_cast<unsigned int>(std::min<std::size_t>(loops, 65535));
-        auto policy = execution_policy(dim3(grid), dim3(BLOCK), stream);
+        auto policy = execution_policy(dim3(grid), dim3(rms_norm_detail::REG_BLOCK), stream);
         auto kernel = rms_norm_detail::fused_rmsnorm_2pass_kernel<T>;
         launch_kernel(kernel, policy, out_p, in_p, s_p, n_rows, norm_size, eps);
     }
