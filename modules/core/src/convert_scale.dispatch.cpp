@@ -30,7 +30,7 @@ BinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
 
 static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha, double beta )
 {
-    if (cv::oclHasForeignBuffer(_src) || cv::oclHasForeignBuffer(_dst))
+    if (cv::oclHasForeignBuffer(_src))
         return false;
 
     const ocl::Device & d = ocl::Device::getDefault();
@@ -40,7 +40,7 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    _dst.createSameSize(_src, CV_8UC(cn));
+    _dst.create(_src, _src.shape(), CV_8UC(cn));
     int kercn = 1;
     if (d.isIntel())
     {

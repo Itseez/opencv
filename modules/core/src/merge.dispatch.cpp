@@ -210,7 +210,7 @@ void merge(const Mat* mv, size_t n, OutputArray _dst)
 
 static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
 {
-    if (cv::oclHasForeignBuffer(_mv) || cv::oclHasForeignBuffer(_dst))
+    if (cv::oclHasForeignBuffer(_mv))
         return false;
 
     std::vector<UMat> src, ksrc;
@@ -256,7 +256,7 @@ static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
     if (k.empty())
         return false;
 
-    _dst.create(size, CV_MAKE_TYPE(depth, dcn));
+    _dst.create(src[0], src[0].shape(), CV_MAKE_TYPE(depth, dcn));
     UMat dst = _dst.getUMat();
 
     int argidx = 0;

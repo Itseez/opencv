@@ -567,6 +567,7 @@ int cv_vsnprintf(char* buf, int len, const char* fmt, va_list args);
 
 #ifdef HAVE_OPENCL
 //! True when arr holds a non-OpenCL / pinned-foreign UMat or a mapped Mat view backed by device memory (ACCEL_MEMORY, CUDA, or handle != 0).
+//! OpenCL paths check their inputs with it; their outputs follow the inputs through _OutputArray::create(like, ...).
 bool oclHasForeignBuffer(InputArray arr);
 #endif
 }

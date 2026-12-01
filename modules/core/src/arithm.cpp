@@ -431,8 +431,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
     CV_UNUSED(dtype); CV_UNUSED(oclop); CV_UNUSED(muldiv); CV_UNUSED(usrdata);
     return false;
 #else
-    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2) ||
-        cv::oclHasForeignBuffer(_dst) || cv::oclHasForeignBuffer(_mask))
+    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2) || cv::oclHasForeignBuffer(_mask))
         return false;
 
     const _InputArray *psrc1 = &_src1, *psrc2 = &_src2;
@@ -461,7 +460,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
                 return false;
             haveScalar = true;
         }
-        _dst.createSameSize(*psrc1, type1);
+        _dst.create(*psrc1, psrc1->shape(), type1);
         return ocl_binary_op(*psrc1, *psrc2, _dst, _mask, false, oclop, haveScalar);
     }
 
@@ -551,7 +550,7 @@ static bool arithm_op_ocl(InputArray _src1, InputArray _src2, OutputArray _dst,
         reallocate = !_dst.sameSize(*psrc1) || _dst.type() != dtype;
     }
 
-    _dst.createSameSize(*psrc1, dtype);
+    _dst.create(*psrc1, psrc1->shape(), dtype);
     if (reallocate)
         _dst.setTo(0.);
 
@@ -987,7 +986,7 @@ static double getMaxVal(int depth)
 
 static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op, bool haveScalar)
 {
-    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2) || cv::oclHasForeignBuffer(_dst))
+    if (cv::oclHasForeignBuffer(_src1) || cv::oclHasForeignBuffer(_src2))
         return false;
 
     const ocl::Device& dev = ocl::Device::getDefault();
@@ -1048,8 +1047,7 @@ static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, in
         return false;
 
     UMat src1 = _src1.getUMat();
-    Size size = src1.size();
-    _dst.create(size, CV_8UC(cn));
+    _dst.create(src1, src1.shape(), CV_8UC(cn));
     UMat dst = _dst.getUMat();
 
     if (haveScalar)

@@ -523,12 +523,22 @@ public:
     void create(int dims, const int* size, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void create(const MatShape& shape, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void createSameSize(const _InputArray& arr, int mtype) const;
+    /** @brief Creates the output as create(shape, type, i) does, in the memory that holds @p like.
+
+    For a UMat output (or element @p i of a vector of UMats) and a UMat @p like: when the output's data is on
+    another accelerator or comes from another allocator, it is released and allocated again where @p like's data
+    is, so a result stays where it was computed. A region of a larger UMat and a fixed-size output stay where they
+    are. Any other output is created as create(shape, type, i) creates it.
+    */
+    void create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
     void fit(Size sz, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(int rows, int cols, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(int dims, const int* size, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(const MatShape& shape, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fitSameSize(const _InputArray& arr, int mtype) const;
+    //! fit(shape, type, i) in the memory that holds @p like, as create(like, shape, type, i) describes
+    void fit(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
     void release() const;
     void clear() const;

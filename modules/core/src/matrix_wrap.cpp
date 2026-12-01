@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
+#include "opencv2/core/accel.hpp"
 
 namespace cv {
 
@@ -1980,6 +1981,53 @@ void _OutputArray::fit(const MatShape& shape, int mtype, int i,
 void _OutputArray::fitSameSize(const _InputArray& arr, int mtype) const
 {
     fit(arr.shape(), mtype);
+}
+
+// the allocator that holds a UMat's data, or that create() would allocate it with
+static const MatAllocator* umatAllocator(const UMat& m)
+{
+    if (m.u)
+        return m.u->currAllocator;
+    return m.allocator ? m.allocator : UMat::getStdAllocator();
+}
+
+// For a UMat output (the whole output, or element i of a vector of UMats) and a UMat like: when the output's data
+// is not where like's data is, releases it and gives it like's allocator, so the following create() or fit()
+// allocates it there. A region of a larger UMat and a fixed-size output stay where they are. Returns the
+// accelerator to create the output on, or an empty Device.
+static accel::Device moveNextTo(const _OutputArray& out, const _InputArray& like, int i)
+{
+    const _InputArray::KindFlag k = out.kind();
+    if (!((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)) || !like.isUMat())
+        return accel::Device();
+    const UMat ref = like.getUMat();
+    UMat& u = out.getUMatRef(i);
+    const accel::Device device = accel::getDevice(ref);
+    if (accel::getDevice(u) == device && (!device.empty() || umatAllocator(u) == umatAllocator(ref)))
+        return device;
+    if (u.u && (u.isSubmatrix() || (i < 0 && out.fixedSize())))
+        return accel::Device();
+    u.release();
+    u.allocator = device.empty() ? const_cast<MatAllocator*>(umatAllocator(ref)) : 0;
+    return device;
+}
+
+void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+{
+    const accel::Device device = moveNextTo(*this, like, i);
+    if (device.empty())
+        create(shape, mtype, i);
+    else
+        getUMatRef(i).createOn(device, shape, mtype);
+}
+
+void _OutputArray::fit(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+{
+    const accel::Device device = moveNextTo(*this, like, i);
+    if (device.empty())
+        fit(shape, mtype, i);
+    else
+        getUMatRef(i).createOn(device, shape, mtype);
 }
 
 void _OutputArray::fit(int d, const int* sizes, int mtype, int i,

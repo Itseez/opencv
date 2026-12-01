@@ -1030,6 +1030,161 @@ TEST_F(Core_Accel, merge_and_split_inplace_aliasing_umats)
     }
 }
 
+TEST_F(Core_Accel, output_created_where_like_is)
+{
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Mat host = randomMat(Size(21, 13), CV_8UC3);
+    UMat regular, onDevice = host.upload(d);
+    host.copyTo(regular);
+
+    // a device output follows a regular UMat and gets its shape and type
+    {
+        UMat out = randomMat(Size(5, 4), CV_16UC1).upload(d);
+        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(accel::getDevice(out).empty());
+        ASSERT_TRUE(out.u != NULL);
+        EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
+        EXPECT_EQ(regular.size(), out.size());
+        EXPECT_EQ(regular.type(), out.type());
+    }
+
+    // a regular output follows a UMat on the device, and so does an element of a vector of UMats
+    {
+        UMat out;
+        host.copyTo(out);
+        _OutputArray(out).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(d, accel::getDevice(out));
+
+        std::vector<UMat> outs(2);
+        host.copyTo(outs[1]);
+        _OutputArray(outs).create(onDevice, onDevice.shape(), onDevice.type(), 1);
+        EXPECT_EQ(d, accel::getDevice(outs[1]));
+    }
+
+    // a region of a larger UMat and a fixed-size output stay where they are
+    {
+        UMat big;
+        randomMat(Size(30, 20), CV_8UC3).copyTo(big);
+        UMat roi = big(Rect(2, 3, 21, 13));
+        const UMatData* roiData = roi.u;
+        _OutputArray(roi).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(roiData, roi.u);
+        EXPECT_TRUE(accel::getDevice(roi).empty());
+
+        UMat fixedOut;
+        host.copyTo(fixedOut);
+        const UMatData* fixedData = fixedOut.u;
+        _OutputArray(static_cast<const UMat&>(fixedOut)).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(fixedData, fixedOut.u);
+        EXPECT_TRUE(accel::getDevice(fixedOut).empty());
+    }
+
+    // fit() reuses a large enough buffer in the same memory and replaces one elsewhere
+    {
+        UMat same;
+        randomMat(Size(40, 40), CV_8UC3).copyTo(same);
+        const UMatData* sameData = same.u;
+        _OutputArray(same).fit(regular, regular.shape(), regular.type());
+        EXPECT_EQ(sameData, same.u);
+        EXPECT_EQ(regular.size(), same.size());
+
+        UMat elsewhere = randomMat(Size(40, 40), CV_8UC3).upload(d);
+        _OutputArray(elsewhere).fit(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(accel::getDevice(elsewhere).empty());
+        EXPECT_EQ(regular.size(), elsewhere.size());
+    }
+
+    // a Mat output is created as create() creates it
+    {
+        Mat m;
+        _OutputArray(m).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(host.size(), m.size());
+        EXPECT_EQ(host.type(), m.type());
+    }
+}
+
+TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    ScopedUseOpenCL oclGuard(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not active");
+
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const MatAllocator* oclAllocator = cv::ocl::getOpenCLAllocator();
+    auto onOpenCL = [&](const UMat& m) {
+        return accel::getDevice(m).empty() && m.u != NULL && m.u->currAllocator == oclAllocator;
+    };
+    // an output that already has the result's size and type, on the device
+    auto deviceOutput = [&](Size size, int type) { return Mat(size, type, Scalar::all(0)).upload(d); };
+    auto regular = [](const Mat& m) { UMat u; m.copyTo(u); return u; };
+
+    {
+        const Mat a = randomMat(Size(37, 29), CV_8UC3);
+        UMat out = deviceOutput(a.size(), CV_32FC3);
+        regular(a).convertTo(out, CV_32F, 2.0, -5.0);
+        Mat expected;
+        a.convertTo(expected, CV_32F, 2.0, -5.0);
+        EXPECT_TRUE(onOpenCL(out)) << "convertTo";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "convertTo";
+    }
+    {
+        const Mat a = randomMat(Size(37, 29), CV_32FC1);
+        UMat out = deviceOutput(a.size(), CV_8UC1);
+        cv::convertScaleAbs(regular(a), out, 1.5, -10.0);
+        Mat expected;
+        cv::convertScaleAbs(a, expected, 1.5, -10.0);
+        EXPECT_TRUE(onOpenCL(out)) << "convertScaleAbs";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "convertScaleAbs";
+    }
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat out = deviceOutput(a.size(), CV_32FC1);
+        cv::add(regular(a), regular(b), out, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_TRUE(onOpenCL(out)) << "add";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "add";
+    }
+    {
+        const Mat a = randomMat(Size(31, 23), CV_32FC1), b = randomMat(Size(31, 23), CV_32FC1);
+        UMat out = deviceOutput(a.size(), CV_8UC1);
+        cv::compare(regular(a), regular(b), out, CMP_GT);
+        Mat expected;
+        cv::compare(a, b, expected, CMP_GT);
+        EXPECT_TRUE(onOpenCL(out)) << "compare";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "compare";
+    }
+    {
+        std::vector<Mat> planes(3);
+        std::vector<UMat> uplanes(3);
+        for (int i = 0; i < 3; i++)
+        {
+            planes[i] = randomMat(Size(29, 19), CV_8UC1);
+            uplanes[i] = regular(planes[i]);
+        }
+        UMat out = deviceOutput(planes[0].size(), CV_8UC3);
+        cv::merge(uplanes, out);
+        Mat expected;
+        cv::merge(planes, expected);
+        EXPECT_TRUE(onOpenCL(out)) << "merge";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "merge";
+
+        std::vector<UMat> outs(3);
+        for (int i = 0; i < 3; i++)
+            outs[i] = deviceOutput(planes[0].size(), CV_8UC1);
+        cv::split(regular(expected), outs);
+        ASSERT_EQ(3u, outs.size());
+        for (int i = 0; i < 3; i++)
+        {
+            EXPECT_TRUE(onOpenCL(outs[i])) << "split " << i;
+            EXPECT_EQ(0, cvtest::norm(planes[i], toHost(outs[i]), NORM_INF)) << "split " << i;
+        }
+    }
+}
+
 TEST_F(Core_Accel, each_thread_has_its_own_stream)
 {
     const accel::Device d = emuDevice(EMU_DISCRETE);
