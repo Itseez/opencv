@@ -294,6 +294,12 @@ bool ocl_minMaxIdx( InputArray _src, double* minVal, double* maxVal, int* minLoc
          needMaxLoc ? maxLoc ? maxLoc : locTemp : maxLoc,
          groupnum, src.cols, maxVal2);
 
+    if (src.dims == 1)
+    {
+        if (minLoc) std::swap(minLoc[0], minLoc[1]);
+        if (maxLoc) std::swap(maxLoc[0], maxLoc[1]);
+    }
+
     return true;
 }
 

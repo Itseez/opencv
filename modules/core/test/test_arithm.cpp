@@ -3127,6 +3127,12 @@ TEST(Core_MinMaxIdx, Mat1D_second_index)
     cv::minMaxLoc(src, NULL, NULL, &minLoc, &maxLoc, mask);
     EXPECT_EQ(Point(-1, -1), minLoc);
     EXPECT_EQ(Point(-1, -1), maxLoc);
+
+    UMat usrc = src.getUMat(ACCESS_READ);
+    int uminIdx[2] = {77, 77}, umaxIdx[2] = {77, 77};
+    cv::minMaxIdx(usrc, NULL, NULL, uminIdx, umaxIdx);
+    EXPECT_EQ(1, uminIdx[0]); EXPECT_EQ(0, uminIdx[1]);
+    EXPECT_EQ(3, umaxIdx[0]); EXPECT_EQ(0, umaxIdx[1]);
 }
 
 TEST(Core_Set, regression_11044)
