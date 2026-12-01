@@ -1353,8 +1353,11 @@ TEST_P(Imgproc_CubicTransparent, uses_each_destination_pixel)
     const int width = 35;
     const uchar background[] = {53, 70, 101, 84};
     const Mat src(8, 8, CV_MAKETYPE(depth, cn), Scalar::all(113));
-    const Mat mapx(1, width, CV_32F, Scalar(-0.75));
-    const Mat mapy(1, width, CV_32F, Scalar(5.25));
+    // Every third pixel samples entirely outside the image, so full and partial
+    // footprints share SIMD batches.
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    for (int x = 0; x < width; ++x)
+        mapx.at<float>(x) = x % 3 == 0 ? -10.f : -0.75f;
     Mat bg(1, width, CV_8UC(cn));
     for (int x = 0; x < width; ++x)
         for (int c = 0; c < cn; ++c)
@@ -1365,8 +1368,11 @@ TEST_P(Imgproc_CubicTransparent, uses_each_destination_pixel)
     bg.convertTo(dst, depth);
 
     // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
-    Mat expected;
+    Mat expected, unchanged;
     bg.convertTo(expected, depth, 99./128, 113*29./128);
+    bg.convertTo(unchanged, depth);
+    for (int x = 0; x < width; x += 3)
+        unchanged.col(x).copyTo(expected.col(x));
 
     remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
     EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
