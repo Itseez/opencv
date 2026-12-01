@@ -5279,6 +5279,10 @@ TEST(Core_Arithm, InRangeScalarFractionalAndWideBounds)
     const double nan = std::numeric_limits<double>::quiet_NaN();
     cv::inRange(src, cv::Scalar(-inf), cv::Scalar(inf), dst);
     EXPECT_EQ(src.total(), static_cast<size_t>(cv::countNonZero(dst)));
+    cv::inRange(src, cv::Scalar(-inf), cv::Scalar(1), dst);
+    EXPECT_EQ(2, cv::countNonZero(dst));
+    cv::inRange(src, cv::Scalar(128), cv::Scalar(inf), dst);
+    EXPECT_EQ(2, cv::countNonZero(dst));
     cv::inRange(src, cv::Scalar(nan), cv::Scalar(255), dst);
     EXPECT_EQ(0, cv::countNonZero(dst));
     cv::inRange(src, cv::Scalar(0), cv::Scalar(nan), dst);
@@ -5353,6 +5357,31 @@ TEST(Core_Arithm, InRangeScalarMultichannelAnd64Bit)
     cv::Mat upper64(1, 1, CV_64UC1, &largeUnsigned);
     cv::inRange(signedSrc, lower64, upper64, dst);
     EXPECT_EQ(0, cv::countNonZero(dst));
+
+    uint64 crossLower = 0, crossUpper = UINT64_MAX;
+    Mat crossLowerMat(1, 1, CV_64U, &crossLower), crossUpperMat(1, 1, CV_64U, &crossUpper);
+    cv::inRange(signedSrc, crossLowerMat, crossUpperMat, dst);
+    const Mat nonnegative = Mat_<uchar>({1, 3}, {0, 255, 255});
+    EXPECT_EQ(0, cv::norm(dst, nonnegative, cv::NORM_INF));
+
+    int64 signedLower = INT64_MIN, signedUpper = 0;
+    Mat signedLowerMat(1, 1, CV_64S, &signedLower), signedUpperMat(1, 1, CV_64S, &signedUpper);
+    cv::inRange(unsignedSrc, signedLowerMat, signedUpperMat, dst);
+    const Mat onlyZero = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, cv::norm(dst, onlyZero, cv::NORM_INF));
+}
+
+TEST(Core_Arithm, InRangeMultichannelMatrixBounds)
+{
+    Vec3f pixels[] = { Vec3f(1.f, 7.f, 20.f), Vec3f(1.f, 3.f, 20.f) };
+    const Mat src(1, 2, CV_32FC3, pixels);
+    Vec3f lowerValue(0.5f, 6.f, 19.f), upperValue(1.5f, 8.f, 21.f);
+    const Mat lower(1, 1, CV_32FC3, &lowerValue);
+    const Mat upper(1, 1, CV_32FC3, &upperValue);
+    Mat dst;
+    inRange(src, lower, upper, dst);
+    const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, norm(dst, expected, NORM_INF));
 }
 
 // https://github.com/opencv/opencv/issues/30153

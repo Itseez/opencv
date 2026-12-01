@@ -1586,6 +1586,37 @@ template<typename T> static bool inRangePrepareScalarBounds_(const Mat& lower64,
     return true;
 }
 
+template<typename Src, typename Dst>
+static bool inRangePrepareCrossSignedBounds(Mat& lower, Mat& upper, int cn,
+                                            uchar* lowerData, uchar* upperData)
+{
+    Mat l(cn, 1, DataType<Dst>::type, lowerData), u(cn, 1, DataType<Dst>::type, upperData);
+    const Src* lowerSrc = lower.ptr<Src>();
+    const Src* upperSrc = upper.ptr<Src>();
+    const bool broadcastLower = lower.total() * lower.channels() == 1;
+    const bool broadcastUpper = upper.total() * upper.channels() == 1;
+    Dst* lowerDst = l.ptr<Dst>();
+    Dst* upperDst = u.ptr<Dst>();
+    for (int k = 0; k < cn; k++)
+    {
+        const Src lv = lowerSrc[broadcastLower ? 0 : k];
+        const Src uv = upperSrc[broadcastUpper ? 0 : k];
+        lowerDst[k] = saturate_cast<Dst>(lv);
+        upperDst[k] = saturate_cast<Dst>(uv);
+        // Only clipping the lower endpoint above the destination maximum or
+        // the upper endpoint below its minimum makes the interval empty.
+        if ((lowerDst[k] == std::numeric_limits<Dst>::max() &&
+             saturate_cast<Src>(lowerDst[k]) != lv) ||
+            (upperDst[k] == std::numeric_limits<Dst>::min() &&
+             saturate_cast<Src>(upperDst[k]) != uv) ||
+            lowerDst[k] > upperDst[k])
+            return false;
+    }
+    lower = l;
+    upper = u;
+    return true;
+}
+
 static bool inRangePrepareScalarBounds(Mat& lower, Mat& upper, int depth, int cn,
                                        uchar* lowerData, uchar* upperData)
 {
@@ -1595,67 +1626,13 @@ static bool inRangePrepareScalarBounds(Mat& lower, Mat& upper, int depth, int cn
 
     const int scalarDepth = lower.depth();
     if (scalarDepth == depth)
-    {
-        // Convert 1x1 bounds to a one-channel vector for both CPU and OpenCL.
-        const size_t elemSize = CV_ELEM_SIZE1(depth);
-        if (lower.total() == 1 && cn > 1)
-        {
-            for (int k = 0; k < cn; k++)
-                memcpy(lowerData + k * elemSize,
-                       lower.ptr() + (lower.channels() >= cn ? k * elemSize : 0), elemSize);
-            lower = Mat(cn, 1, CV_MAKETYPE(depth, 1), lowerData);
-        }
-        if (upper.total() == 1 && cn > 1)
-        {
-            for (int k = 0; k < cn; k++)
-                memcpy(upperData + k * elemSize,
-                       upper.ptr() + (upper.channels() >= cn ? k * elemSize : 0), elemSize);
-            upper = Mat(cn, 1, CV_MAKETYPE(depth, 1), upperData);
-        }
         return true; // Same-depth integer bounds already represent the exact endpoints.
-    }
 
     // Keep integer endpoints exact when the two 64-bit types have different signedness.
     if (depth == CV_64S && scalarDepth == CV_64U)
-    {
-        Mat l(cn, 1, CV_64S, lowerData), u(cn, 1, CV_64S, upperData);
-        const bool broadcastLower = lower.total() * lower.channels() < static_cast<size_t>(cn);
-        const bool broadcastUpper = upper.total() * upper.channels() < static_cast<size_t>(cn);
-        for (int k = 0; k < cn; k++)
-        {
-            const uint64 lv = lower.ptr<uint64>()[broadcastLower ? 0 : k];
-            const uint64 uv = upper.ptr<uint64>()[broadcastUpper ? 0 : k];
-            if (lv > static_cast<uint64>(INT64_MAX))
-                return false;
-            l.ptr<int64>()[k] = static_cast<int64>(lv);
-            u.ptr<int64>()[k] = uv > static_cast<uint64>(INT64_MAX) ? INT64_MAX : static_cast<int64>(uv);
-            if (l.ptr<int64>()[k] > u.ptr<int64>()[k])
-                return false;
-        }
-        lower = l;
-        upper = u;
-        return true;
-    }
+        return inRangePrepareCrossSignedBounds<uint64, int64>(lower, upper, cn, lowerData, upperData);
     if (depth == CV_64U && scalarDepth == CV_64S)
-    {
-        Mat l(cn, 1, CV_64U, lowerData), u(cn, 1, CV_64U, upperData);
-        const bool broadcastLower = lower.total() * lower.channels() < static_cast<size_t>(cn);
-        const bool broadcastUpper = upper.total() * upper.channels() < static_cast<size_t>(cn);
-        for (int k = 0; k < cn; k++)
-        {
-            const int64 lv = lower.ptr<int64>()[broadcastLower ? 0 : k];
-            const int64 uv = upper.ptr<int64>()[broadcastUpper ? 0 : k];
-            if (uv < 0)
-                return false;
-            l.ptr<uint64>()[k] = lv < 0 ? 0 : static_cast<uint64>(lv);
-            u.ptr<uint64>()[k] = static_cast<uint64>(uv);
-            if (l.ptr<uint64>()[k] > u.ptr<uint64>()[k])
-                return false;
-        }
-        lower = l;
-        upper = u;
-        return true;
-    }
+        return inRangePrepareCrossSignedBounds<int64, uint64>(lower, upper, cn, lowerData, upperData);
 
     // Integer bounds of up to 32 bits are exactly representable as double,
     // including for 64-bit source images.
