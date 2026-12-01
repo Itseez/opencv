@@ -123,10 +123,12 @@ public:
     {
         std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
+        CV_Assert(!inputs.empty());
 
         int numAxes = inputs[0].dims;
-        _startAxis = normalize_axis(_startAxis, numAxes);
-        _endAxis = normalize_axis(_endAxis, numAxes);
+        int startAxis = normalize_axis(_startAxis, numAxes);
+        int endAxis = normalize_axis(_endAxis, numAxes);
+        CV_Assert(startAxis >= 0 && endAxis >= startAxis && endAxis < numAxes);
     }
 
 #ifdef HAVE_OPENCL
