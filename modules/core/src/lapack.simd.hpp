@@ -385,7 +385,7 @@ JacobiSVDImpl_(_Tp* At, size_t astep, _Tp* _W, _Tp* Vt, size_t vstep,
     if( !Vt )
         return;
 
-    RNG rng(0x12345678);
+    RNG& rng = theRNG();
     for( i = 0; i < n1; i++ )
     {
         sd = i < n ? W[i] : 0;
