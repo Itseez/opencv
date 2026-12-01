@@ -57,7 +57,7 @@
 "test_regex_full_match_empty",
 // Scan edge cases beyond the opset-9+ dataflow the new engine supports:
 "test_scan_sum",  // opset-8 Scan (leading batch dim + sequence_lens, different semantics)
-"test_sequence_insert_at_back",  // Issue:: Parser:  typeProto.has_tensor_type() in function 'populateNet'
+"test_sequence_insert_at_back",  // sequence as a model input; sequences are lowered to tensors inside the model
 "test_sequence_insert_at_front",  // ---- same as above ---
 "test_sequence_map_add_1_sequence_1_tensor",
 "test_sequence_map_add_1_sequence_1_tensor_expanded",
@@ -71,9 +71,9 @@
 "test_sequence_map_identity_1_sequence_expanded",
 "test_sequence_map_identity_2_sequences",
 "test_sequence_map_identity_2_sequences_expanded",
-"test_split_to_sequence_1",
-"test_split_to_sequence_2",
-"test_split_to_sequence_nokeepdims",
+"test_split_to_sequence_1",  // sequence as a model output; sequences are lowered to tensors inside the model
+"test_split_to_sequence_2",  // ---- same as above ---
+"test_split_to_sequence_nokeepdims",  // ---- same as above ---
 "test_stft",
 "test_stft_with_window",
 "test_string_concat",
