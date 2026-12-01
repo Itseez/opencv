@@ -841,6 +841,12 @@ TEST_P(Test_ONNX_layers, DuplicateInitializer)
     testONNXModels("duplicate_initializer");
 }
 
+// The graph simplifier must see the last definition too: the first one would make this a GELU.
+TEST_P(Test_ONNX_layers, DuplicateInitializerSimplifier)
+{
+    testONNXModels("duplicate_initializer_gelu");
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
