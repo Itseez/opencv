@@ -813,6 +813,12 @@ TEST_P(Test_ONNX_layers, PowIntBaseFloatExponent)
     testONNXModels("pow_int_base_float_exp", npy, 0, 0, false, true, 2);
 }
 
+// A single constant exponent (as in Florence-2): (r^2)^1.5 must give r^3 exactly, not r^3 - 1.
+TEST_P(Test_ONNX_layers, PowIntBaseScalarExponent)
+{
+    testONNXModels("pow_int_base_scalar_exp", npy, 0, 0, false, true, 1);
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
