@@ -3672,4 +3672,110 @@ TEST(Layer_Test_Flatten_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], inp3.reshape(1, {2, 12}));
 }
 
+TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeEndAxisIncreasingRank)
+{
+    LayerParams lp;
+    lp.type = "NormalizeBBox";
+    lp.name = "test_normalize_bbox_end_inc";
+    lp.set("p", 2.0f);
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", 1);
+    lp.set("end_axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data3[] = {3.f, 0.f, 0.f, 4.f};
+    float expected3[] = {0.6f, 0.f, 0.f, 0.8f};
+
+    // First run: 3D input [1, 2, 2], end_axis -1 is axis 2 -> normalize axes [1, 2]
+    std::vector<Mat> inputs{Mat(std::vector<int>{1, 2, 2}, CV_32F, data3).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expected3), "", 1e-5, 1e-5);
+
+    float data4[] = {1.f, 2.f, 2.f, 0.f, 0.f, 0.f, 0.f, 4.f};
+    float expected4[] = {0.2f, 0.4f, 0.4f, 0.f, 0.f, 0.f, 0.f, 0.8f};
+
+    // Second run on the same layer: 4D input [1, 2, 2, 2], end_axis -1 must now be axis 3 -> normalize axes [1, 2, 3]
+    inputs = {Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, data4).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, expected4), "", 1e-5, 1e-5);
+}
+
+TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeEndAxisDecreasingRank)
+{
+    LayerParams lp;
+    lp.type = "NormalizeBBox";
+    lp.name = "test_normalize_bbox_end_dec";
+    lp.set("p", 2.0f);
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", 1);
+    lp.set("end_axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data4[] = {1.f, 2.f, 2.f, 0.f, 0.f, 0.f, 0.f, 4.f};
+    float expected4[] = {0.2f, 0.4f, 0.4f, 0.f, 0.f, 0.f, 0.f, 0.8f};
+
+    // First run: 4D input [1, 2, 2, 2], end_axis -1 is axis 3 -> normalize axes [1, 2, 3]
+    std::vector<Mat> inputs{Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, data4).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, expected4), "", 1e-5, 1e-5);
+
+    float data3[] = {3.f, 0.f, 0.f, 4.f};
+    float expected3[] = {0.6f, 0.f, 0.f, 0.8f};
+
+    // Second run on the same layer: 3D input [1, 2, 2], end_axis -1 must now be axis 2 -> normalize axes [1, 2]
+    inputs = {Mat(std::vector<int>{1, 2, 2}, CV_32F, data3).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expected3), "", 1e-5, 1e-5);
+}
+
+TEST(Layer_Test_NormalizeBBox_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
+{
+    LayerParams lp;
+    lp.type = "NormalizeBBox";
+    lp.name = "test_normalize_bbox_start_end";
+    lp.set("p", 2.0f);
+    lp.set("eps", 0.0f);
+    lp.set("start_axis", -2);
+    lp.set("end_axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data[] = {3.f, 0.f, 0.f, 4.f, 0.f, 6.f, 8.f, 0.f};
+    float expected[] = {0.6f, 0.f, 0.f, 0.8f, 0.f, 0.6f, 0.8f, 0.f};
+
+    // First run: 3D input [2, 2, 2], axes [-2, -1] -> [1, 2]
+    std::vector<Mat> inputs{Mat(std::vector<int>{2, 2, 2}, CV_32F, data).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expected), "", 1e-5, 1e-5);
+
+    // Second run: 4D input [1, 2, 2, 2], axes [-2, -1] -> [2, 3]
+    inputs = {Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, expected), "", 1e-5, 1e-5);
+
+    // Third run: back to 3D input [2, 2, 2], axes [-2, -1] -> [1, 2]
+    inputs = {Mat(std::vector<int>{2, 2, 2}, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expected), "", 1e-5, 1e-5);
+}
+
 }} // namespace
