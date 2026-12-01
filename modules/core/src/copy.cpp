@@ -1138,6 +1138,41 @@ void copyMakeConstBorder_8u( const uchar* src, size_t srcstep, cv::Size srcroi,
 
 }
 
+namespace cv {
+
+static Mat getBorderSource(InputArray srcArray, int top, int bottom, int left, int right)
+{
+    CV_Assert( top >= 0 && bottom >= 0 && left >= 0 && right >= 0 && srcArray.dims() <= 2 );
+    CV_Assert( !srcArray.empty() );
+
+    Mat src = srcArray.getMat();
+    CV_Assert( (int64_t)src.rows + top + bottom <= INT_MAX );
+    CV_Assert( (int64_t)src.cols + left + right <= INT_MAX );
+    return src;
+}
+
+template <typename MatT>
+static void adjustBorderROI(MatT& src, int& top, int& bottom, int& left, int& right, int borderType)
+{
+    if( src.isSubmatrix() && (borderType & BORDER_ISOLATED) == 0 )
+    {
+        Size wholeSize;
+        Point ofs;
+        src.locateROI(wholeSize, ofs);
+        int dtop = std::min(ofs.y, top);
+        int dbottom = std::min(wholeSize.height - src.rows - ofs.y, bottom);
+        int dleft = std::min(ofs.x, left);
+        int dright = std::min(wholeSize.width - src.cols - ofs.x, right);
+        src.adjustROI(dtop, dbottom, dleft, dright);
+        top -= dtop;
+        left -= dleft;
+        bottom -= dbottom;
+        right -= dright;
+    }
+}
+
+}
+
 #ifdef HAVE_OPENCL
 
 namespace cv {
@@ -1168,21 +1203,7 @@ static bool ocl_copyMakeBorder( InputArray _src, OutputArray _dst, int top, int 
         return false;
 
     UMat src = _src.getUMat();
-    if( src.isSubmatrix() && !isolated )
-    {
-        Size wholeSize;
-        Point ofs;
-        src.locateROI(wholeSize, ofs);
-        int dtop = std::min(ofs.y, top);
-        int dbottom = std::min(wholeSize.height - src.rows - ofs.y, bottom);
-        int dleft = std::min(ofs.x, left);
-        int dright = std::min(wholeSize.width - src.cols - ofs.x, right);
-        src.adjustROI(dtop, dbottom, dleft, dright);
-        top -= dtop;
-        left -= dleft;
-        bottom -= dbottom;
-        right -= dright;
-    }
+    adjustBorderROI(src, top, bottom, left, right, isolated ? BORDER_ISOLATED : 0);
 
     _dst.create(src.rows + top + bottom, src.cols + left + right, type);
     UMat dst = _dst.getUMat();
@@ -1239,40 +1260,6 @@ static bool ipp_copyMakeBorder( Mat &_src, Mat &_dst, int top, int bottom,
 }
 #endif
 
-namespace cv {
-
-static Mat getBorderSource(InputArray srcArray, int top, int bottom, int left, int right)
-{
-    CV_Assert( top >= 0 && bottom >= 0 && left >= 0 && right >= 0 && srcArray.dims() <= 2 );
-    CV_Assert( !srcArray.empty() );
-
-    Mat src = srcArray.getMat();
-    CV_Assert( (int64_t)src.rows + top + bottom <= INT_MAX );
-    CV_Assert( (int64_t)src.cols + left + right <= INT_MAX );
-    return src;
-}
-
-static void adjustBorderROI(Mat& src, int& top, int& bottom, int& left, int& right, int borderType)
-{
-    if( src.isSubmatrix() && (borderType & BORDER_ISOLATED) == 0 )
-    {
-        Size wholeSize;
-        Point ofs;
-        src.locateROI(wholeSize, ofs);
-        int dtop = std::min(ofs.y, top);
-        int dbottom = std::min(wholeSize.height - src.rows - ofs.y, bottom);
-        int dleft = std::min(ofs.x, left);
-        int dright = std::min(wholeSize.width - src.cols - ofs.x, right);
-        src.adjustROI(dtop, dbottom, dleft, dright);
-        top -= dtop;
-        left -= dleft;
-        bottom -= dbottom;
-        right -= dright;
-    }
-}
-
-}
-
 void cv::copyMakeBorder( InputArray _src, OutputArray _dst, int top, int bottom,
                          int left, int right, int borderType, const Scalar& value )
 {
@@ -1325,11 +1312,24 @@ void cv::copyMakeBorderWithBorderValues(InputArray _src, OutputArray _dst,
 {
     CV_INSTRUMENT_REGION();
 
-    CV_Assert((borderType & ~BORDER_ISOLATED) == BORDER_CONSTANT);
-    Mat src = getBorderSource(_src, top, bottom, left, right);
+    CV_CheckEQ(borderType & ~BORDER_ISOLATED, (int)BORDER_CONSTANT, "Per-channel border values require BORDER_CONSTANT");
     Mat values = _borderValues.getMat();
-    CV_Assert(values.dims >= 1 && values.dims <= 2 && values.checkVector(1, -1, false) == src.channels());
+    int cn = _src.channels();
+    CV_Assert(values.dims >= 1 && values.dims <= 2);
+    CV_CheckEQ(values.checkVector(1, -1, false), cn, "The number of border values must equal the number of source channels");
 
+    if (cn <= 4)
+    {
+        Mat scalarValues;
+        values.convertTo(scalarValues, CV_64F);
+        Scalar value;
+        for (int i = 0; i < cn; i++)
+            value[i] = scalarValues.ptr<double>()[i];
+        copyMakeBorder(_src, _dst, top, bottom, left, right, borderType, value);
+        return;
+    }
+
+    Mat src = getBorderSource(_src, top, bottom, left, right);
     adjustBorderROI(src, top, bottom, left, right, borderType);
     if (top == 0 && bottom == 0 && left == 0 && right == 0)
     {
