@@ -3672,4 +3672,125 @@ TEST(Layer_Test_Flatten_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], inp3.reshape(1, {2, 12}));
 }
 
+TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisIncreasingRank)
+{
+    LayerParams lp;
+    lp.type = "LayerNormalization";
+    lp.name = "test_layernorm_axis_inc";
+    lp.set("axis", -1);
+    lp.set("epsilon", 0.0f);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data[] = {0.f, 2.f, 4.f, 6.f};
+    float scaleData[] = {2.f, 3.f};
+    float biasData[] = {0.5f, -0.5f};
+    float expectedData[] = {-1.5f, 2.5f, -1.5f, 2.5f};
+
+    Mat scale(std::vector<int>{2}, CV_32F, scaleData);
+    Mat bias(std::vector<int>{2}, CV_32F, biasData);
+
+    // First run: 2D input [2, 2], axis -1 is axis 1
+    std::vector<Mat> inputs{Mat(std::vector<int>{2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+
+    // Second run on the same layer: 3D input [1, 2, 2], axis -1 must now be axis 2
+    inputs = {Mat(std::vector<int>{1, 2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+
+    // Third run on the same layer: 4D input [1, 2, 1, 2], axis -1 must now be axis 3
+    inputs = {Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+}
+
+TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisDecreasingRank)
+{
+    LayerParams lp;
+    lp.type = "LayerNormalization";
+    lp.name = "test_layernorm_axis_dec";
+    lp.set("axis", -1);
+    lp.set("epsilon", 0.0f);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float data[] = {0.f, 2.f, 4.f, 6.f};
+    float scaleData[] = {2.f, 3.f};
+    float biasData[] = {0.5f, -0.5f};
+    float expectedData[] = {-1.5f, 2.5f, -1.5f, 2.5f};
+
+    Mat scale(std::vector<int>{2}, CV_32F, scaleData);
+    Mat bias(std::vector<int>{2}, CV_32F, biasData);
+
+    // First run: 4D input [1, 2, 1, 2], axis -1 is axis 3
+    std::vector<Mat> inputs{Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+
+    // Second run on the same layer: 2D input [2, 2], axis -1 must now be axis 1
+    inputs = {Mat(std::vector<int>{2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+}
+
+TEST(Layer_Test_LayerNorm_Axis, keepsNegativeMultiDimAxisAcrossRanks)
+{
+    LayerParams lp;
+    lp.type = "LayerNormalization";
+    lp.name = "test_layernorm_axis_neg2";
+    lp.set("axis", -2);
+    lp.set("epsilon", 0.0f);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // Each 2x2 slice {0, 2, 4, 6} has mean 3 and variance 5
+    const float invStd = 1.0f / std::sqrt(5.0f);
+    float data[] = {
+        0.f, 2.f, 4.f, 6.f,
+        10.f, 12.f, 14.f, 16.f
+    };
+    float expectedData[] = {
+        -3.f * invStd, -1.f * invStd, 1.f * invStd, 3.f * invStd,
+        -3.f * invStd, -1.f * invStd, 1.f * invStd, 3.f * invStd
+    };
+    Mat scale(std::vector<int>{2, 2}, CV_32F, Scalar(1.0f));
+    Mat bias(std::vector<int>{2, 2}, CV_32F, Scalar(0.0f));
+
+    // First run: 3D input [2, 2, 2], axis -2 is axis 1
+    std::vector<Mat> inputs{Mat(std::vector<int>{2, 2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+
+    // Second run: 4D input [1, 2, 2, 2], axis -2 must now be axis 2
+    inputs = {Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+
+    // Third run: back to 3D input [2, 2, 2], axis -2 must again be axis 1
+    inputs = {Mat(std::vector<int>{2, 2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(shape(outputs[0]), shape(2, 2, 2));
+    normAssert(outputs[0], Mat(std::vector<int>{2, 2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+}
+
 }} // namespace
