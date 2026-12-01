@@ -50,7 +50,7 @@
 //! @cond IGNORED
 
 #if __CUDACC_VER_MAJOR__ >= 9
-#  define CV_CUDA_SYNCWARP() __syncwarp()
+#  define CV_CUDA_SYNCWARP() __syncwarp(0xFFFFFFFFU)
 #else
 #  define CV_CUDA_SYNCWARP()
 #endif
@@ -115,20 +115,21 @@ namespace cv { namespace cuda { namespace device
             const unsigned int lane = laneId();
 
             CV_CUDA_SYNCWARP();
+            T val = ptr[lane];
             if (lane < 16)
-                ptr[lane] = op(ptr[lane], ptr[lane + 16]);
+                ptr[lane] = val = op(val, ptr[lane + 16]);
             CV_CUDA_SYNCWARP();
             if (lane < 8)
-                ptr[lane] = op(ptr[lane], ptr[lane + 8]);
+                ptr[lane] = val = op(val, ptr[lane + 8]);
             CV_CUDA_SYNCWARP();
             if (lane < 4)
-                ptr[lane] = op(ptr[lane], ptr[lane + 4]);
+                ptr[lane] = val = op(val, ptr[lane + 4]);
             CV_CUDA_SYNCWARP();
             if (lane < 2)
-                ptr[lane] = op(ptr[lane], ptr[lane + 2]);
+                ptr[lane] = val = op(val, ptr[lane + 2]);
             CV_CUDA_SYNCWARP();
             if (lane < 1)
-                ptr[lane] = op(ptr[lane], ptr[lane + 1]);
+                ptr[lane] = val = op(val, ptr[lane + 1]);
             CV_CUDA_SYNCWARP();
 
             return *ptr;
