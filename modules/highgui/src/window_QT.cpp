@@ -1771,7 +1771,7 @@ bool CvWindow::event(QEvent* event)
         return handled;
 
     // A queued Wayland configure can restore the previous window size even
-    // though the layout already set new constraints. Retry after that event,
+    // though the layout already set new constraints.  Retry after that event,
     // at most once at this fixed size in case the compositor limits it.
     QTimer::singleShot(0, this, [this, target]() {
         if (isVisible() && param_flags == cv::WINDOW_AUTOSIZE && !isFullScreen() &&
