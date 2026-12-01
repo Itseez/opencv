@@ -440,7 +440,11 @@ double contourArea( InputArray _contour, bool oriented )
     CV_INSTRUMENT_REGION();
 
     if( _contour.empty() )
+    {
+        int depth = _contour.depth();
+        CV_Assert(depth == CV_32F || depth == CV_32S);
         return 0.;
+    }
 
     Mat contour = _contour.getMat();
     int npoints = contour.checkVector(2);
@@ -476,7 +480,11 @@ double arcLength( InputArray _curve, bool is_closed )
     CV_INSTRUMENT_REGION();
 
     if( _curve.empty() )
+    {
+        int depth = _curve.depth();
+        CV_Assert(depth == CV_32F || depth == CV_32S);
         return 0.;
+    }
 
     Mat curve = _curve.getMat();
     int count = curve.checkVector(2);

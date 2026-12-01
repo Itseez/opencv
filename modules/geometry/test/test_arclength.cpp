@@ -97,6 +97,10 @@ TEST(Geometry_EmptyContour, area_and_length)
     EXPECT_EQ(0., cv::contourArea(emptyf));
     EXPECT_EQ(0., cv::arcLength(emptyi, true));
     EXPECT_EQ(0., cv::arcLength(emptyf, false));
+
+    vector<Point2d> emptyd;
+    EXPECT_THROW(cv::contourArea(emptyd), cv::Exception);
+    EXPECT_THROW(cv::arcLength(emptyd, true), cv::Exception);
 }
 
 INSTANTIATE_TEST_CASE_P(
