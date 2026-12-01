@@ -28,6 +28,7 @@ public:
     {
         setParamsFrom(params);
         axis = params.get<int>("axis", 0);
+        normalized_axis = 0;
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -66,7 +67,7 @@ public:
         inputs_arr.getMatVector(inputs);
 
         const auto &data = inputs[0];
-        axis = normalize_axis(axis, data.dims);
+        normalized_axis = normalize_axis(axis, data.dims);
     }
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays internals_arr) CV_OVERRIDE
@@ -88,6 +89,8 @@ public:
         const Mat& indices = inputs[1];
         Mat& out = outputs[0];
 
+        normalized_axis = normalize_axis(axis, data.dims);
+
         typeDispatch(outputs[0].type(), data, indices, out);
     }
 
@@ -103,14 +106,14 @@ public:
         const auto shape_indices = shape(indices_);
 
         int inner_most_dim = shape_indices.back();
-        int axis_dim = shape_data[axis];
-        size_t axis_step = static_cast<size_t>(step_data[axis] / sizeof(T));
+        int axis_dim = shape_data[normalized_axis];
+        size_t axis_step = static_cast<size_t>(step_data[normalized_axis] / sizeof(T));
 
-        bool innermost_axis = axis == static_cast<int>(shape_data.size() - 1);
+        bool innermost_axis = normalized_axis == static_cast<int>(shape_data.size() - 1);
 
         auto fn = [&](const Range &r) {
             for (int i = r.start; i < r.end; i++) {
-                auto *data = ptr_data + static_cast<size_t>(calculateOffset(i, shape_indices, axis, step_data) / sizeof(T));
+                auto *data = ptr_data + static_cast<size_t>(calculateOffset(i, shape_indices, normalized_axis, step_data) / sizeof(T));
                 auto *indices = ptr_indices + i * inner_most_dim;
                 auto *out = ptr_out + i * inner_most_dim;
 
@@ -156,7 +159,8 @@ public:
     virtual Ptr<BackendNode> initNgraph(const std::vector<Ptr<BackendWrapper> >& inputs,
                                         const std::vector<Ptr<BackendNode> >& nodes) CV_OVERRIDE
     {
-        int32_t indicesBoundValue = nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape()[axis];
+        int norm_axis = normalize_axis(axis, static_cast<int>(nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape().size()));
+        int32_t indicesBoundValue = nodes[0].dynamicCast<InfEngineNgraphNode>()->node.get_shape()[norm_axis];
         auto indicesBound = std::make_shared<ov::op::v0::Constant>(ov::element::i32, ov::Shape{}, &indicesBoundValue);
         auto indices = std::make_shared<ov::op::v0::Convert>(nodes[1].dynamicCast<InfEngineNgraphNode>()->node, ov::element::i32);
         auto indicesNonNegative = std::make_shared<ov::op::v1::Mod>(
@@ -166,13 +170,14 @@ public:
         auto gatherElements = std::make_shared<ov::op::v6::GatherElements>(
             nodes[0].dynamicCast<InfEngineNgraphNode>()->node,
             indicesNonNegative,
-            axis);
+            norm_axis);
         return Ptr<BackendNode>(new InfEngineNgraphNode(gatherElements));
     }
 #endif  // HAVE_DNN_NGRAPH
 
 private:
     int axis;
+    int normalized_axis;
 };
 
 Ptr<GatherElementsLayer> GatherElementsLayer::create(const LayerParams& params)

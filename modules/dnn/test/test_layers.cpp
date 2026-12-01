@@ -339,12 +339,8 @@ TEST_P(Layer_Test_LogSoftmax, DoesNotUnderflow)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LogSoftmax,
     dnnBackendsAndTargets(false, false, true, false, false, false, false, false));
 
-static Mat runGatherElementsLayer(const Mat& data, const Mat& indices, int axis)
+static Mat evalGatherElements(Ptr<Layer> layer, const Mat& data, const Mat& indices)
 {
-    LayerParams params;
-    params.set("axis", axis);
-    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherElements", params);
-
     std::vector<Mat> inputs{data.clone(), indices.clone()};
     std::vector<MatShape> inputShapes{shape(inputs[0]), shape(inputs[1])};
     std::vector<MatShape> outputShapes, internalShapes;
@@ -359,6 +355,14 @@ static Mat runGatherElementsLayer(const Mat& data, const Mat& indices, int axis)
     layer->finalize(inputs, outputs);
     layer->forward(inputs, outputs, internals);
     return outputs[0];
+}
+
+static Mat runGatherElementsLayer(const Mat& data, const Mat& indices, int axis)
+{
+    LayerParams params;
+    params.set("axis", axis);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherElements", params);
+    return evalGatherElements(layer, data, indices);
 }
 
 TEST(Layer_Test_GatherElements, SmallerNonAxisDimensionsNonInnermostAxis)
@@ -419,6 +423,98 @@ TEST(Layer_Test_GatherElements, RejectsOversizedNonAxisDimension)
     Mat indices({1, 3, 3}, CV_32S);
 
     EXPECT_THROW(runGatherElementsLayer(data, indices, 2), cv::Exception);
+}
+
+TEST(Layer_Test_GatherElements, keepsNegativeAxisDecreasingRank)
+{
+    LayerParams params;
+    params.set("axis", -1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherElements", params);
+    ASSERT_TRUE(layer);
+
+    // First run: 3D data [2, 3, 4], axis -1 is axis 2
+    Mat data3d({2, 3, 4}, CV_32S);
+    int32_t* dataPtr = data3d.ptr<int32_t>();
+    for (size_t i = 0; i < data3d.total(); ++i)
+        dataPtr[i] = static_cast<int32_t>(i);
+
+    Mat indices3d({1, 2, 3}, CV_32S);
+    int32_t* indicesPtr = indices3d.ptr<int32_t>();
+    indicesPtr[0] = 3; indicesPtr[1] = 0; indicesPtr[2] = 1;
+    indicesPtr[3] = 2; indicesPtr[4] = 3; indicesPtr[5] = 0;
+
+    Mat out3d = evalGatherElements(layer, data3d, indices3d);
+    EXPECT_EQ(shape(1, 2, 3), shape(out3d));
+    const int32_t expected3d[] = {3, 0, 1, 6, 7, 4};
+    const int32_t* out3dPtr = out3d.ptr<int32_t>();
+    ASSERT_EQ(sizeof(expected3d) / sizeof(expected3d[0]), out3d.total());
+    for (size_t i = 0; i < out3d.total(); ++i)
+        EXPECT_EQ(expected3d[i], out3dPtr[i]);
+
+    // Second run on the same layer: 2D data [3, 4], axis -1 is axis 1
+    Mat data2d(3, 4, CV_32S);
+    dataPtr = data2d.ptr<int32_t>();
+    for (size_t i = 0; i < data2d.total(); ++i)
+        dataPtr[i] = static_cast<int32_t>(i);
+
+    Mat indices2d(2, 3, CV_32S);
+    indicesPtr = indices2d.ptr<int32_t>();
+    indicesPtr[0] = 3; indicesPtr[1] = 0; indicesPtr[2] = 1;
+    indicesPtr[3] = 2; indicesPtr[4] = 3; indicesPtr[5] = 0;
+
+    Mat out2d = evalGatherElements(layer, data2d, indices2d);
+    EXPECT_EQ(shape(2, 3), shape(out2d));
+    const int32_t expected2d[] = {3, 0, 1, 6, 7, 4};
+    const int32_t* out2dPtr = out2d.ptr<int32_t>();
+    ASSERT_EQ(sizeof(expected2d) / sizeof(expected2d[0]), out2d.total());
+    for (size_t i = 0; i < out2d.total(); ++i)
+        EXPECT_EQ(expected2d[i], out2dPtr[i]);
+}
+
+TEST(Layer_Test_GatherElements, keepsNegativeAxisIncreasingRank)
+{
+    LayerParams params;
+    params.set("axis", -1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherElements", params);
+    ASSERT_TRUE(layer);
+
+    // First run: 2D data [3, 4], axis -1 is axis 1
+    Mat data2d(3, 4, CV_32S);
+    int32_t* dataPtr = data2d.ptr<int32_t>();
+    for (size_t i = 0; i < data2d.total(); ++i)
+        dataPtr[i] = static_cast<int32_t>(i);
+
+    Mat indices2d(2, 3, CV_32S);
+    int32_t* indicesPtr = indices2d.ptr<int32_t>();
+    indicesPtr[0] = 3; indicesPtr[1] = 0; indicesPtr[2] = 1;
+    indicesPtr[3] = 2; indicesPtr[4] = 3; indicesPtr[5] = 0;
+
+    Mat out2d = evalGatherElements(layer, data2d, indices2d);
+    EXPECT_EQ(shape(2, 3), shape(out2d));
+    const int32_t expected2d[] = {3, 0, 1, 6, 7, 4};
+    const int32_t* out2dPtr = out2d.ptr<int32_t>();
+    ASSERT_EQ(sizeof(expected2d) / sizeof(expected2d[0]), out2d.total());
+    for (size_t i = 0; i < out2d.total(); ++i)
+        EXPECT_EQ(expected2d[i], out2dPtr[i]);
+
+    // Second run on the same layer: 3D data [2, 3, 4], axis -1 must now be axis 2
+    Mat data3d({2, 3, 4}, CV_32S);
+    dataPtr = data3d.ptr<int32_t>();
+    for (size_t i = 0; i < data3d.total(); ++i)
+        dataPtr[i] = static_cast<int32_t>(i);
+
+    Mat indices3d({1, 2, 3}, CV_32S);
+    indicesPtr = indices3d.ptr<int32_t>();
+    indicesPtr[0] = 3; indicesPtr[1] = 0; indicesPtr[2] = 1;
+    indicesPtr[3] = 2; indicesPtr[4] = 3; indicesPtr[5] = 0;
+
+    Mat out3d = evalGatherElements(layer, data3d, indices3d);
+    EXPECT_EQ(shape(1, 2, 3), shape(out3d));
+    const int32_t expected3d[] = {3, 0, 1, 6, 7, 4};
+    const int32_t* out3dPtr = out3d.ptr<int32_t>();
+    ASSERT_EQ(sizeof(expected3d) / sizeof(expected3d[0]), out3d.total());
+    for (size_t i = 0; i < out3d.total(); ++i)
+        EXPECT_EQ(expected3d[i], out3dPtr[i]);
 }
 
 TEST_P(Test_Caffe_layers, BatchNorm)
