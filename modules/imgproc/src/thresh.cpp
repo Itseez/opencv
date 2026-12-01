@@ -1331,42 +1331,40 @@ static inline short halfKey(short v)
     return v < 0 ? (short)-m : m;
 }
 
-template <int type>
-static inline short threshHalf1(short v, short K, short maxBits, short truncBits, short infBits)
+// pixel > thresh and pixel <= thresh on the bit patterns; NaN pixels fail both, as in fp32
+static inline bool halfGt(short v, short K, short infBits)
 {
-    bool ok = (short)(v & 0x7fff) <= infBits;
-    bool gt = ok && halfKey(v) > K, le = ok && halfKey(v) <= K;
-    switch (type)
-    {
-    case THRESH_BINARY:     return gt ? maxBits : (short)0;
-    case THRESH_BINARY_INV: return le ? maxBits : (short)0;
-    case THRESH_TRUNC:      return gt ? truncBits : v;
-    case THRESH_TOZERO:     return gt ? v : (short)0;
-    default:                return le ? v : (short)0;
-    }
+    return (short)(v & 0x7fff) <= infBits && halfKey(v) > K;
 }
 
-template <int type>
-static void threshHalfImpl(const Mat& _src, Mat& _dst, const Mat& _mask,
-                           short K, short maxBits, short truncBits, short infBits)
+static inline bool halfLe(short v, short K, short infBits)
+{
+    return (short)(v & 0x7fff) <= infBits && halfKey(v) <= K;
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+static inline v_int16 halfGtMask(const v_int16& v, const v_int16& vK, const v_int16& vinf)
+{
+    v_int16 m = v_and(v, vx_setall_s16(0x7fff)), s = v_shr<15>(v);
+    return v_and(v_gt(v_sub(v_xor(m, s), s), vK), v_le(m, vinf));
+}
+
+static inline v_int16 halfLeMask(const v_int16& v, const v_int16& vK, const v_int16& vinf)
+{
+    v_int16 m = v_and(v, vx_setall_s16(0x7fff)), s = v_shr<15>(v);
+    return v_and(v_le(v_sub(v_xor(m, s), s), vK), v_le(m, vinf));
+}
+#endif
+
+static void threshHalfImpl(const Mat& _src, Mat& _dst,
+                           short K, short maxBits, short truncBits, short infBits, int type)
 {
     Size roi = _src.size();
-    const int cn = _src.channels();
-    roi.width *= cn;
+    roi.width *= _src.channels();
     const short* src = _src.ptr<short>();
     short* dst = _dst.ptr<short>();
     size_t src_step = _src.step/sizeof(src[0]);
     size_t dst_step = _dst.step/sizeof(dst[0]);
-
-    if( !_mask.empty() )
-    {
-        const uchar* mask = _mask.ptr<uchar>();
-        for( int i = 0; i < roi.height; i++, src += src_step, dst += dst_step, mask += _mask.step )
-            for( int j = 0; j < roi.width; j++ )
-                if( mask[j/cn] != 0 )
-                    dst[j] = threshHalf1<type>(src[j], K, maxBits, truncBits, infBits);
-        return;
-    }
 
     if( _src.isContinuous() && _dst.isContinuous() )
     {
@@ -1376,34 +1374,145 @@ static void threshHalfImpl(const Mat& _src, Mat& _dst, const Mat& _mask,
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_int16>::vlanes();
-    v_int16 vK = vx_setall_s16(K), vinf = vx_setall_s16(infBits), vabs = vx_setall_s16(0x7fff);
+    v_int16 vK = vx_setall_s16(K), vinf = vx_setall_s16(infBits);
     v_int16 vmax = vx_setall_s16(maxBits), vtrunc = vx_setall_s16(truncBits);
 #endif
 
-    for( int i = 0; i < roi.height; i++, src += src_step, dst += dst_step )
+    int i = 0, j;
+    switch( type )
     {
-        int j = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-        for( ; j <= roi.width - vlanes; j += vlanes )
+    case THRESH_BINARY:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
         {
-            v_int16 v = vx_load(src + j);
-            v_int16 m = v_and(v, vabs), s = v_shr<15>(v);
-            v_int16 key = v_sub(v_xor(m, s), s);
-            v_int16 ok = v_le(m, vinf);
-            v_int16 gt = v_and(v_gt(key, vK), ok), le = v_and(v_le(key, vK), ok);
-            switch (type)
-            {
-            case THRESH_BINARY:     v = v_and(gt, vmax); break;
-            case THRESH_BINARY_INV: v = v_and(le, vmax); break;
-            case THRESH_TRUNC:      v = v_select(gt, vtrunc, v); break;
-            case THRESH_TOZERO:     v = v_and(gt, v); break;
-            default:                v = v_and(le, v); break;
-            }
-            v_store(dst + j, v);
-        }
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+                v_store(dst + j, v_and(halfGtMask(vx_load(src + j), vK, vinf), vmax));
 #endif
-        for( ; j < roi.width; j++ )
-            dst[j] = threshHalf1<type>(src[j], K, maxBits, truncBits, infBits);
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K, infBits) ? maxBits : (short)0;
+        }
+        return;
+
+    case THRESH_BINARY_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+                v_store(dst + j, v_and(halfLeMask(vx_load(src + j), vK, vinf), vmax));
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfLe(src[j], K, infBits) ? maxBits : (short)0;
+        }
+        return;
+
+    case THRESH_TRUNC:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_select(halfGtMask(v, vK, vinf), vtrunc, v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K, infBits) ? truncBits : src[j];
+        }
+        return;
+
+    case THRESH_TOZERO:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_and(halfGtMask(v, vK, vinf), v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K, infBits) ? src[j] : (short)0;
+        }
+        return;
+
+    case THRESH_TOZERO_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_and(halfLeMask(v, vK, vinf), v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfLe(src[j], K, infBits) ? src[j] : (short)0;
+        }
+        return;
+
+    default:
+        CV_Error( cv::Error::StsBadArg, "" );
+    }
+}
+
+static void threshHalfWithMask(const Mat& _src, Mat& _dst, const Mat& _mask,
+                               short K, short maxBits, short truncBits, short infBits, int type)
+{
+    Size roi = _src.size();
+    const int cn = _src.channels();
+    roi.width *= cn;
+    const short* src = _src.ptr<short>();
+    short* dst = _dst.ptr<short>();
+    const uchar* mask = _mask.ptr<uchar>();
+    size_t src_step = _src.step/sizeof(src[0]);
+    size_t dst_step = _dst.step/sizeof(dst[0]);
+    size_t mask_step = _mask.step;
+
+    int i = 0, j;
+    switch( type )
+    {
+    case THRESH_BINARY:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K, infBits) ? maxBits : (short)0;
+        return;
+
+    case THRESH_BINARY_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfLe(src[j], K, infBits) ? maxBits : (short)0;
+        return;
+
+    case THRESH_TRUNC:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K, infBits) ? truncBits : src[j];
+        return;
+
+    case THRESH_TOZERO:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K, infBits) ? src[j] : (short)0;
+        return;
+
+    case THRESH_TOZERO_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfLe(src[j], K, infBits) ? src[j] : (short)0;
+        return;
+
+    default:
+        CV_Error( cv::Error::StsBadArg, "" );
     }
 }
 
@@ -1423,16 +1532,10 @@ static void threshHalf(const Mat& src, Mat& dst, const Mat& mask, float thresh, 
     // -1 fails every pixel, as a NaN threshold does in fp32
     short infBits = cvIsNaN(thresh) ? (short)-1 : (short)(std::is_same<T, hfloat>::value ? 0x7c00 : 0x7f80);
 
-    switch( type )
-    {
-    case THRESH_BINARY:     threshHalfImpl<THRESH_BINARY>(src, dst, mask, K, maxBits, tBits, infBits); break;
-    case THRESH_BINARY_INV: threshHalfImpl<THRESH_BINARY_INV>(src, dst, mask, K, maxBits, tBits, infBits); break;
-    case THRESH_TRUNC:      threshHalfImpl<THRESH_TRUNC>(src, dst, mask, K, maxBits, tBits, infBits); break;
-    case THRESH_TOZERO:     threshHalfImpl<THRESH_TOZERO>(src, dst, mask, K, maxBits, tBits, infBits); break;
-    case THRESH_TOZERO_INV: threshHalfImpl<THRESH_TOZERO_INV>(src, dst, mask, K, maxBits, tBits, infBits); break;
-    default:
-        CV_Error( cv::Error::StsBadArg, "" );
-    }
+    if( mask.empty() )
+        threshHalfImpl(src, dst, K, maxBits, tBits, infBits, type);
+    else
+        threshHalfWithMask(src, dst, mask, K, maxBits, tBits, infBits, type);
 }
 
 class ThresholdRunner : public ParallelLoopBody
