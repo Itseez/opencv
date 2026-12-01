@@ -11,8 +11,9 @@
 namespace cv { namespace dnn {
 
 
+// pos_ids is BxT; when it is null, every batch uses the positions start, start + 1, ...
 static void gather(
-    const uchar* data,  const int64_t* pos_ids,
+    const uchar* data,  const int64_t* pos_ids, const int64_t start,
     const int batch_size, const int seq_len, const int seq_len_max,
     const int dhalf, const int elem_size,
     uchar* out
@@ -26,7 +27,7 @@ static void gather(
         const int t = i % seq_len;
         const int b = i / seq_len;
 
-        int64_t pos_id = pos_ids[b * seq_len + t];
+        int64_t pos_id = pos_ids ? pos_ids[b * seq_len + t] : start + t;
         if (pos_id < 0 || pos_id >= seq_len_max)
         {
             outOfRangeIdx = true;
@@ -327,23 +328,19 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
 
         if (do_gather)
         {
-            Mat position_ids = inputs[3];
+            const Mat& position_ids = inputs[3];
             const int batch_size = input.size[0];
-            if (isStartPosition(shape(position_ids)))
-            {
-                const int64_t start = position_ids.ptr<int64_t>()[0];
-                position_ids.create(batch_size, seq_len, CV_64S);
-                for (int b = 0; b < batch_size; ++b)
-                    for (int t = 0; t < seq_len; ++t)
-                        position_ids.at<int64_t>(b, t) = start + t;
-            }
+            // A single value is the start position; gather() derives the rest from it.
+            const bool start_only = isStartPosition(shape(position_ids));
+            const int64_t* pos_ptr = start_only ? nullptr : position_ids.ptr<int64_t>();
+            const int64_t start = start_only ? position_ids.ptr<int64_t>()[0] : 0;
             const int seq_len_max = inputs[1].size[0];
             const int dhalf = rotary_dim / 2;
             const Mat* caches[2] = { &inputs[1], &inputs[2] };
             for (int i = 0; i < 2; ++i)
             {
                 gather(
-                    caches[i]->ptr<uchar>(), position_ids.ptr<int64_t>(),
+                    caches[i]->ptr<uchar>(), pos_ptr, start,
                     batch_size, seq_len, seq_len_max,
                     dhalf, sizeof(float),
                     internals[i].ptr<uchar>()
