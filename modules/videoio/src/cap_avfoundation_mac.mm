@@ -812,15 +812,20 @@ bool CvCaptureFile::grabFrame() {
     NSAutoreleasePool *localpool = [[NSAutoreleasePool alloc] init];
 
     CVBufferRelease(mGrabbedPixels);
+    mGrabbedPixels = NULL;
     if ( mCurrentSampleBuffer ) {
         CFRelease(mCurrentSampleBuffer);
     }
     mCurrentSampleBuffer = [mTrackOutput copyNextSampleBuffer];
-    // Skip the black frames generated for empty edits, as FFmpeg does
+    // Skip the black frames generated for empty edits to match the FFmpeg backend
     while ( mCurrentSampleBuffer &&
             isInEmptyEdit(CMSampleBufferGetOutputPresentationTimeStamp(mCurrentSampleBuffer)) ) {
         CFRelease(mCurrentSampleBuffer);
         mCurrentSampleBuffer = [mTrackOutput copyNextSampleBuffer];
+    }
+    if ( ! mCurrentSampleBuffer ) {
+        [localpool drain];
+        return false;
     }
     mGrabbedPixels = CMSampleBufferGetImageBuffer(mCurrentSampleBuffer);
     CVBufferRetain(mGrabbedPixels);
