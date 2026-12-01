@@ -688,8 +688,8 @@ public:
         float coeff_x = (float) p[0], coeff_y = (float) p[1],
               coeff_z = (float) p[2], coeff_r = (float) p[3];
 
-        cache_valid = cache_valid && center_x == coeff_x && coeff_y == coeff_y
-                      && coeff_z == coeff_z && radius == coeff_r;
+        cache_valid = cache_valid && center_x == coeff_x && center_y == coeff_y
+                      && center_z == coeff_z && radius == coeff_r;
 
         center_x = coeff_x;
         center_y = coeff_y;

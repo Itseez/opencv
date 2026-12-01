@@ -90,13 +90,12 @@ public:
 TEST(Layer_NonZeroDeathTest, partition_independence)
 {
 #if GTEST_HAS_DEATH_TEST
-    // Re-execution needs GTest's saved working directory; otherwise use fork on POSIX.
+    // Re-execution needs GTest's saved working directory. Fork-only execution is
+    // unsafe when the test process already has threads (for example, on macOS).
     const bool canReexec = ::testing::UnitTest::GetInstance()->original_working_dir()[0] != '\0';
-#if defined(_WIN32)
     if (!canReexec)
         throw SkipTestException("NonZero partition test requires GTest subprocess support");
-#endif
-    ::testing::GTEST_FLAG(death_test_style) = canReexec ? "threadsafe" : "fast";
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
     // Keep the process-global backend override in the child, including on assertion failure.
     EXPECT_EXIT(([] {
         Mat input(4, 8, CV_32F, Scalar(1));
@@ -6616,6 +6615,36 @@ TEST(Test_TensorScatter, InplaceNewEngineGraph)
     String outBuf = extractBufId(dumpStr, "scattered");
     ASSERT_FALSE(pastBuf.empty());
     EXPECT_EQ(pastBuf, outBuf);
+}
+
+TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
+{
+    LayerParams lp;
+    lp.type = "Hardmax";
+    lp.name = "test_hardmax";
+    lp.set("axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // The largest value in each group of 3 is at index 1 and index 0
+    float data[] = {0, 5, 1,
+                    9, 0, 0};
+    float expected[] = {0, 1, 0,
+                        1, 0, 0};
+
+    // First run: 2D input [2, 3], so axis -1 is index 1
+    std::vector<Mat> inputs{Mat(2, 3, CV_32F, data).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(2, 3, CV_32F, expected), NORM_INF));
+
+    // Second run on the same layer: 3D input [1, 2, 3], so axis -1 must now be index 2
+    int sz[] = {1, 2, 3};
+    inputs = {Mat(3, sz, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
 }
 
 }} // namespace
