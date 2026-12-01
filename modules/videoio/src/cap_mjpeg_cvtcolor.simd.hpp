@@ -205,29 +205,20 @@ void mjpeg_convertToYUV(int colorspace, int channels, int input_channels,
         else
         {
 #if CV_SIMD
-            if (colorspace == COLORSPACE_BGR && input_channels == 3 && x_limit == 16 && x_scale == 2)
+            if (colorspace == COLORSPACE_BGR && input_channels == 3 && x_limit == 16)
             {
                 for (; i + 2 <= y_limit; i += 2, pix_data += step * 2, Y_data += Y_step * 2, UV_data += UV_step)
                     cvt_bgr16_two_rows(pix_data, pix_data + step, Y_data, Y_data + Y_step, UV_data);
             }
 #endif
-            for (; i < y_limit; i++, pix_data += step, Y_data += Y_step)
-            {
-                cvt_color_row_scalar(colorspace, input_channels, x_scale, UV_data, Y_data, pix_data,
-                                     x_limit, u_plane_ofs, v_plane_ofs);
-                if (((i + 1) & (y_scale - 1)) == 0)
-                    UV_data += UV_step;
-            }
         }
-        if (i < y_limit)
+        // Scalar tail shared by both paths: rows not covered by the vector/2x2 loops above.
+        for (; i < y_limit; i++, pix_data += step, Y_data += Y_step)
         {
-            for (; i < y_limit; i++, pix_data += step, Y_data += Y_step)
-            {
-                cvt_color_row_scalar(colorspace, input_channels, x_scale, UV_data, Y_data, pix_data,
-                                     x_limit, u_plane_ofs, v_plane_ofs);
-                if (((i + 1) & (y_scale - 1)) == 0)
-                    UV_data += UV_step;
-            }
+            cvt_color_row_scalar(colorspace, input_channels, x_scale, UV_data, Y_data, pix_data,
+                                 x_limit, u_plane_ofs, v_plane_ofs);
+            if (((i + 1) & (y_scale - 1)) == 0)
+                UV_data += UV_step;
         }
 #if CV_SIMD
         vx_cleanup();
