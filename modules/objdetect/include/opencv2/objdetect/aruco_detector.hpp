@@ -496,8 +496,9 @@ CV_EXPORTS_W void drawDetectedMarkers(InputOutputArray image, InputArrayOfArrays
  * This function returns a marker image in its canonical form (i.e. ready to be printed)
  *
  * For `DICT_ENCODING_CELL_RATIO` dictionaries, each cell is filled with the gray level
- * 255 * ratio, not with content that produces this ratio. Use generateImageMarkerNested() to
- * render nested marker pairs.
+ * 255 * ratio, not with content that produces this ratio. To print a composed marker, e.g. one
+ * hosting a nested marker, draw it yourself and build its entry with
+ * Dictionary::getCellRatiosFromImage().
  */
 CV_EXPORTS_W void generateImageMarker(const Dictionary &dictionary, int id, int sidePixels, OutputArray img,
                                       int borderBits = 1);

@@ -7,25 +7,20 @@
 namespace opencv_test {
 using namespace perf;
 
-typedef TestBaseWithParam<int> ArucoNestedMarkerImage;
-
-PERF_TEST_P(ArucoNestedMarkerImage, generateImageMarkerNested, Values(120, 601, 2000)) {
-    const aruco::Dictionary dictionary = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_24);
-    const int sidePixels = GetParam();
-    Mat image(sidePixels, sidePixels, CV_8UC1);
-    TEST_CYCLE() {
-        aruco::generateImageMarkerNested(dictionary, 0, sidePixels, image);
-    }
-    SANITY_CHECK_NOTHING();
-}
-
 typedef tuple<int, bool> ArucoCellRatioIdentifyParams;
 typedef TestBaseWithParam<ArucoCellRatioIdentifyParams> ArucoCellRatioIdentify;
 
 PERF_TEST_P(ArucoCellRatioIdentify, identify,
-            Combine(Values((int)aruco::DICT_4X4_NESTED_5, (int)aruco::DICT_4X4_NESTED_10,
-                           (int)aruco::DICT_4X4_NESTED_24), Values(false, true))) {
-    const aruco::Dictionary dictionary = aruco::getPredefinedDictionary(get<0>(GetParam()));
+            Combine(Values((int)aruco::DICT_4X4_50, (int)aruco::DICT_6X6_250), Values(false, true))) {
+    // cell ratio copy of a binary dictionary: black cells stored as 0, white cells as 100
+    const aruco::Dictionary binaryDict = aruco::getPredefinedDictionary(get<0>(GetParam()));
+    Mat ratioList, cellRatios;
+    for (int id = 0; id < binaryDict.bytesList.rows; id++) {
+        binaryDict.getMarkerBits(id).convertTo(cellRatios, CV_8U, 100.0);
+        ratioList.push_back(aruco::Dictionary::getRatioListFromCellRatios(cellRatios));
+    }
+    const aruco::Dictionary dictionary(ratioList, binaryDict.markerSize, binaryDict.maxCorrectionBits,
+                                       aruco::DICT_ENCODING_CELL_RATIO);
     const bool match = get<1>(GetParam());
     const int lastId = dictionary.bytesList.rows - 1;
     Mat candidate = match ? dictionary.getMarkerBits(lastId) :

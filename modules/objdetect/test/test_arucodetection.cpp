@@ -930,30 +930,40 @@ TEST(CV_ArucoDetectionCellRatioDict, grey_cells) {
 }
 
 /**
- * @brief Check the detection of a marker nested inside a cell of a larger marker
- *
- * The cell ratio dictionary is built from the composed image, as described in the tutorial. Without
- * detectNestedMarkers only the nested marker is detected (the surrounding marker is discarded as a
- * parent contour), with detectNestedMarkers both markers are detected.
+ * @brief Marker 0 of DICT_4X4_50 with marker 1, half a cell wide, nested in the center of its white
+ * top left cell, as in the tutorial. Returns the cell ratio dictionary of both markers (ids 0 and 1),
+ * built from the composed image.
  */
-TEST(CV_ArucoDetectionNestedMarkers, algorithmic) {
+static aruco::Dictionary getComposedNestedMarker(int cellSidePixels, Mat &outerImg, Rect &innerRect) {
     const aruco::Dictionary binaryDict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
-    const int markerSize = binaryDict.markerSize, cellSidePixels = 120;
-    const Point hostCell(0, 0);
-    ASSERT_EQ(1.f, binaryDict.getMarkerBits(0).at<float>(hostCell)); // white cell of marker 0
+    const int markerSize = binaryDict.markerSize;
+    CV_Assert(binaryDict.getMarkerBits(0).at<float>(0, 0) == 1.f); // white cell of marker 0
 
-    // render marker 0 and nest marker 1, half a cell wide, in the center of the host cell
-    Mat outerImg, nestedImg;
+    Mat nestedImg;
     aruco::generateImageMarker(binaryDict, 0, (markerSize + 2) * cellSidePixels, outerImg);
     aruco::generateImageMarker(binaryDict, 1, cellSidePixels / 2, nestedImg);
-    nestedImg.copyTo(outerImg(Rect((1 + hostCell.x) * cellSidePixels + cellSidePixels / 4,
-                                   (1 + hostCell.y) * cellSidePixels + cellSidePixels / 4,
-                                   cellSidePixels / 2, cellSidePixels / 2)));
+    innerRect = Rect(cellSidePixels + cellSidePixels / 4, cellSidePixels + cellSidePixels / 4,
+                     cellSidePixels / 2, cellSidePixels / 2);
+    nestedImg.copyTo(outerImg(innerRect));
+
     Mat ratioList;
     for (const Mat &markerImg : {outerImg, nestedImg})
         ratioList.push_back(aruco::Dictionary::getRatioListFromCellRatios(
             aruco::Dictionary::getCellRatiosFromImage(markerImg, markerSize)));
-    const aruco::Dictionary nestedDict(ratioList, markerSize, 0, aruco::DICT_ENCODING_CELL_RATIO);
+    return aruco::Dictionary(ratioList, markerSize, 0, aruco::DICT_ENCODING_CELL_RATIO);
+}
+
+/**
+ * @brief Check the detection of a marker nested inside a cell of a larger marker
+ *
+ * Without detectNestedMarkers only the nested marker is detected (the surrounding marker is
+ * discarded as a parent contour), with detectNestedMarkers both markers are detected.
+ */
+TEST(CV_ArucoDetectionNestedMarkers, algorithmic) {
+    const int cellSidePixels = 120;
+    Mat outerImg;
+    Rect innerRect;
+    const aruco::Dictionary nestedDict = getComposedNestedMarker(cellSidePixels, outerImg, innerRect);
 
     Mat img(outerImg.rows + 2 * cellSidePixels, outerImg.cols + 2 * cellSidePixels, CV_8UC1, Scalar(255));
     placeMarker(img, outerImg, Point2f((float)cellSidePixels, (float)cellSidePixels));
@@ -970,142 +980,52 @@ TEST(CV_ArucoDetectionNestedMarkers, algorithmic) {
     EXPECT_EQ(vector<int>({0, 1}), ids);
 }
 
-
-/**
- * @brief Number of cells whose expected ratios differ by more than 2 * DEFAULT_VALID_BIT_ID_THRESHOLD,
- * minimum over the rotations of the second marker (rotation 0 is skipped for a marker against itself)
- */
-static int getNestedSeparationDistance(const aruco::Dictionary &dict, int firstId, int secondId) {
-    const int separatingPercent = (int)(200 * aruco::DEFAULT_VALID_BIT_ID_THRESHOLD);
-    Mat first, second, difference;
-    dict.getMarkerBits(firstId).convertTo(first, CV_8U, 100.0);
-    int minDist = dict.markerSize * dict.markerSize + 1;
-    for (int rotation = firstId == secondId ? 1 : 0; rotation < 4; rotation++) {
-        const Mat secondBits = dict.getMarkerBits(secondId, rotation);
-        secondBits.convertTo(second, CV_8U, 100.0);
-        absdiff(first, second, difference);
-        const int distance = countNonZero(difference > separatingPercent);
-        // the tutorial computes the same number with getDistanceToId()
-        EXPECT_EQ(distance, dict.getDistanceToId(secondBits, firstId, false,
-                                                 2 * aruco::DEFAULT_VALID_BIT_ID_THRESHOLD))
-            << "ids " << firstId << " " << secondId << " rotation " << rotation;
-        minDist = min(minDist, distance);
-    }
-    return minDist;
-}
-
-TEST(CV_ArucoNestedDictionary, generation) {
-    // non default size and inner marker size, passed unchanged to the generator and the renderer
-    const int markerSize = 5, sidePixels = 700, margin = 100;
-    const float innerHalfDiagonal = 0.5f;
-    const aruco::Dictionary dict = aruco::generateNestedDictionary(3, markerSize, 4, innerHalfDiagonal, 7);
-    ASSERT_EQ(6, dict.bytesList.rows);
-    EXPECT_EQ(markerSize, dict.markerSize);
-    EXPECT_EQ(1, dict.maxCorrectionBits);
-    for (int i = 0; i < dict.bytesList.rows; i++)
-        for (int j = i; j < dict.bytesList.rows; j++)
-            EXPECT_GE(getNestedSeparationDistance(dict, i, j), 4) << "ids " << i << " " << j;
-
-    aruco::DetectorParameters params;
-    params.detectNestedMarkers = true;
-    const aruco::ArucoDetector detector(dict, params);
-    for (int outerId = 0; outerId < dict.bytesList.rows; outerId += 2) {
-        Mat marker;
-        aruco::generateImageMarkerNested(dict, outerId, sidePixels, marker, 1, innerHalfDiagonal);
-        Mat img(sidePixels + 2 * margin, sidePixels + 2 * margin, CV_8UC1, Scalar(255));
-        placeMarker(img, marker, Point2f((float)margin, (float)margin));
-        vector<vector<Point2f>> corners;
-        vector<int> ids;
-        detector.detectMarkers(img, corners, ids);
-        std::sort(ids.begin(), ids.end());
-        EXPECT_EQ(vector<int>({outerId, outerId + 1}), ids);
-    }
-}
-
-TEST(CV_ArucoNestedDictionary, predefined) {
-    const struct {
-        aruco::PredefinedDictionaryType type;
-        int nPairs, minDistance, seed;
-    } dicts[] = {{aruco::DICT_4X4_NESTED_5, 5, 4, 1},
-                 {aruco::DICT_4X4_NESTED_10, 10, 3, 0},
-                 {aruco::DICT_4X4_NESTED_24, 24, 2, 0}};
-
-    for (const auto &cfg : dicts) {
-        SCOPED_TRACE(cv::format("nPairs=%d", cfg.nPairs));
-        const aruco::Dictionary dict = aruco::getPredefinedDictionary(cfg.type);
-        ASSERT_EQ(2 * cfg.nPairs, dict.bytesList.rows);
-        EXPECT_EQ((int)aruco::DICT_ENCODING_CELL_RATIO, dict.dictEncoding);
-        EXPECT_EQ((cfg.minDistance - 1) / 2, dict.maxCorrectionBits);
-
-        for (int i = 0; i < dict.bytesList.rows; i++)
-            for (int j = i; j < dict.bytesList.rows; j++)
-                EXPECT_GE(getNestedSeparationDistance(dict, i, j), cfg.minDistance) << "ids " << i << " " << j;
-
-        // the predefined dictionaries stay in sync with the generator
-        const aruco::Dictionary regenerated =
-            aruco::generateNestedDictionary(cfg.nPairs, 4, cfg.minDistance, 0.7f, cfg.seed);
-        EXPECT_EQ(0., cvtest::norm(dict.bytesList, regenerated.bytesList, NORM_INF));
-    }
-}
-
-TEST(CV_ArucoNestedDictionary, detectPairs) {
-    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
-    const int sidePixels = 480, margin = 80;
-
-    aruco::DetectorParameters params;
-    params.detectNestedMarkers = true;
-    const aruco::ArucoDetector detector(dict, params);
-    // the tighter threshold suggested in the tutorial
-    params.validBitIdThreshold = 0.4f;
-    const aruco::ArucoDetector tightDetector(dict, params);
-
-    for (int pair = 0; pair < 10; pair++) {
-        SCOPED_TRACE(cv::format("pair=%d", pair));
-        Mat marker;
-        aruco::generateImageMarkerNested(dict, 2 * pair, sidePixels, marker);
-        Mat img(sidePixels + 2 * margin, sidePixels + 2 * margin, CV_8UC1, Scalar(255));
-        placeMarker(img, marker, Point2f((float)margin, (float)margin));
-
-        // at full resolution both markers of the pair are detected
-        vector<vector<Point2f>> corners;
-        vector<int> ids;
-        for (const aruco::ArucoDetector *d : {&detector, &tightDetector}) {
-            d->detectMarkers(img, corners, ids);
-            std::sort(ids.begin(), ids.end());
-            EXPECT_EQ(vector<int>({2 * pair, 2 * pair + 1}), ids);
-        }
-
-        // far away, on a constant size frame, the outer marker is found
-        Mat small, far(480, 640, CV_8UC1, Scalar(255));
-        resize(marker, small, Size(120, 120), 0, 0, INTER_AREA);
-        placeMarker(far, small, Point2f(260.f, 180.f));
-        detector.detectMarkers(far, corners, ids);
-        EXPECT_TRUE(std::find(ids.begin(), ids.end(), 2 * pair) != ids.end());
-        for (int id : ids)
-            EXPECT_TRUE(id == 2 * pair || id == 2 * pair + 1) << "foreign id " << id;
-
-        // close up, only the inner marker is in view
-        Mat outerPts, innerPts;
-        aruco::getNestedMarkerObjectPoints(dict, 2 * pair, (float)sidePixels, outerPts, innerPts);
-        Point center(margin + cvRound((innerPts.at<float>(0, 0) + innerPts.at<float>(2, 0)) / 2.f),
-                     margin + cvRound((innerPts.at<float>(0, 1) + innerPts.at<float>(2, 1)) / 2.f));
-        const int half = cvRound(1.2 * sidePixels / 6.);
-        Mat close = img(Rect(center.x - half, center.y - half, 2 * half, 2 * half));
-        detector.detectMarkers(close, corners, ids);
-        EXPECT_EQ(vector<int>{2 * pair + 1}, ids);
-    }
-}
-
-TEST(CV_ArucoNestedDictionary, detectDistorted) {
-    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
-    const int sidePixels = 480;
-    Mat cameraMatrix = Mat::eye(3, 3, CV_64FC1);
-    cameraMatrix.at<double>(0, 0) = cameraMatrix.at<double>(1, 1) = 650;
-    cameraMatrix.at<double>(0, 2) = 320;
-    cameraMatrix.at<double>(1, 2) = 240;
-
+TEST(CV_ArucoDetectionNestedMarkers, detectFarAndClose) {
+    const int cellSidePixels = 120, margin = 120;
     Mat marker;
-    aruco::generateImageMarkerNested(dict, 0, sidePixels, marker);
+    Rect innerRect;
+    const aruco::Dictionary dict = getComposedNestedMarker(cellSidePixels, marker, innerRect);
+
+    aruco::DetectorParameters params;
+    params.detectNestedMarkers = true;
+    const aruco::ArucoDetector detector(dict, params);
+
+    Mat img(marker.rows + 2 * margin, marker.cols + 2 * margin, CV_8UC1, Scalar(255));
+    placeMarker(img, marker, Point2f((float)margin, (float)margin));
+
+    // at full resolution both markers are also detected with the tighter threshold suggested in the tutorial
+    params.validBitIdThreshold = 0.4f;
+    vector<vector<Point2f>> corners;
+    vector<int> ids;
+    aruco::ArucoDetector(dict, params).detectMarkers(img, corners, ids);
+    std::sort(ids.begin(), ids.end());
+    EXPECT_EQ(vector<int>({0, 1}), ids);
+
+    // far away, on a constant size frame, the outer marker is found
+    Mat small, far(480, 640, CV_8UC1, Scalar(255));
+    resize(marker, small, Size(120, 120), 0, 0, INTER_AREA);
+    placeMarker(far, small, Point2f(260.f, 180.f));
+    detector.detectMarkers(far, corners, ids);
+    EXPECT_TRUE(std::find(ids.begin(), ids.end(), 0) != ids.end());
+
+    // close up, only the nested marker is in view
+    const Point center(margin + innerRect.x + innerRect.width / 2, margin + innerRect.y + innerRect.height / 2);
+    const int half = cvRound(0.6 * cellSidePixels);
+    detector.detectMarkers(img(Rect(center.x - half, center.y - half, 2 * half, 2 * half)), corners, ids);
+    EXPECT_EQ(vector<int>{1}, ids);
+}
+
+TEST(CV_ArucoDetectionNestedMarkers, detectDistorted) {
+    Mat marker;
+    Rect innerRect;
+    const aruco::Dictionary dict = getComposedNestedMarker(120, marker, innerRect);
+    const int sidePixels = marker.rows;
+    // the nested marker spans a twelfth of the marker side, a 1280x960 view keeps it above 30 pixels
+    Mat cameraMatrix = Mat::eye(3, 3, CV_64FC1);
+    cameraMatrix.at<double>(0, 0) = cameraMatrix.at<double>(1, 1) = 1300;
+    cameraMatrix.at<double>(0, 2) = 640;
+    cameraMatrix.at<double>(1, 2) = 480;
+
     vector<Point2f> src = {Point2f(0, 0), Point2f((float)sidePixels, 0),
                            Point2f((float)sidePixels, (float)sidePixels),
                            Point2f(0, (float)sidePixels)};
@@ -1128,7 +1048,7 @@ TEST(CV_ArucoNestedDictionary, detectDistorted) {
             vector<Point2f> dst;
             projectPoints(objPts, rvec, tvec, cameraMatrix, noArray(), dst);
 
-            Mat img(480, 640, CV_8UC1, Scalar(255));
+            Mat img(960, 1280, CV_8UC1, Scalar(255));
             warpPerspective(marker, img, getPerspectiveTransform(src, dst), img.size(),
                             INTER_LINEAR, BORDER_TRANSPARENT);
             GaussianBlur(img, img, Size(3, 3), 0);
@@ -1142,80 +1062,51 @@ TEST(CV_ArucoNestedDictionary, detectDistorted) {
     }
 }
 
-TEST(CV_ArucoNestedDictionary, objectPoints) {
-    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
-    const int sidePixels = 600, margin = 100;
-    Mat marker;
-    aruco::generateImageMarkerNested(dict, 0, sidePixels, marker);
-    Mat img(sidePixels + 2 * margin, sidePixels + 2 * margin, CV_8UC1, Scalar(255));
-    placeMarker(img, marker, Point2f((float)margin, (float)margin));
-
-    aruco::DetectorParameters params;
-    params.detectNestedMarkers = true;
-    aruco::ArucoDetector detector(dict, params);
-    vector<int> ids;
-    vector<vector<Point2f>> corners, rejected;
-    detector.detectMarkers(img, corners, ids, rejected);
-    ASSERT_EQ(2u, ids.size());
-
-    // object points expressed in pixels must match the detected corners of both markers
-    Mat outerPts, innerPts;
-    aruco::getNestedMarkerObjectPoints(dict, 0, (float)sidePixels, outerPts, innerPts);
-    for(size_t m = 0; m < ids.size(); m++) {
-        const Mat &pts = ids[m] == 0 ? outerPts : innerPts;
-        for(int c = 0; c < 4; c++) {
-            EXPECT_NEAR(corners[m][c].x, margin + pts.at<float>(c, 0), 3.) << "id " << ids[m];
-            EXPECT_NEAR(corners[m][c].y, margin + pts.at<float>(c, 1), 3.) << "id " << ids[m];
-        }
-    }
-
-    // innerHalfDiagonal must be in [0.2, sqrt(0.5)], as for generateImageMarkerNested()
-    EXPECT_THROW(aruco::getNestedMarkerObjectPoints(dict, 0, (float)sidePixels, outerPts, innerPts, 1, 0.8f),
-                 cv::Exception);
-}
-
 /**
- * @brief Check inverted pairs (white borders on a black background): with detectInvertedMarker and
- * detectNestedMarkers both markers are detected and their corners match the object points
+ * @brief Check an inverted nested marker (white borders on a black background): with
+ * detectInvertedMarker and detectNestedMarkers both markers are detected at their corners
  */
-TEST(CV_ArucoNestedDictionary, detectInverted) {
-    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
-    const int sidePixels = 480, margin = 80;
+TEST(CV_ArucoDetectionNestedMarkers, detectInverted) {
+    const int cellSidePixels = 120, margin = 120;
+    Mat marker;
+    Rect innerRect;
+    const aruco::Dictionary dict = getComposedNestedMarker(cellSidePixels, marker, innerRect);
 
     aruco::DetectorParameters params;
     params.detectNestedMarkers = true;
     params.detectInvertedMarker = true;
     const aruco::ArucoDetector detector(dict, params);
 
-    for (int pair = 0; pair < 10; pair++) {
-        SCOPED_TRACE(cv::format("pair=%d", pair));
-        Mat marker;
-        aruco::generateImageMarkerNested(dict, 2 * pair, sidePixels, marker);
-        Mat img(sidePixels + 2 * margin, sidePixels + 2 * margin, CV_8UC1, Scalar(255));
-        placeMarker(img, marker, Point2f((float)margin, (float)margin));
-        bitwise_not(img, img);
+    Mat img(marker.rows + 2 * margin, marker.cols + 2 * margin, CV_8UC1, Scalar(255));
+    placeMarker(img, marker, Point2f((float)margin, (float)margin));
+    bitwise_not(img, img);
 
-        vector<vector<Point2f>> corners;
-        vector<int> ids;
-        detector.detectMarkers(img, corners, ids);
-        vector<int> sortedIds = ids;
-        std::sort(sortedIds.begin(), sortedIds.end());
-        ASSERT_EQ(vector<int>({2 * pair, 2 * pair + 1}), sortedIds);
+    vector<vector<Point2f>> corners;
+    vector<int> ids;
+    detector.detectMarkers(img, corners, ids);
+    vector<int> sortedIds = ids;
+    std::sort(sortedIds.begin(), sortedIds.end());
+    ASSERT_EQ(vector<int>({0, 1}), sortedIds);
 
-        Mat outerPts, innerPts;
-        aruco::getNestedMarkerObjectPoints(dict, 2 * pair, (float)sidePixels, outerPts, innerPts);
-        for (size_t m = 0; m < ids.size(); m++) {
-            const Mat &pts = ids[m] == 2 * pair ? outerPts : innerPts;
-            for (int c = 0; c < 4; c++) {
-                EXPECT_NEAR(corners[m][c].x, margin + pts.at<float>(c, 0), 2.) << "id " << ids[m];
-                EXPECT_NEAR(corners[m][c].y, margin + pts.at<float>(c, 1), 2.) << "id " << ids[m];
-            }
+    // corners in the detector order: top left, top right, bottom right, bottom left
+    const Rect outerRect(margin, margin, marker.cols, marker.rows);
+    const Rect nestedRect = innerRect + Point(margin, margin);
+    for (size_t m = 0; m < ids.size(); m++) {
+        const Rect &r = ids[m] == 0 ? outerRect : nestedRect;
+        const Point2f expected[] = {Point2f((float)r.x, (float)r.y), Point2f((float)(r.x + r.width), (float)r.y),
+                                    Point2f((float)(r.x + r.width), (float)(r.y + r.height)),
+                                    Point2f((float)r.x, (float)(r.y + r.height))};
+        for (int c = 0; c < 4; c++) {
+            EXPECT_NEAR(corners[m][c].x, expected[c].x, 2.) << "id " << ids[m];
+            EXPECT_NEAR(corners[m][c].y, expected[c].y, 2.) << "id " << ids[m];
         }
     }
 }
 
-TEST(CV_ArucoNestedDictionary, serialization) {
-    aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
+TEST(CV_ArucoDetectionCellRatioDict, serialization) {
+    Mat marker;
+    Rect innerRect;
+    aruco::Dictionary dict = getComposedNestedMarker(60, marker, innerRect);
     FileStorage fs(".yml", FileStorage::WRITE + FileStorage::MEMORY);
     dict.writeDictionary(fs);
     FileStorage fsIn(fs.releaseAndGetString(), FileStorage::READ + FileStorage::MEMORY);
@@ -1237,7 +1128,7 @@ TEST(CV_ArucoNestedDictionary, serialization) {
     }
 }
 
-TEST(CV_ArucoNestedDictionary, detectorParametersSerialization) {
+TEST(CV_ArucoDetectionNestedMarkers, detectorParametersSerialization) {
     aruco::DetectorParameters params;
     params.detectNestedMarkers = true;
     FileStorage fs(".yml", FileStorage::WRITE | FileStorage::MEMORY);
@@ -1248,9 +1139,9 @@ TEST(CV_ArucoNestedDictionary, detectorParametersSerialization) {
     EXPECT_TRUE(restored.detectNestedMarkers);
 }
 
-TEST(CV_ArucoNestedDictionary, cellRatiosFromImage) {
-    // A 34-pixel, six-cell grid as drawn by generateImageMarkerNested(): pixel p belongs to cell
-    // floor(6 * p / 34), so the boundaries are at 0, 6, 12, 17, 23, 29, 34.
+TEST(CV_ArucoDetectionCellRatioDict, cellRatiosFromImage) {
+    // A 34-pixel, six-cell grid: pixel p belongs to cell floor(6 * p / 34), so the boundaries are
+    // at 0, 6, 12, 17, 23, 29, 34.
     Mat grid(34, 34, CV_8UC1, Scalar(0));
     grid(Rect(6, 6, 6, 6)).setTo(255);
     grid(Rect(17, 12, 6, 5)).setTo(255);
@@ -1259,15 +1150,40 @@ TEST(CV_ArucoNestedDictionary, cellRatiosFromImage) {
                                                0, 0, 0, 0, 0, 0, 0, 100});
     EXPECT_EQ(0., cvtest::norm(aruco::Dictionary::getCellRatiosFromImage(grid, 4), gridRatios, NORM_INF));
 
-    // on a nested image the ratios match the stored dictionary entry
-    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_NESTED_10);
-    Mat stored;
-    dict.getMarkerBits(0).convertTo(stored, CV_8U, 100.0);
-    for (int sidePixels : {481, 720, 721}) {
-        Mat marker;
-        aruco::generateImageMarkerNested(dict, 0, sidePixels, marker);
-        EXPECT_LE(cvtest::norm(aruco::Dictionary::getCellRatiosFromImage(marker, 4), stored, NORM_INF), 2.)
-            << "sidePixels=" << sidePixels;
+    // the host cell of a composed marker keeps its pixels around the nested marker and the white
+    // cells of the nested marker: with 120 pixel cells, the nested marker has 10 pixel cells
+    Mat marker;
+    Rect innerRect;
+    getComposedNestedMarker(120, marker, innerRect);
+    const int whiteCells = countNonZero(aruco::getPredefinedDictionary(aruco::DICT_4X4_50).getMarkerBits(1));
+    const int whitePixels = 120 * 120 - 60 * 60 + 10 * 10 * whiteCells;
+    EXPECT_EQ(cvRound(100. * whitePixels / (120 * 120)),
+              (int)aruco::Dictionary::getCellRatiosFromImage(marker, 4).at<uchar>(0, 0));
+}
+
+/**
+ * @brief Check getDistanceToId() without rotations on a cell ratio dictionary: with twice the default
+ * threshold it counts the cells whose expected ratios differ by more than that, as in the tutorial
+ */
+TEST(CV_ArucoDetectionCellRatioDict, separationDistance) {
+    Mat marker;
+    Rect innerRect;
+    const aruco::Dictionary dict = getComposedNestedMarker(120, marker, innerRect);
+    const int separatingPercent = (int)(200 * aruco::DEFAULT_VALID_BIT_ID_THRESHOLD);
+    for (int i = 0; i < dict.bytesList.rows; i++) {
+        Mat first, second, difference;
+        dict.getMarkerBits(i).convertTo(first, CV_8U, 100.0);
+        for (int j = i; j < dict.bytesList.rows; j++) {
+            // rotation 0 of an entry against itself is always 0
+            for (int rotation = i == j ? 1 : 0; rotation < 4; rotation++) {
+                const Mat secondBits = dict.getMarkerBits(j, rotation);
+                secondBits.convertTo(second, CV_8U, 100.0);
+                absdiff(first, second, difference);
+                EXPECT_EQ(countNonZero(difference > separatingPercent),
+                          dict.getDistanceToId(secondBits, i, false, 2 * aruco::DEFAULT_VALID_BIT_ID_THRESHOLD))
+                    << "ids " << i << " " << j << " rotation " << rotation;
+            }
+        }
     }
 }
 

@@ -47,19 +47,19 @@ margin is 0 pixels.
 Tutorial overview
 -----------------
 
-This tutorial uses one specific, ready-to-use implementation: the predefined nested pair dictionaries. It walks through the full
-workflow:
+This tutorial uses one specific layout: nested marker pairs. Their helpers are part of the tutorial samples,
+not of the library, so you can copy and adapt them. It walks through the full workflow:
 
 1. pick a dictionary and print a marker,
 2. detect it with your camera,
 3. estimate its pose, alone or combined into a board.
 
-The predefined nested dictionaries are intentionally simple. They cover one level of nesting: one inner marker inside one outer marker. The inner id is tied to the outer id (`2k` and `2k + 1`), so only pairs such as `(0, 1)`, `(2, 3)` and `(4, 5)` have generated object points in one shared frame. The predefined sets are also small by design to keep a large separation distance between entries. Deeper nesting, larger marker sets and mixed combinations can still be modeled manually with a custom dictionary and a custom `cv::aruco::Board`, but the predefined helpers do not define those layouts for you.
+The pairs are intentionally simple. They cover one level of nesting: one inner marker inside one outer marker. The inner id is tied to the outer id (`2k` and `2k + 1`), so only pairs such as `(0, 1)`, `(2, 3)` and `(4, 5)` have generated object points in one shared frame. The dictionaries are also small by design to keep a large separation distance between entries. Deeper nesting, larger marker sets and mixed combinations can still be modeled with a custom dictionary and a custom `cv::aruco::Board`, but the pair helpers do not define those layouts for you.
 
-Predefined nested pair dictionaries
------------------
+Nested marker pairs
+-------------------
 
-The predefined nested dictionaries follow four rules. Everything else (detection, boards, pose)
+The pair dictionaries follow four rules. Everything else (detection, boards, pose)
 is standard ArUco:
 
 1. **Even ids are outer markers, odd ids are inner markers, and consecutive ids form one
@@ -70,33 +70,38 @@ is standard ArUco:
    the block's 4 cells. Its half diagonal spans 0.7 outer cells, which makes the inner marker
    about 6 times smaller than the outer one. The rotation allows to keep the inner marker large while changing only small corner triangles of the outer marker cells.
 4. Both patterns have **at least 4 cells of each color**, so a uniformly dark or bright square
-   differs from every entry in at least 4 cells. The predefined dictionaries correct at most 1
-   cell, so such a square is never accepted with `validBitIdThreshold <= 0.49` and
+   differs from every entry in at least 4 cells. The dictionaries in the table below correct at
+   most 1 cell, so such a square is never accepted with `validBitIdThreshold <= 0.49` and
    `errorCorrectionRate <= 1`.
 
 Because of rule 2, the printed image is fully determined by the dictionary entry and
-`innerHalfDiagonal` (0.7 for the predefined dictionaries): the image generator only needs to
+`innerHalfDiagonal` (0.7 by default): the image generator only needs to
 locate the single white block and place the rotated inner marker there.
 
 ![A printable pair: outer id 0 and inner id 1](images/nested_pair.png)
 
-Three predefined dictionaries are available. Pick the smallest one that fits your
-number of physical targets, it gives the largest safety margins:
+`generateNestedDictionary()` builds a pair dictionary, and the same arguments always give the
+same markers. The samples use 10 pairs. Pick the smallest dictionary that fits your number of
+physical targets, it gives the largest safety margins:
 
-| dictionary | pairs | ids | min separation distance |
+| generator call | pairs | ids | min separation distance |
 | :- | :- | :- | :- |
-| `cv::aruco::DICT_4X4_NESTED_5`  | 5  | 0..9  | 4 |
-| `cv::aruco::DICT_4X4_NESTED_10` | 10 | 0..19 | 3 |
-| `cv::aruco::DICT_4X4_NESTED_24` | 24 | 0..47 | 2 |
+| `generateNestedDictionary(5, 4, 4, 0.7f, 1)` | 5  | 0..9  | 4 |
+| `generateNestedDictionary(10, 4, 3)`         | 10 | 0..19 | 3 |
+| `generateNestedDictionary(24, 4, 2)`         | 24 | 0..47 | 2 |
 
-Custom sizes can be generated with `cv::aruco::generateNestedDictionary()`. The "Details"
-section below explains how the separation distance is computed and why it prevents inter-marker confusion. The image below shows the markers composing the `cv::aruco::DICT_4X4_NESTED_10` predefined dictionary.
+Other sizes only need other arguments. The "Details" section below explains how the separation
+distance is computed and why it prevents inter-marker confusion. The image below shows the 10
+pairs used by the samples.
 
-![Overview of the `cv::aruco::DICT_4X4_NESTED_10`](images/nested_dict_4x4_10.png)
+![The 10 pairs used by the samples](images/nested_dict_4x4_10.png)
 
 The runnable samples used by this tutorial are included in
 `samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp` and
-`samples/python/tutorial_code/objectDetection/aruco_nested_detection.py`.
+`samples/python/tutorial_code/objectDetection/aruco_nested_detection.py`. Both start with the
+pair helpers: `generateNestedDictionary()`, `generateImageMarkerNested()` and
+`getNestedMarkerObjectPoints()` in C++, the same functions in snake case in Python. Both versions
+give the same markers.
 
 Step 1: create and print the markers
 ------------------------------------
@@ -138,7 +143,7 @@ Step 3: estimate the pose
 
 Each detected marker returns its four corners, so each one is a pose landmark on its own. To use
 them together, put both markers of a pair in one `cv::aruco::Board`.
-`cv::aruco::getNestedMarkerObjectPoints()` returns their corners in a common frame: origin at the
+`getNestedMarkerObjectPoints()` returns their corners in a common frame: origin at the
 outer marker top left corner, x right, y down, z = 0.
 
 The code below assumes `cameraMatrix` and `distCoeffs` (Python: `camera_matrix` and `dist_coeffs`)
@@ -235,7 +240,7 @@ object points always correspond one to one.
 ### False positives
 
 A false positive is a random square in the scene (a window, a screen, a
-picture frame) that gets accepted as a marker. Host cells accept a wider range of observations than binary cells, so nested dictionaries are more exposed to false positives than a binary dictionary of the same size. In practice: keep the dictionary small. With `validBitIdThreshold <= 0.49` and `errorCorrectionRate <= 1`, which the defaults satisfy, uniform bright or dark squares are never accepted by the predefined dictionaries (rule 4).
+picture frame) that gets accepted as a marker. Host cells accept a wider range of observations than binary cells, so nested dictionaries are more exposed to false positives than a binary dictionary of the same size. In practice: keep the dictionary small. With `validBitIdThreshold <= 0.49` and `errorCorrectionRate <= 1`, which the defaults satisfy, uniform bright or dark squares are never accepted by the dictionaries of the table (rule 4).
 
 You can also tighten `validBitIdThreshold` from its default 0.49 to 0.4. Each cell then accepts
 a subset of the observations it accepted before, so this cannot add false positives or weaken
