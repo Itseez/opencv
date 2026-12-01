@@ -107,7 +107,11 @@ public:
         MatShape outshape = checkShapes(inputs[0], inputs[1], inputs[2],
                                         b.empty() ? nullptr : &b, mask.empty() ? nullptr : &mask, kh, kw);
         outputs.assign(requiredOutputs, outshape);
+        // the im2col matrix of one image, C*kH*kW x oH*oW; the engine reuses it between layers
         internals.clear();
+        int rows = inputs[0][1] * kh * kw, L = outshape[2] * outshape[3];
+        if (rows > 0 && L > 0)
+            internals.assign(1, MatShape({rows, L}));
         return false;
     }
 
@@ -122,16 +126,17 @@ public:
         CV_CheckTypeEQ(inputs[1], inputs[0], "DeformConv: W must have the same type as X");
         CV_CheckTypeEQ(inputs[2], inputs[0], "DeformConv: offset must have the same type as X");
         outputs.assign(requiredOutputs, inputs[0]);
-        internals.assign(requiredInternals, inputs[0]);
+        internals.assign(requiredInternals, CV_32F);
     }
 
     void forward(InputArrayOfArrays inputs_arr,
                  OutputArrayOfArrays outputs_arr,
-                 OutputArrayOfArrays) CV_OVERRIDE
+                 OutputArrayOfArrays internals_arr) CV_OVERRIDE
     {
-        std::vector<Mat> inputs, outputs;
+        std::vector<Mat> inputs, outputs, internals;
         inputs_arr.getMatVector(inputs);
         outputs_arr.getMatVector(outputs);
+        internals_arr.getMatVector(internals);
         CV_CheckGE((int)inputs.size(), 3, "DeformConv: X, W and offset are required");
 
         Mat X = inputs[0], Wt = inputs[1], Off = inputs[2];
@@ -178,7 +183,12 @@ public:
         // (bilinear with zero padding, like GridSample with align_corners=1; corners outside
         // the image get weight 0 and index 0, the mask is folded into the weights) and then
         // reused for all channels of the offset group.
-        Mat cols(C * K, L, CV_32F);
+        Mat cols;
+        if (!internals.empty() && internals[0].type() == CV_32F && internals[0].isContinuous() &&
+            internals[0].total() >= (size_t)C * K * L)
+            cols = internals[0];
+        else
+            cols.create(C * K, L, CV_32F);
         float* cdata = cols.ptr<float>();
         const int HW = H * W;
 
@@ -212,7 +222,7 @@ public:
                         float* wj = cw + j * 4;
                         if (!(y > -1.f && y < (float)H && x > -1.f && x < (float)W))
                             m = 0.f, y = x = 0.f;  // also guards against NaN offsets
-                        int y0 = (int)std::floor(y), x0 = (int)std::floor(x);
+                        int y0 = cvFloor(y), x0 = cvFloor(x);
                         float ly = y - (float)y0, lx = x - (float)x0;
                         float hy = 1.f - ly, hx = 1.f - lx;
                         bool y0in = y0 >= 0, y1in = y0 + 1 < H, x0in = x0 >= 0, x1in = x0 + 1 < W;
@@ -253,13 +263,15 @@ public:
 
             if (bdata)
             {
-                for (int oc = 0; oc < oC; oc++)
-                {
-                    float* yrow = ydata + ((size_t)n * oC + oc) * L;
-                    float bv = bdata[oc];
-                    for (int l = 0; l < L; l++)
-                        yrow[l] += bv;
-                }
+                parallel_for_(Range(0, oC), [&](const Range& r) {
+                    for (int oc = r.start; oc < r.end; oc++)
+                    {
+                        float* yrow = ydata + ((size_t)n * oC + oc) * L;
+                        float bv = bdata[oc];
+                        for (int l = 0; l < L; l++)
+                            yrow[l] += bv;
+                    }
+                });
             }
         }
     }
