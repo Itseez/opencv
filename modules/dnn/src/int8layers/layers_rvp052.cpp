@@ -99,7 +99,9 @@ void fastDepthwiseConv(const int8_t *wptr,
             w00 = w01 = w02 = 0;
             imgptr0 = imgptr1;
         }
-        else if (in_i + dilation_h * (kernel_h - 1) >= height)
+        // the bottom taps are zeroed independently of the top ones: with a small height the first
+        // and the last row of the kernel can both be outside of the input
+        if (in_i + dilation_h * (kernel_h - 1) >= height)
         {
             biasCopy += inpZp * (w20 + w21 + w22);
             w20 = w21 = w22 = 0;
@@ -108,9 +110,11 @@ void fastDepthwiseConv(const int8_t *wptr,
         int *outptr = outptr_ + out_i * outW;
         if (pad_l > 0)
         {
-            out = (int)imgptr0[0] * w01 + (int)imgptr0[dilation_w] * w02 +
-                  (int)imgptr1[0] * w11 + (int)imgptr1[dilation_w] * w12 +
-                  (int)imgptr2[0] * w21 + (int)imgptr2[dilation_w] * w22 +
+            // the kernel taps are at k*dilation_w - pad_l, the one at k = 0 is in the padding
+            int in_j1 = dilation_w - pad_l, in_j2 = dilation_w*2 - pad_l;
+            out = (int)imgptr0[in_j1] * w01 + (int)imgptr0[in_j2] * w02 +
+                  (int)imgptr1[in_j1] * w11 + (int)imgptr1[in_j2] * w12 +
+                  (int)imgptr2[in_j1] * w21 + (int)imgptr2[in_j2] * w22 +
                   biasCopy + inpZp * (w00 + w10 + w20);
             outptr[0] = __nds__sclip32(outZp + (int)std::round(out * mult), 7);
             out_j = 1;

@@ -575,6 +575,106 @@ TEST_P(Test_Int8_layers, DepthSpaceOps) {
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_Int8_layers, dnnBackendsAndTargetsInt8());
 
+// 3x3 depthwise convolution with dilation, stride and padding, compared with a direct computation
+TEST(Layer_Test_DepthwiseConvInt8_dilation, accuracy)
+{
+    const int channels = 2, inpZp = 3, outZp = -5;
+    // The AVX2 and LASX kernels run their 32 outputs vector loop only when at least 32 outputs are
+    // left after the first (padded) one, and finish with the scalar tail. 20 stays below that
+    // (scalar only), 40 and 71 run the vector loop (stride 1, and stride 2 with dilation_w 1)
+    // followed by the shifted last block or the scalar tail.
+    const int widths[] = {20, 40, 71}, heights[] = {1, 2, 3, 8};
+    RNG rng(0x1234);
+
+    for (int width : widths)
+    for (int height : heights)
+    for (int dil_h = 1; dil_h <= 3; dil_h++)
+    for (int dil_w = 1; dil_w <= 3; dil_w++)
+    for (int stride_h = 1; stride_h <= 2; stride_h++)
+    for (int stride_w = 1; stride_w <= 2; stride_w++)
+    for (int pad = 0; pad <= 1; pad++)
+    {
+        if ((height + 2*pad - 2*dil_h - 1) < 0)
+            continue;
+        const int outH = (height + 2*pad - 2*dil_h - 1)/stride_h + 1;
+        const int outW = (width + 2*pad - 2*dil_w - 1)/stride_w + 1;
+
+        SCOPED_TRACE(cv::format("size=%dx%d dilation=%dx%d stride=%dx%d pad=%d",
+                                height, width, dil_h, dil_w, stride_h, stride_w, pad));
+
+        int inSz[] = {1, channels, height, width}, wSz[] = {channels, 1, 3, 3};
+        Mat input(4, inSz, CV_8S), weights(4, wSz, CV_8S);
+        rng.fill(input, RNG::UNIFORM, -128, 128);
+        rng.fill(weights, RNG::UNIFORM, -20, 21);
+
+        // the bias carries the input zero point, as in the quantized networks
+        Mat bias(1, channels, CV_32S), mult(1, channels, CV_32F);
+        std::vector<int> biasQ(channels);
+        for (int c = 0; c < channels; c++)
+        {
+            biasQ[c] = rng.uniform(-500, 500);
+            int wsum = 0;
+            for (int k = 0; k < 9; k++)
+                wsum += weights.ptr<int8_t>(c)[k];
+            bias.at<int>(c) = biasQ[c] - inpZp*wsum;
+            mult.at<float>(c) = c == 0 ? 0.01337f : 0.01723f;
+        }
+
+        LayerParams lp;
+        lp.name = "dw_int8";
+        lp.type = "ConvolutionInt8";
+        lp.set("kernel_size", 3);
+        lp.set("num_output", channels);
+        lp.set("group", channels);
+        lp.set("pad", pad);
+        lp.set("dilation_h", dil_h);
+        lp.set("dilation_w", dil_w);
+        lp.set("stride_h", stride_h);
+        lp.set("stride_w", stride_w);
+        lp.set("input_scale", 0.05f);
+        lp.set("input_zeropoint", inpZp);
+        lp.set("scales", 0.07f);
+        lp.set("zeropoints", outZp);
+        lp.blobs.push_back(weights);
+        lp.blobs.push_back(bias);
+        lp.blobs.push_back(mult);
+
+        int outSz[] = {1, channels, outH, outW};
+        std::vector<Mat> inputs(1, input), outputs(1, Mat(4, outSz, CV_8S)), internals;
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, internals);
+        const Mat& out = outputs[0];
+
+        int bad = 0, badC = -1, badY = -1, badX = -1;
+        for (int c = 0; c < channels; c++)
+        for (int y = 0; y < outH; y++)
+        for (int x = 0; x < outW; x++)
+        {
+            int acc = biasQ[c];
+            for (int ky = 0; ky < 3; ky++)
+            for (int kx = 0; kx < 3; kx++)
+            {
+                int iy = y*stride_h - pad + ky*dil_h, ix = x*stride_w - pad + kx*dil_w;
+                if (iy < 0 || iy >= height || ix < 0 || ix >= width)
+                    continue;
+                acc += (input.ptr<int8_t>(0, c)[iy*width + ix] - inpZp) *
+                       weights.ptr<int8_t>(c)[ky*3 + kx];
+            }
+            int q = outZp + (int)std::round(acc*mult.at<float>(c));
+            int expected = std::min(std::max(q, -128), 127);
+            if (out.ptr<int8_t>(0, c)[y*outW + x] != expected)
+            {
+                if (bad++ == 0)
+                {
+                    badC = c; badY = y; badX = x;
+                }
+            }
+        }
+        EXPECT_EQ(0, bad) << "first mismatch at (c, y, x) = (" << badC << ", " << badY << ", " << badX << ")";
+    }
+}
+
 class Test_Int8_nets : public DNNTestLayer
 {
 public:
