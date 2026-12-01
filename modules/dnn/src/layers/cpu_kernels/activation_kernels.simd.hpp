@@ -440,7 +440,10 @@ void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, fl
     if (!logSoftmax && innerSize == 1 && axisBias == 0 && (size_t)axisStep == outerStep)
     {
         const int n = axisStep;
-        const double nstripes = std::max(1.0, (double)outerSize * n / 32768.0);
+        // ~8K elements per stripe so small inputs still use several threads,
+        // capped so large inputs aren't split into thousands of tiny stripes.
+        const double nstripes = std::min(std::max(1.0, (double)outerSize * n / 8192.0),
+                                         4.0 * std::max(1, getNumThreads()));
         parallel_for_(Range(0, (int)outerSize), [&](const Range& r) {
             for (int i = r.start; i < r.end; i++)
                 softmaxRow(srcPtr + (size_t)i * n, dstPtr + (size_t)i * n, n, scale);
