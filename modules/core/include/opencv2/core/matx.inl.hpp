@@ -498,16 +498,21 @@ double norm(const Matx<_Tp, m, n>& M)
 template<typename _Tp, int m, int n> inline
 double norm(const Matx<_Tp, m, n>& M, int normType)
 {
+    // A 64-bit integer accumulator cannot hold all magnitudes, sums or squares.
+    typedef typename std::conditional<
+        std::is_same<_Tp, int64_t>::value || std::is_same<_Tp, uint64_t>::value,
+        double, typename DataType<_Tp>::work_type>::type AccType;
+
     switch(normType) {
     case NORM_INF:
-        return (double)normInf<_Tp, typename DataType<_Tp>::work_type>(M.val, m*n);
+        return (double)normInf<_Tp, AccType>(M.val, m*n);
     case NORM_L1:
-        return (double)normL1<_Tp, typename DataType<_Tp>::work_type>(M.val, m*n);
+        return (double)normL1<_Tp, AccType>(M.val, m*n);
     case NORM_L2SQR:
-        return (double)normL2Sqr<_Tp, typename DataType<_Tp>::work_type>(M.val, m*n);
+        return (double)normL2Sqr<_Tp, AccType>(M.val, m*n);
     default:
     case NORM_L2:
-        return std::sqrt((double)normL2Sqr<_Tp, typename DataType<_Tp>::work_type>(M.val, m*n));
+        return std::sqrt((double)normL2Sqr<_Tp, AccType>(M.val, m*n));
     }
 }
 

@@ -54,6 +54,7 @@
 #include "opencv2/core/saturate.hpp"
 
 #include <initializer_list>
+#include <type_traits>
 
 namespace cv
 {
