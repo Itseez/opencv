@@ -4414,6 +4414,22 @@ TEST(Layer_Test_TanH, NoNaN_LargeInput)
 // Softmax/LogSoftmax before ONNX opset 13 coerce the input to the 2D tensor
 // [a_0*...*a_{axis-1}, a_axis*...*a_{n-1}], so axis=1 on a 2x3x4 input normalises the 12
 // values of the flattened tail per sample instead of the 3 values of the axis.
+TEST(Layer_Test_Softplus, FiniteTails)
+{
+    LayerParams lp;
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Softplus", lp);
+    Mat x(1, 129, CV_32F);
+    for (int i = 0; i < x.cols; ++i)
+        x.at<float>(i) = i % 2 == 0 ? 120.f : -20.f;
+    std::vector<Mat> inputs = {x}, outputs;
+    runLayer(layer, inputs, outputs);
+    for (int i = 0; i < x.cols; ++i)
+    {
+        const double expected = std::log1p(std::exp(static_cast<double>(x.at<float>(i))));
+        EXPECT_NEAR(expected, outputs[0].at<float>(i), expected * 1e-5);
+    }
+}
+
 TEST(Layer_Test_Softmax, Coerced2dReducesFlattenedTail)
 {
     LayerParams lp;
