@@ -43,10 +43,6 @@
 
 #include "precomp.hpp"
 
-#if defined _M_IX86 && defined _MSC_VER && _MSC_VER < 1700
-#pragma float_control(precise, on)
-#endif
-
 namespace cv {
 
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
@@ -117,8 +113,8 @@ template<> inline void VBLAS<float>::givens(float* a, float* b, int n, float c, 
     {
         v_float32 a0 = vx_load(a + k);
         v_float32 b0 = vx_load(b + k);
-        v_float32 t0 = v_add(v_mul(a0, c4), v_mul(b0, s4));
-        v_float32 t1 = v_add(v_mul(a0, ns4), v_mul(b0, c4));
+        v_float32 t0 = v_fma(a0, c4, v_mul(b0, s4));
+        v_float32 t1 = v_fma(a0, ns4, v_mul(b0, c4));
         v_store(a + k, t0);
         v_store(b + k, t1);
     }
@@ -169,8 +165,8 @@ template<> inline void VBLAS<float>::givensD(float* a, float* b, int n, float c,
     {
         v_float32 a0 = vx_load(a + k);
         v_float32 b0 = vx_load(b + k);
-        v_float32 t0 = v_add(v_mul(a0, c4), v_mul(b0, s4));
-        v_float32 t1 = v_add(v_mul(a0, ns4), v_mul(b0, c4));
+        v_float32 t0 = v_fma(a0, c4, v_mul(b0, s4));
+        v_float32 t1 = v_fma(a0, ns4, v_mul(b0, c4));
         v_store(a + k, t0);
         v_store(b + k, t1);
         v_float64 t0lo = v_cvt_f64(t0), t0hi = v_cvt_f64_high(t0);
@@ -228,8 +224,8 @@ template<> inline void VBLAS<double>::givensD(double* a, double* b, int n, doubl
     {
         v_float64 a0 = vx_load(a + k);
         v_float64 b0 = vx_load(b + k);
-        v_float64 t0 = v_add(v_mul(a0, c2), v_mul(b0, s2));
-        v_float64 t1 = v_add(v_mul(a0, ns2), v_mul(b0, c2));
+        v_float64 t0 = v_fma(a0, c2, v_mul(b0, s2));
+        v_float64 t1 = v_fma(a0, ns2, v_mul(b0, c2));
         v_store(a + k, t0);
         v_store(b + k, t1);
         nacc = v_add(nacc, v_mul(t0, t0));
@@ -263,8 +259,8 @@ template<> inline void VBLAS<double>::givens(double* a, double* b, int n, double
     {
         v_float64 a0 = vx_load(a + k);
         v_float64 b0 = vx_load(b + k);
-        v_float64 t0 = v_add(v_mul(a0, c2), v_mul(b0, s2));
-        v_float64 t1 = v_add(v_mul(a0, ns2), v_mul(b0, c2));
+        v_float64 t0 = v_fma(a0, c2, v_mul(b0, s2));
+        v_float64 t1 = v_fma(a0, ns2, v_mul(b0, c2));
         v_store(a + k, t0);
         v_store(b + k, t1);
     }
