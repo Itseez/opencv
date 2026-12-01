@@ -3485,4 +3485,32 @@ TEST(Mat, ScalarMul) {
     ASSERT_EQ(cv_mat_mul.at<cv::Vec3f>(0, 0), cv::Vec3f(2, 6, 12));
 }
 
+// A negative size used to be accepted by Mat::create and by the Mat constructor that takes an array of sizes.
+// The matrix then had no memory behind it, and the first function that wrote into it crashed.
+TEST(Core_Mat, create_negative_size)
+{
+    const int sizes[][2] = { {-1, 4}, {4, -1}, {-3, -3} };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("sizes %d x %d", sizes[i][0], sizes[i][1]));
+        Mat m;
+        EXPECT_THROW(m.create(2, sizes[i], CV_8UC1), cv::Exception);
+        EXPECT_THROW(Mat tmp(2, sizes[i], CV_8UC1), cv::Exception);
+        const int size1d[] = { std::min(sizes[i][0], sizes[i][1]) };   // the negative one
+        EXPECT_THROW(m.create(1, size1d, CV_32FC1), cv::Exception);
+    }
+
+    // valid sizes still work, also after a failed call
+    Mat m;
+    const int sizeOk[] = { 3, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeOk, CV_8UC1));
+    EXPECT_EQ(3, m.rows);
+    EXPECT_EQ(4, m.cols);
+
+    // a size of zero is still allowed
+    const int sizeZero[] = { 0, 4 };
+    EXPECT_NO_THROW(m.create(2, sizeZero, CV_8UC1));
+    EXPECT_TRUE(m.empty());
+}
+
 }} // namespace
