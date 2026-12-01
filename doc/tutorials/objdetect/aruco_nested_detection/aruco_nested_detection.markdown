@@ -7,7 +7,7 @@ Detection of Nested ArUco Markers {#tutorial_aruco_nested_detection}
 |    |    |
 | -: | :- |
 | Original author | Jonas Perolini |
-| Compatibility   | OpenCV >= 5.1.0 |
+| Compatibility   | OpenCV >= 5.2.0 |
 
 Why nested markers
 ------------------
