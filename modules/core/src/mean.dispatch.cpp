@@ -166,6 +166,12 @@ static bool ocl_meanStdDev( InputArray _src, OutputArray _mean, OutputArray _sdv
     if (cn > 4)
         return false;
 
+    // CV_Bool has no OpenCL type spelling - ocl::typeToStr() has an all-zero row for it and
+    // asserts. ocl_sum() never reaches that call because of its depth >= CV_16F early-out;
+    // this path has no such guard, so refuse CV_Bool explicitly.
+    if (_src.depth() == CV_Bool)
+        return false;
+
     {
         int type = _src.type(), depth = CV_MAT_DEPTH(type);
         bool doubleSupport = ocl::Device::getDefault().doubleFPConfig() > 0,
