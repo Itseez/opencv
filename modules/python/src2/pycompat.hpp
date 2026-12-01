@@ -72,8 +72,9 @@ static inline bool getUnicodeString(PyObject * obj, std::string &str)
     bool res = false;
     if (PyUnicode_Check(obj))
     {
+        // NULL with UnicodeEncodeError set, e.g. for a lone surrogate
         PyObject * bytes = PyUnicode_AsUTF8String(obj);
-        if (PyBytes_Check(bytes))
+        if (bytes && PyBytes_Check(bytes))
         {
             const char * raw = PyBytes_AsString(bytes);
             if (raw)
