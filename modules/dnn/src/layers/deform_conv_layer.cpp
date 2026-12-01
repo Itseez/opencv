@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
+#include "conv2_common.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 
@@ -14,26 +15,6 @@
 namespace cv {
 namespace dnn {
 
-// Bilinear sample of one HxW plane at (y, x), as GridSample with align_corners=1 and
-// padding_mode=zeros does it: every corner outside the plane counts as 0.
-static inline float deformConvSample(const float* plane, int H, int W, float y, float x)
-{
-    if (y <= -1.f || y >= (float)H || x <= -1.f || x >= (float)W)
-        return 0.f;
-
-    int y0 = (int)std::floor(y), x0 = (int)std::floor(x);
-    int y1 = y0 + 1, x1 = x0 + 1;
-    float ly = y - (float)y0, lx = x - (float)x0;
-    float hy = 1.f - ly, hx = 1.f - lx;
-
-    bool y0in = y0 >= 0, y1in = y1 < H, x0in = x0 >= 0, x1in = x1 < W;
-    float v00 = (y0in && x0in) ? plane[y0 * W + x0] : 0.f;
-    float v01 = (y0in && x1in) ? plane[y0 * W + x1] : 0.f;
-    float v10 = (y1in && x0in) ? plane[y1 * W + x0] : 0.f;
-    float v11 = (y1in && x1in) ? plane[y1 * W + x1] : 0.f;
-    return hy * (hx * v00 + lx * v01) + ly * (hx * v10 + lx * v11);
-}
-
 class DeformConvLayerImpl CV_FINAL : public DeformConvLayer
 {
 public:
@@ -43,31 +24,16 @@ public:
     std::vector<int> strides, dilations, pads;
     FastGemmOpt gemmOpt;
 
-    // The ONNX importer renames the conv attributes (kernel_shape -> kernel_size, strides -> stride,
-    // pads -> pad, dilations -> dilation); the ONNX names are accepted too.
-    static std::vector<int> getIntVec(const LayerParams& params, const String& name, const String& onnxName)
-    {
-        std::vector<int> v;
-        const String& key = params.has(name) ? name : onnxName;
-        if (params.has(key))
-        {
-            const DictValue& dv = params.get(key);
-            for (int i = 0; i < (int)dv.size(); i++)
-                v.push_back(dv.get<int>(i));
-        }
-        return v;
-    }
-
     DeformConvLayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
         gemmOpt.init();
         group = params.get<int>("group", 1);
         offset_group = params.get<int>("offset_group", 1);
-        kernel_shape = getIntVec(params, "kernel_size", "kernel_shape");
-        strides = getIntVec(params, "stride", "strides");
-        dilations = getIntVec(params, "dilation", "dilations");
-        pads = getIntVec(params, "pad", "pads");
+        kernel_shape = params.getVector<int>("kernel_size");
+        strides = params.getVector<int>("stride");
+        dilations = params.getVector<int>("dilation");
+        pads = params.getVector<int>("pad");
 
         CV_CheckGT(group, 0, "DeformConv: group must be positive");
         CV_CheckGT(offset_group, 0, "DeformConv: offset_group must be positive");
@@ -91,8 +57,9 @@ public:
         return inputs.size() > i && !inputs[i].empty();
     }
 
-    void checkShapes(const MatShape& x, const MatShape& w, const MatShape& off,
-                     const MatShape* b, const MatShape* mask, int& kh, int& kw) const
+    // Validates the inputs and returns the output shape.
+    MatShape checkShapes(const MatShape& x, const MatShape& w, const MatShape& off,
+                         const MatShape* b, const MatShape* mask, int& kh, int& kw) const
     {
         CV_CheckEQ(x.dims, 4, "DeformConv: only 2D input (N x C x H x W) is supported");
         CV_CheckEQ(w.dims, 4, "DeformConv: W must be oC x C/group x kH x kW");
@@ -109,8 +76,9 @@ public:
         CV_CheckEQ(off[0], x[0], "DeformConv: offset batch size does not match X");
         CV_CheckEQ(off[1], offset_group * kh * kw * 2, "DeformConv: offset channels must be offset_group*kH*kW*2");
 
-        int oh = (x[2] + pads[0] + pads[2] - ((kh - 1) * dilations[0] + 1)) / strides[0] + 1;
-        int ow = (x[3] + pads[1] + pads[3] - ((kw - 1) * dilations[1] + 1)) / strides[1] + 1;
+        MatShape outshape = convInferShape(x, w, kernel_shape, group, strides, dilations, pads,
+                                           AUTO_PAD_NONE, false);
+        int oh = outshape[2], ow = outshape[3];
         CV_CheckEQ(off[2], oh, "DeformConv: offset height does not match the output height");
         CV_CheckEQ(off[3], ow, "DeformConv: offset width does not match the output width");
 
@@ -123,6 +91,7 @@ public:
                       (*mask)[2] == oh && (*mask)[3] == ow &&
                       "DeformConv: mask must be N x (offset_group*kH*kW) x oH x oW");
         }
+        return outshape;
     }
 
     bool getMemoryShapes(const std::vector<MatShape>& inputs,
@@ -135,12 +104,9 @@ public:
         MatShape b, mask;
         if (hasInput(inputs, 3)) b = inputs[3];
         if (hasInput(inputs, 4)) mask = inputs[4];
-        checkShapes(inputs[0], inputs[1], inputs[2],
-                    b.empty() ? nullptr : &b, mask.empty() ? nullptr : &mask, kh, kw);
-
-        const MatShape& x = inputs[0];
-        const MatShape& off = inputs[2];
-        outputs.assign(requiredOutputs, MatShape({x[0], inputs[1][0], off[2], off[3]}));
+        MatShape outshape = checkShapes(inputs[0], inputs[1], inputs[2],
+                                        b.empty() ? nullptr : &b, mask.empty() ? nullptr : &mask, kh, kw);
+        outputs.assign(requiredOutputs, outshape);
         internals.clear();
         return false;
     }
@@ -207,35 +173,70 @@ public:
 
         // im2col with deformed sampling positions: row c*K + k holds input channel c sampled at
         // kernel tap k for every output position; then each group is one GEMM.
+        // The sampling position depends only on the offset group, so for every
+        // (offset group, k, i) the 4 corner indices and weights of each j are computed once
+        // (bilinear with zero padding, like GridSample with align_corners=1; corners outside
+        // the image get weight 0 and index 0, the mask is folded into the weights) and then
+        // reused for all channels of the offset group.
         Mat cols(C * K, L, CV_32F);
         float* cdata = cols.ptr<float>();
+        const int HW = H * W;
 
         for (int n = 0; n < N; n++)
         {
-            const float* xn = xdata + (size_t)n * C * H * W;
+            const float* xn = xdata + (size_t)n * C * HW;
             const float* offn = offdata + (size_t)n * offset_group * K * 2 * L;
             const float* mn = mdata ? mdata + (size_t)n * offset_group * K * L : nullptr;
 
-            parallel_for_(Range(0, C * K * oH), [&](const Range& r) {
-                for (int idx = r.start; idx < r.end; idx++)
-                {
-                    int row = idx / oH, i = idx % oH;
-                    int c = row / K, k = row % K;
-                    int ki = k / kw, kj = k % kw;
-                    int og = c / Cog;
+            parallel_for_(Range(0, offset_group * K * oH), [&](const Range& r) {
+                AutoBuffer<int> idxbuf(oW * 4);
+                AutoBuffer<float> wbuf(oW * 4);
+                int* cidx = idxbuf.data();
+                float* cw = wbuf.data();
 
-                    const float* plane = xn + (size_t)c * H * W;
+                for (int t = r.start; t < r.end; t++)
+                {
+                    int og = t / (K * oH), k = (t / oH) % K, i = t % oH;
+                    int ki = k / kw, kj = k % kw;
                     const float* offY = offn + ((size_t)og * K * 2 + (size_t)k * 2) * L + (size_t)i * oW;
                     const float* offX = offY + L;
                     const float* mrow = mn ? mn + ((size_t)og * K + k) * L + (size_t)i * oW : nullptr;
-                    float* crow = cdata + (size_t)row * L + (size_t)i * oW;
-
                     float ybase = (float)(i * sh - padT + ki * dh);
+
                     for (int j = 0; j < oW; j++)
                     {
-                        float xbase = (float)(j * sw - padL + kj * dw);
-                        float v = deformConvSample(plane, H, W, ybase + offY[j], xbase + offX[j]);
-                        crow[j] = mrow ? v * mrow[j] : v;
+                        float y = ybase + offY[j];
+                        float x = (float)(j * sw - padL + kj * dw) + offX[j];
+                        float m = mrow ? mrow[j] : 1.f;
+                        int* ci = cidx + j * 4;
+                        float* wj = cw + j * 4;
+                        if (!(y > -1.f && y < (float)H && x > -1.f && x < (float)W))
+                            m = 0.f, y = x = 0.f;  // also guards against NaN offsets
+                        int y0 = (int)std::floor(y), x0 = (int)std::floor(x);
+                        float ly = y - (float)y0, lx = x - (float)x0;
+                        float hy = 1.f - ly, hx = 1.f - lx;
+                        bool y0in = y0 >= 0, y1in = y0 + 1 < H, x0in = x0 >= 0, x1in = x0 + 1 < W;
+                        ci[0] = (y0in && x0in) ? y0 * W + x0 : 0;
+                        ci[1] = (y0in && x1in) ? y0 * W + x0 + 1 : 0;
+                        ci[2] = (y1in && x0in) ? (y0 + 1) * W + x0 : 0;
+                        ci[3] = (y1in && x1in) ? (y0 + 1) * W + x0 + 1 : 0;
+                        wj[0] = (y0in && x0in) ? hy * hx * m : 0.f;
+                        wj[1] = (y0in && x1in) ? hy * lx * m : 0.f;
+                        wj[2] = (y1in && x0in) ? ly * hx * m : 0.f;
+                        wj[3] = (y1in && x1in) ? ly * lx * m : 0.f;
+                    }
+
+                    for (int c = og * Cog; c < (og + 1) * Cog; c++)
+                    {
+                        const float* plane = xn + (size_t)c * HW;
+                        float* crow = cdata + ((size_t)c * K + k) * L + (size_t)i * oW;
+                        for (int j = 0; j < oW; j++)
+                        {
+                            const int* ci = cidx + j * 4;
+                            const float* wj = cw + j * 4;
+                            crow[j] = wj[0] * plane[ci[0]] + wj[1] * plane[ci[1]] +
+                                      wj[2] * plane[ci[2]] + wj[3] * plane[ci[3]];
+                        }
                     }
                 }
             });
