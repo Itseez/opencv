@@ -676,6 +676,19 @@ TEST_P(Imgproc_Hist_Calc_Accuracy, accuracy)
         Mat shistDense;
         shist.convertTo(shistDense, CV_32F);
         expectHistEqual(ref, shistDense, "sparse");
+
+        // The same pixels passed as several single-channel images: with explicit channels, the channel
+        // indices count through all the images; with channels == NULL, image i provides dimension i.
+        std::vector<Mat> planes;
+        split(img, planes);
+        calcHist(&planes[0], cn, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        expectHistEqual(ref, hist, "multiple images");
+
+        std::vector<Mat> selected(dims);
+        for (int i = 0; i < dims; i++)
+            selected[i] = planes[channels[i]];
+        calcHist(&selected[0], dims, NULL, mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        expectHistEqual(ref, hist, "multiple images, channels == NULL");
     }
 }
 
