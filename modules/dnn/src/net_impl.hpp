@@ -138,6 +138,7 @@ struct Net::Impl : public detail::NetImplBase
     std::vector<int> bufidxs;
     std::vector<Mat> buffers;
     std::vector<size_t> tempSizeMax;  // largest bytes per temporary
+    std::vector<size_t> tempSizePlanned;  // tempSizeMax at the last planning walk
     std::vector<Mat> scratchBufs;
     // interior tensors kept alive for forward-to-layer
     // See https://github.com/opencv/opencv/issues/26349

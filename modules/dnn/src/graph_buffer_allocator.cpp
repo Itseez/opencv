@@ -473,6 +473,7 @@ void Net::Impl::assignBuffers()
     BufferAllocator buf_allocator(this);
     buf_allocator.assign(true);
     tempSizeMax.clear();
+    tempSizePlanned.clear();
 }
 
 bool Net::Impl::replanBuffersBySize()
@@ -486,6 +487,7 @@ bool Net::Impl::replanBuffersBySize()
     // Largest size per temporary, updated in place so the steady state does not allocate.
     // Symbolic shapes (e.g. an If branch that did not run) are unknown.
     tempSizeMax.resize(args.size(), 0);
+    tempSizePlanned.resize(args.size(), 0);
     bool grew = false;
     for (size_t i = 0; i < args.size(); i++) {
         const ArgData& a = args[i];
@@ -494,11 +496,15 @@ bool Net::Impl::replanBuffersBySize()
         const size_t s = a.shape.total() * CV_ELEM_SIZE(a.type);
         if (s > tempSizeMax[i]) {
             tempSizeMax[i] = s;
-            grew = true;
+            // Only a growth of more than a quarter re-plans, so sizes that grow on every call
+            // (KV-cache decoding) re-plan a logarithmic number of times.
+            if (s > tempSizePlanned[i] + tempSizePlanned[i] / 4)
+                grew = true;
         }
     }
     if (!grew)
         return false;
+    tempSizePlanned = tempSizeMax;
 
     BufferAllocator planner(this);
     planner.argSizes = &tempSizeMax;
