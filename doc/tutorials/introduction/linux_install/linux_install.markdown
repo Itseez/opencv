@@ -24,6 +24,13 @@ Installation in Linux {#tutorial_linux_install}
 @snippet linux_quick_install_contrib.sh body
 
 
+@note
+The quick start commands above use `apt`. On SLES/openSUSE the same tools are installed with:
+@code{.sh}
+sudo zypper install -y cmake gcc-c++ wget unzip ninja
+@endcode
+
+
 # Detailed process {#tutorial_linux_install_detailed}
 
 This section provides more details of the build process and describes alternative methods and tools. Please refer to the @ref tutorial_general_install tutorial for general installation details and to the @ref tutorial_config_reference for configuration options documentation.
