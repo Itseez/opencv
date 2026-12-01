@@ -154,18 +154,29 @@ INSTANTIATE_TEST_CASE_P(Accumulate,
         testing::Values(0, 1, 2, 3, 4),
         testing::Values(CV_32FC4, CV_8UC4)));
 
-// Size, (source depth, accumulator depth), channels, use mask
-typedef tuple<Size, tuple<int, int>, int, bool> AccParams;
+// Size, (source depth, accumulator depth), channels, use mask, use ROI
+typedef tuple<Size, tuple<int, int>, int, bool, bool> AccParams;
 
-static Mat randomSource(Size size, int type)
+// Position of the ROI inside its parent matrix
+static const Point roiOffset(1, 2);
+
+// Random matrix. With useRoi it is a non-continuous view into a larger one.
+static Mat randomMat(Size size, int type, double low, double high, bool useRoi)
+{
+    const Size parentSize = useRoi ? Size(size.width + 3, size.height + 4) : size;
+
+    Mat parent(parentSize, type);
+    theRNG().fill(parent, RNG::UNIFORM, Scalar::all(low), Scalar::all(high));
+    return useRoi ? parent(Rect(roiOffset, size)) : parent;
+}
+
+static Mat randomSource(Size size, int type, bool useRoi)
 {
     const int depth = CV_MAT_DEPTH(type);
     const double low = depth == CV_8U || depth == CV_16U ? 0 : -10;
     const double high = depth == CV_8U ? 256 : depth == CV_16U ? 65536 : 10;
 
-    Mat m(size, type);
-    theRNG().fill(m, RNG::UNIFORM, Scalar::all(low), Scalar::all(high));
-    return m;
+    return randomMat(size, type, low, high, useRoi);
 }
 
 class AccumulateBase : public testing::TestWithParam<AccParams>
@@ -177,15 +188,22 @@ protected:
         srcType = CV_MAKETYPE(get<0>(get<1>(GetParam())), get<2>(GetParam()));
         dstType = CV_MAKETYPE(get<1>(get<1>(GetParam())), get<2>(GetParam()));
 
-        dst.create(size, dstType);
-        theRNG().fill(dst, RNG::UNIFORM, Scalar::all(-1000), Scalar::all(1000));
+        useRoi = get<4>(GetParam());
+
+        dst = randomMat(size, dstType, -1000, 1000, useRoi);
         dst.copyTo(dstBefore);
 
+        // keep the whole parent matrix, to detect writes outside of the ROI
+        Size wholeSize;
+        Point offset;
+        dst.locateROI(wholeSize, offset);
+        dstParent = dst;
+        dstParent.adjustROI(offset.y, wholeSize.height - offset.y - size.height,
+                            offset.x, wholeSize.width - offset.x - size.width);
+        dstParent.copyTo(dstParentBefore);
+
         if (get<3>(GetParam()))
-        {
-            mask.create(size, CV_8UC1);
-            theRNG().fill(mask, RNG::UNIFORM, 0, 2);
-        }
+            mask = randomMat(size, CV_8UC1, 0, 2, useRoi);
     }
 
     // Selected pixels must become keep * dstBefore + term, others must not change.
@@ -219,20 +237,41 @@ protected:
                 }
             }
         }
+
+        if (useRoi)
+        {
+            // with the old ROI content restored, the parent must be unchanged
+            Mat outside = dstParent.clone();
+            dstBefore.copyTo(outside(Rect(roiOffset, size)));
+            ASSERT_EQ(0.0, cv::norm(outside, dstParentBefore, NORM_INF));
+        }
     }
 
     Size size;
     int srcType, dstType;
-    Mat dst, dstBefore, mask;
+    bool useRoi;
+    Mat dst, dstBefore, dstParent, dstParentBefore, mask;
 };
 
+typedef AccumulateBase Video_Acc;
 typedef AccumulateBase Video_AccSquared;
 typedef AccumulateBase Video_AccProduct;
 typedef AccumulateBase Video_RunningAvg;
 
+TEST_P(Video_Acc, accuracy)
+{
+    const Mat src = randomSource(size, srcType, useRoi);
+
+    cv::accumulate(src, dst, mask);
+
+    Mat term;
+    src.convertTo(term, CV_64F);
+    check(1.0, term);
+}
+
 TEST_P(Video_AccSquared, accuracy)
 {
-    const Mat src = randomSource(size, srcType);
+    const Mat src = randomSource(size, srcType, useRoi);
 
     cv::accumulateSquare(src, dst, mask);
 
@@ -244,8 +283,8 @@ TEST_P(Video_AccSquared, accuracy)
 
 TEST_P(Video_AccProduct, accuracy)
 {
-    const Mat src1 = randomSource(size, srcType);
-    const Mat src2 = randomSource(size, srcType);
+    const Mat src1 = randomSource(size, srcType, useRoi);
+    const Mat src2 = randomSource(size, srcType, useRoi);
 
     cv::accumulateProduct(src1, src2, dst, mask);
 
@@ -258,7 +297,7 @@ TEST_P(Video_AccProduct, accuracy)
 
 TEST_P(Video_RunningAvg, accuracy)
 {
-    const Mat src = randomSource(size, srcType);
+    const Mat src = randomSource(size, srcType, useRoi);
     // exactly representable, so float and double kernels use the same weight
     const double alphas[] = { 0.0, 0.25, 1.0 };
 
@@ -285,8 +324,10 @@ static const auto accumulateParams = testing::Combine(
                     make_tuple((int)CV_32F, (int)CV_64F),
                     make_tuple((int)CV_64F, (int)CV_64F)),
     testing::Values(1, 3, 4),
+    testing::Bool(),
     testing::Bool());
 
+INSTANTIATE_TEST_CASE_P(Accumulate, Video_Acc, accumulateParams);
 INSTANTIATE_TEST_CASE_P(Accumulate, Video_AccSquared, accumulateParams);
 INSTANTIATE_TEST_CASE_P(Accumulate, Video_AccProduct, accumulateParams);
 INSTANTIATE_TEST_CASE_P(Accumulate, Video_RunningAvg, accumulateParams);
