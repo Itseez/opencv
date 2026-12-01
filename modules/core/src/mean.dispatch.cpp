@@ -361,7 +361,8 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
     // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
     bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     // The CV_8F depths accumulate the sum in float, like CV_16F and CV_16BF, so they need the
-    // same block flush, which #31373 added here.
+    // same block flush. mean_ already lists them; meanStdDev_ did not, which would have left
+    // the new CV_8F kernels writing float into the double accumulator.
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     bool blockSqSum = depth <= CV_8S || depth == CV_Bool;

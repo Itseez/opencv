@@ -5905,7 +5905,7 @@ TEST_P(Core_BoolReductions, match_uchar_reference)
     const int cn  = get<1>(GetParam());
     SCOPED_TRACE(cv::format("len=%d cn=%d", len, cn));
 
-    cv::RNG rng(0x5eed + len * 31 + cn);
+    cv::RNG& rng = cv::theRNG();
     cv::Mat b(1, len, CV_MAKETYPE(CV_Bool, cn));
     cv::Mat u(1, len, CV_MAKETYPE(CV_8U, cn));
     for (int i = 0; i < len * cn; i++)
@@ -5946,10 +5946,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_BoolReductions, testing::Combine(
     testing::Values(1, 7, 8, 127, 1000, (1 << 15) + 1),
     testing::Values(1, 2, 3, 4)));
 
-// No teeth against this change: single-channel unmasked CV_Bool is the case #30999 already
-// serves from countNonZero, so this passes with or without the new kernel. It is here as a
-// regression guard, because this patch moves that shortcut ahead of getSumFunc and changes
-// partialSumIsInt and blockSqSum for CV_Bool - all three could disturb the existing fast path.
+// Regression guard for the existing single-channel countNonZero fast path, which this patch moves.
 TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
 {
     for (int len : {1, 64, 100000})
