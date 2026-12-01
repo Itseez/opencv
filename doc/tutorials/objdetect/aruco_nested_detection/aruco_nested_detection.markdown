@@ -96,21 +96,33 @@ pairs used by the samples.
 
 ![The 10 pairs used by the samples](images/nested_dict_4x4_10.png)
 
-The runnable samples used by this tutorial are included in
-`samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp` and
-`samples/python/tutorial_code/objectDetection/aruco_nested_detection.py`. Both start with the
-pair helpers: `generateNestedDictionary()`, `generateImageMarkerNested()` and
-`getNestedMarkerObjectPoints()` in C++, the same functions in snake case in Python. Both versions
+Source code
+-----------
+
+The samples start with the pair helpers: `generateNestedDictionary()`, `generateImageMarkerNested()`
+and `getNestedMarkerObjectPoints()` in C++, the same functions in snake case in Python. Both versions
 give the same markers.
+
+@add_toggle_cpp
+-   **Downloadable code**: Click
+    [here](https://github.com/opencv/opencv/tree/5.x/samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp)
+@end_toggle
+
+@add_toggle_python
+-   **Downloadable code**: Click
+    [here](https://github.com/opencv/opencv/tree/5.x/samples/python/tutorial_code/objectDetection/aruco_nested_detection.py)
+@end_toggle
 
 Step 1: create and print the markers
 ------------------------------------
 
+@add_toggle_cpp
 @snippet samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp nested_marker_create_cpp
+@end_toggle
 
-Or in Python:
-
+@add_toggle_python
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_marker_create_py
+@end_toggle
 
 Printing checklist:
 
@@ -129,11 +141,13 @@ to detect both markers with one detector. `generateImageMarkerNested()` applies 
 only to the outer marker; the inner marker always has a one-cell border. A detector uses the
 same `markerBorderBits` value for all candidates.
 
+@add_toggle_cpp
 @snippet samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp nested_marker_detect_cpp
+@end_toggle
 
-Or in Python:
-
+@add_toggle_python
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_marker_detect_py
+@end_toggle
 
 Point the camera at your print. From across the room you should see id 0. Walk closer and id 1
 appears next to it. Very close, only id 1 remains. All other parameters keep their defaults.
@@ -153,11 +167,13 @@ come from your camera calibration. Run the C++ sample with
 `camera_matrix` and `distortion_coefficients` entries. Set `sideLength` (Python: `side_length`)
 to the measured outer marker side, excluding the white margin, in meters.
 
+@add_toggle_cpp
 @snippet samples/cpp/tutorial_code/objectDetection/detect_nested_markers.cpp nested_marker_pose_cpp
+@end_toggle
 
-Or in Python:
-
+@add_toggle_python
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_marker_pose_py
+@end_toggle
 
 `matchImagePoints()` uses whatever is visible: 4 points far away (outer only), 4 points up close
 (inner only), 8 points in between. The pose code does not change with the distance, and the drawn
@@ -253,12 +269,12 @@ a marker image that includes its border. Use it to describe any composed marker:
 image, measure its cells and store them in a `DICT_ENCODING_CELL_RATIO` dictionary with
 `cv::aruco::Dictionary::getRatioListFromCellRatios()`. The example below nests marker 1 of
 `DICT_4X4_50` in a white cell of marker 0 and writes the dictionary and the printable image
-(`--step custom` in the sample):
+(`--step custom` in the Python sample):
 
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_custom_create_py
 
 To detect the printed marker, read the dictionary and use it with the detector of Step 2
-(`--step detect --dictionary custom_nested.yml` in the sample):
+(`--step detect --dictionary custom_nested.yml` in the Python sample):
 
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_custom_read_py
 
