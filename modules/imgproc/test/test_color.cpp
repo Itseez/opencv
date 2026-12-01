@@ -1826,7 +1826,7 @@ TEST(Imgproc_ColorBayer, accuracy) { CV_ColorBayerTest test; test.safe_run(); }
 // and compare with a normal conversion over a range of widths that exercises the vector tails.
 static void checkGrayDstAliasesSrc(int srcType, int dstType, int code, double tol)
 {
-    RNG rng(0x5eed);
+    RNG &rng = theRNG();
     const int rows = 3;
     for (int width = 1; width <= 100; width++)
     {
@@ -1869,13 +1869,8 @@ TEST(Imgproc_ColorGray, rgb2gray_dst_aliases_src)
 
 TEST(Imgproc_ColorGray, rgb5x52gray_dst_aliases_src)
 {
-    const bool useIPP = cv::ipp::useIPP();
-    cv::ipp::setUseIPP(false);
-
     checkGrayDstAliasesSrc(CV_8UC2, CV_8UC1, COLOR_BGR5652GRAY, 0.0);
     checkGrayDstAliasesSrc(CV_8UC2, CV_8UC1, COLOR_BGR5552GRAY, 0.0);
-
-    cv::ipp::setUseIPP(useIPP);
 }
 
 TEST(Imgproc_ColorLuv, Overflow_21112)
