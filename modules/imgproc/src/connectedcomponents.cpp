@@ -271,9 +271,10 @@ namespace cv{
 
     template<typename LabelT>
     inline static
-    void flattenLParallel(LabelT *P, const int start, const int nElem, LabelT& k){
-        for (int i = start; i < start + nElem; ++i){
-            if (P[i] < i){//node that point to root
+    void flattenLParallel(LabelT *P, const size_t start, const size_t nElem, LabelT& k){
+        const size_t end = start + nElem;
+        for (size_t i = start; i < end; ++i){
+            if (static_cast<size_t>(P[i]) < i){//node that point to root
                 P[i] = P[P[i]];
             }
             else{ //for root node
@@ -288,14 +289,14 @@ namespace cv{
     LT stripeFirstLabel4Connectivity(int y, int w)
     {
         CV_DbgAssert((y & 1) == 0);
-        return (LT(y) * LT(w) /*+ 1*/) / 2 + 1;
+        return static_cast<LT>(uint64(y / 2) * uint64(w) + 1);
     }
 
     template <typename LT> static inline
     LT stripeFirstLabel8Connectivity(int y, int w)
     {
         CV_DbgAssert((y & 1) == 0);
-        return LT((y /*+ 1*/) / 2) * LT((w + 1) / 2) + 1;
+        return static_cast<LT>(uint64(y / 2) * ((uint64(w) + 1) / 2) + 1);
     }
 
     //Parallel implementation of Spaghetti algorithm, described in "Spaghetti Labeling: Directed Acyclic Graphs
@@ -1148,7 +1149,7 @@ namespace cv{
             //0 0 0 0 0...
             //1 0 1 0 1...
             //............
-            const size_t Plength = size_t(((h + 1) / 2) * size_t((w + 1) / 2)) + 1;
+            const size_t Plength = ((size_t(h) + 1) / 2) * ((size_t(w) + 1) / 2) + 1;
 
             //Array used to store info and labeled pixel by each thread.
             //Different threads affect different memory location of chunksSizeAndLabels
@@ -1216,7 +1217,7 @@ namespace cv{
             // 0 0 0 0 0...
             // 1 0 1 0 1...
             // ............
-            const size_t Plength = size_t(((h + 1) / 2) * size_t((w + 1) / 2)) + 1;
+            const size_t Plength = ((size_t(h) + 1) / 2) * ((size_t(w) + 1) / 2) + 1;
 
             AutoBuffer<LabelT> P_(Plength, 0);
             LabelT *P = P_.data();
@@ -1802,7 +1803,7 @@ namespace cv{
             mergeLabels(imgLabels, P, chunksSizeAndLabels.data());
 
             for (int i = 0; i < h; i = chunksSizeAndLabels[i]) {
-                flattenLParallel(P, stripeFirstLabel4Connectivity<int>(i, w), chunksSizeAndLabels[i + 1], nLabels);
+                flattenLParallel(P, stripeFirstLabel4Connectivity<LabelT>(i, w), chunksSizeAndLabels[i + 1], nLabels);
             }
 
             //Array for statistics dataof threads
@@ -2311,7 +2312,9 @@ namespace cv{
             //1 0 1 0 1...
             //............
             //Obviously, 4-way connectivity upper bound is also good for 8-way connectivity labeling
-            const size_t Plength = (size_t(h) * size_t(w) + 1) / 2 + 1;
+            const size_t Plength = (connectivity == 4)
+                ? ((size_t(h) * size_t(w) + 1) / 2 + 1)
+                : (((size_t(h) + 1) / 2) * ((size_t(w) + 1) / 2) + 1);
 
             //Array used to store info and labeled pixel by each thread.
             //Different threads affect different memory location of chunksSizeAndLabels
@@ -2336,7 +2339,7 @@ namespace cv{
                 mergeLabels8Connectivity(imgLabels, P, chunksSizeAndLabels.data());
 
                 for (int i = 0; i < h; i = chunksSizeAndLabels[i]){
-                    flattenLParallel(P, stripeFirstLabel8Connectivity<int>(i, w), chunksSizeAndLabels[i + 1], nLabels);
+                    flattenLParallel(P, stripeFirstLabel8Connectivity<LabelT>(i, w), chunksSizeAndLabels[i + 1], nLabels);
                 }
             }
             else{
@@ -2347,7 +2350,7 @@ namespace cv{
                 mergeLabels4Connectivity(imgLabels, P, chunksSizeAndLabels.data());
 
                 for (int i = 0; i < h; i = chunksSizeAndLabels[i]){
-                    flattenLParallel(P, stripeFirstLabel4Connectivity<int>(i, w), chunksSizeAndLabels[i + 1], nLabels);
+                    flattenLParallel(P, stripeFirstLabel4Connectivity<LabelT>(i, w), chunksSizeAndLabels[i + 1], nLabels);
                 }
             }
 
@@ -4260,7 +4263,7 @@ namespace cv{
             //0 0 0 0 0...
             //1 0 1 0 1...
             //............
-            const size_t Plength = size_t(((h + 1) / 2) * size_t((w + 1) / 2)) + 1;
+            const size_t Plength = ((size_t(h) + 1) / 2) * ((size_t(w) + 1) / 2) + 1;
 
             //Array used to store info and labeled pixel by each thread.
             //Different threads affect different memory location of chunksSizeAndLabels
@@ -4321,7 +4324,7 @@ namespace cv{
             //0 0 0 0 0...
             //1 0 1 0 1...
             //............
-            const size_t Plength = size_t(((h + 1) / 2) * size_t((w + 1) / 2)) + 1;
+            const size_t Plength = ((size_t(h) + 1) / 2) * ((size_t(w) + 1) / 2) + 1;
 
             AutoBuffer<LabelT> P_(Plength, 0);
             LabelT *P = P_.data();
@@ -5663,7 +5666,12 @@ namespace cv{
         CV_Assert(iDepth == CV_8U || iDepth == CV_8S);
 
         //Run parallel labeling only if the rows of the image are at least twice the number of available threads
-        const bool is_parallel = currentParallelFramework != NULL && nThreads > 1 && L.rows / nThreads >= 2;
+        //and the worst-case parallel label range fits in signed 32-bit int.
+        const uint64 maxParallelLabels = (connectivity == 4)
+            ? ((uint64(L.rows) * uint64(L.cols) + 1) / 2 + 1)
+            : (((uint64(L.rows) + 1) / 2) * ((uint64(L.cols) + 1) / 2) + 1);
+        const bool is_parallel = currentParallelFramework != NULL && nThreads > 1 && L.rows / nThreads >= 2
+            && maxParallelLabels <= static_cast<uint64>(std::numeric_limits<int>::max());
 
         if (ccltype == CCL_SAUF || ccltype == CCL_WU || ((ccltype == CCL_BBDT || ccltype == CCL_GRANA) && connectivity == 4)){
             // SAUF algorithm is used
