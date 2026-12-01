@@ -212,7 +212,6 @@ void mjpeg_convertToYUV(int colorspace, int channels, int input_channels,
             }
 #endif
         }
-        // Scalar tail shared by both paths: rows not covered by the vector/2x2 loops above.
         for (; i < y_limit; i++, pix_data += step, Y_data += Y_step)
         {
             cvt_color_row_scalar(colorspace, input_channels, x_scale, UV_data, Y_data, pix_data,
