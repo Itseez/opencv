@@ -41,6 +41,7 @@
 //M*/
 
 #include "test_precomp.hpp"
+#include "../src/connectedcomponents_background.hpp"
 
 namespace opencv_test {
 namespace {
@@ -876,247 +877,47 @@ TEST(Imgproc_ConnectedComponents, empty_input_29854)
     }
 }
 
-static void checkSparseRunsROI(const Mat1b& mask, int expectedCount, bool checkBlockOrder)
+TEST(Imgproc_ConnectedComponents, spaghetti_background_bounds_stay_inside_mask)
 {
-    // The 16-bit Spaghetti implementation provides the original block labeling.
-    ASSERT_LT(((mask.rows + 1) / 2) * ((mask.cols + 1) / 2), 65535);
-    Mat reference16, referenceLabels, referenceStats, referenceCentroids;
-    const int referenceCount = connectedComponentsWithStats(
-        mask, reference16, referenceStats, referenceCentroids, 8, CV_16U, CCL_SPAGHETTI);
-    reference16.convertTo(referenceLabels, CV_32S);
-    if (expectedCount > 0)
-    {
-        ASSERT_EQ(expectedCount, referenceCount);
-    }
+    // A search requested for an all-foreground ROI must ignore zeros in the parent.
+    Mat1b parent(5, 7, uchar(0));
+    Mat1b mask = parent(Rect(1, 1, 4, 3));
+    mask.setTo(255);
+    EXPECT_EQ(Rect(), cv::connectedcomponents::backgroundBounds(mask));
 
-    if (checkBlockOrder)
-    {
-        // The lower pixel in the first occupied 2x2 block gets label 1.
-        EXPECT_EQ(1, referenceLabels.at<int>(1, 4));
-        EXPECT_EQ(2, referenceLabels.at<int>(0, 26));
-        EXPECT_EQ(3, referenceLabels.at<int>(8, 5));
-        EXPECT_EQ(3, referenceLabels.at<int>(8, 26));
-        EXPECT_EQ(4, referenceLabels.at<int>(8, 16));
-        EXPECT_EQ(5, referenceLabels.at<int>(16, 63));
-        EXPECT_EQ(5, referenceLabels.at<int>(17, 64));
-        EXPECT_EQ(6, referenceLabels.at<int>(20, mask.cols - 1));
-        EXPECT_EQ(7, referenceLabels.at<int>(mask.rows - 1, mask.cols - 1));
-        EXPECT_EQ(26, referenceStats.at<int>(3, CC_STAT_AREA));
-        EXPECT_EQ(mask.cols, referenceStats.at<int>(6, CC_STAT_WIDTH));
-    }
-
-    const Rect roi(3, 2, mask.cols, mask.rows);
-    Mat1i storage(mask.rows + 4, mask.cols + 9, -1);
-    Mat1i labels = storage(roi);
-    for (int algorithm : {CCL_DEFAULT, CCL_SPAGHETTI, CCL_BOLELLI})
-    {
-        for (bool withStats : {false, true})
-        {
-            SCOPED_TRACE(cv::format("algorithm=%d, withStats=%d", algorithm, withStats));
-            if (withStats)
-            {
-                Mat stats, centroids;
-                ASSERT_EQ(referenceCount, connectedComponentsWithStats(
-                    mask, labels, stats, centroids, 8, CV_32S, algorithm));
-                EXPECT_EQ(0, countNonZero(referenceStats != stats));
-                EXPECT_EQ(0, countNonZero(referenceCentroids != centroids));
-            }
-            else
-            {
-                ASSERT_EQ(referenceCount, connectedComponents(mask, labels, 8, CV_32S, algorithm));
-            }
-            EXPECT_EQ(0, countNonZero(referenceLabels != labels));
-            ASSERT_EQ(storage.ptr<int>(roi.y) + roi.x, labels.ptr<int>());
-            labels.setTo(-1);
-            EXPECT_EQ(0, countNonZero(storage != -1));
-        }
-    }
+    mask(2, 3) = 0;
+    EXPECT_EQ(Rect(3, 2, 1, 1), cv::connectedcomponents::backgroundBounds(mask));
 }
 
-TEST(Imgproc_ConnectedComponents, sparse_runs_roi)
+TEST(Imgproc_ConnectedComponents, spaghetti_background_stats)
 {
-    struct ThreadScope
-    {
-        const int previous = getNumThreads();
-        ~ThreadScope() { setNumThreads(previous); }
-    } threadScope;
+    Mat1b parent(71, 145, uchar(1));
+    Mat1b mask = parent(Rect(3, 2, 129, 65));
 
     for (int threads : {1, 4})
     {
+        SCOPED_TRACE(threads);
         setNumThreads(threads);
-        for (const Size size : {Size(256, 128), Size(512, 136), Size(513, 137)})
-        {
-            SCOPED_TRACE(cv::format("size=%dx%d, threads=%d", size.width, size.height, threads));
-            Mat1b storage(size.height + 4, size.width + 11, uchar(255));
-            Mat1b mask = storage(Rect(3, 2, size.width, size.height));
-            mask.setTo(0);
-            checkSparseRunsROI(mask, 1, false);
+        Mat labels, stats, centroids;
 
-            mask(0, 26) = 1;
-            mask(1, 4) = 128;
-            mask(Rect(5, 8, 5, 1)).setTo(7);
-            mask(Rect(26, 8, 5, 1)).setTo(255);
-            mask(8, 16) = 3;
-            for (int offset = 0; offset < 3; ++offset)
-            {
-                mask(9 + offset, 10 + offset) = 255;
-                mask(9 + offset, 25 - offset) = 255;
-            }
-            mask(Rect(13, 12, 10, 1)).setTo(11);
-            mask(16, 63) = 254;
-            mask(17, 64) = 255;
-            mask.row(20).setTo(1);
-            mask(size.height - 2, size.width - 2) = 128;
-            mask(size.height - 2, size.width - 1) = 255;
-            mask(size.height - 1, size.width - 1) = 1;
-            checkSparseRunsROI(mask, 8, true);
+        mask.setTo(1);
+        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_AREA));
+        EXPECT_EQ(-1, stats.at<int>(0, CC_STAT_LEFT));
+        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_WIDTH));
+        EXPECT_EQ(0, stats.at<int>(0, CC_STAT_HEIGHT));
+        EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 0)));
+        EXPECT_TRUE(cvIsNaN(centroids.at<double>(0, 1)));
 
-            // Low foreground density with many isolated runs.
-            mask.setTo(0);
-            for (int y = 0; y < size.height; y += 2)
-                for (int x = 1; x < size.width; x += 16)
-                    mask(y, x) = 1;
-            checkSparseRunsROI(mask, countNonZero(mask) + 1, false);
-
-            // Below the medium size tier, exercise the exact area / 8 budget.
-            const int runLimit = static_cast<int>(mask.total() / 8);
-            const int runsPerRow = size.width / 8;
-            mask.setTo(0);
-            for (int y = 0; y < size.height; ++y)
-                for (int run = 0; run < runsPerRow; ++run)
-                    mask(y, 8 * run + 4 * (y % 2)) = 255;
-            for (int extra = 0; extra < runLimit - runsPerRow * size.height; ++extra)
-                mask(2 * extra, size.width - 1) = 255;
-            checkSparseRunsROI(mask, runLimit + 1, false);
-            mask(size.height - 1, size.width - 2) = 255;
-            checkSparseRunsROI(mask, runLimit + 2, false);
-
-            // Dense input with a single 8-connected foreground component.
-            for (int y = 0; y < size.height; ++y)
-                for (int x = 0; x < size.width; ++x)
-                    mask(y, x) = ((x + y) % 2 == 0) ? 255 : 0;
-            checkSparseRunsROI(mask, 2, false);
-        }
-
-        // Exercise the minimum probe width and height and the dimensions just below them.
-        for (const Size size : {Size(64, 2048), Size(63, 2081), Size(8192, 16), Size(8739, 15)})
-        {
-            SCOPED_TRACE(cv::format("size=%dx%d, threads=%d", size.width, size.height, threads));
-            Mat1b storage(size.height + 4, size.width + 11, uchar(255));
-            Mat1b mask = storage(Rect(3, 2, size.width, size.height));
-            mask.setTo(0);
-            mask(0, 0) = 255;
-            mask(Rect(size.width - 3, size.height - 3, 3, 3)).setTo(128);
-            checkSparseRunsROI(mask, 3, false);
-        }
-    }
-
-    setNumThreads(1);
-    Mat1b storage(292, 523, uchar(255));
-    Mat1b mask = storage(Rect(3, 2, 512, 288));
-    mask.setTo(0);
-    // The 96-row band contributes 24,576 runs, exactly area / 6. The probe
-    // samples four of these rows, so the exact count decides both cases.
-    for (int y = 56; y < 152; ++y)
-        for (int x = y % 2; x < mask.cols; x += 2)
-            mask(y, x) = 255;
-    checkSparseRunsROI(mask, 2, false);
-    mask(mask.rows - 1, mask.cols - 1) = 255;
-    checkSparseRunsROI(mask, 3, false);
-}
-
-TEST(Imgproc_ConnectedComponents, dense_runs_roi)
-{
-    struct ThreadScope
-    {
-        const int previous = getNumThreads();
-        ~ThreadScope() { setNumThreads(previous); }
-    } threadScope;
-    setNumThreads(1);
-
-    Mat1b storage(388, 523, uchar(255));
-    Mat1b mask = storage(Rect(3, 2, 512, 384));
-    for (const int height : {255, 256, 384})
-    {
-        Mat1b prefix = mask.rowRange(0, height);
-        for (unsigned threshold : {218U, 230U, 243U})
-        {
-            SCOPED_TRACE(cv::format("height=%d, threshold=%u", height, threshold));
-            RNG rng(56051);
-            for (int y = 0; y < prefix.rows; ++y)
-                for (int x = 0; x < prefix.cols; ++x)
-                    prefix(y, x) = (rng.next() >> 24) < threshold ? 255 : 0;
-            checkSparseRunsROI(prefix, 0, false);
-        }
-    }
-
-    mask.setTo(255);
-    mask.colRange(231, 282).setTo(0);
-    checkSparseRunsROI(mask, 3, false);
-
-    // Coherent stripes with one extra run remain within the probe's margin.
-    mask.setTo(0);
-    for (int x = 0; x < mask.cols; x += 16)
-        mask.colRange(x, x + 14).setTo(255);
-    mask(0, 3) = 0;
-    checkSparseRunsROI(mask, 1 + mask.cols / 16, false);
-
-    // Aligned runs recur between rows even when their nonzero values differ.
-    mask.setTo(0);
-    for (int y = 0; y < mask.rows; ++y)
-        for (int x = 0; x < mask.cols; x += 12)
-            mask.row(y).colRange(x, std::min(x + 10, mask.cols)).setTo(y % 2 ? 37 : 255);
-    checkSparseRunsROI(mask, 2 + (mask.cols - 1) / 12, false);
-    checkSparseRunsROI(mask.rowRange(0, 255), 2 + (mask.cols - 1) / 12, false);
-
-    // Stripes shifted by one pixel between rows stay coherent under 8-connectivity.
-    Mat1b shifted = mask.rowRange(0, 255);
-    for (int y = 1; y < shifted.rows; y += 2)
-    {
-        shifted.row(y).setTo(0);
-        for (int x = 1; x < shifted.cols; x += 12)
-            shifted.row(y).colRange(x, std::min(x + 10, shifted.cols)).setTo(37);
-    }
-    checkSparseRunsROI(shifted, 2 + (shifted.cols - 1) / 12, false);
-}
-
-TEST(Imgproc_ConnectedComponents, sparse_runs_absolute_cap)
-{
-    struct ThreadScope
-    {
-        const int previous = getNumThreads();
-        ~ThreadScope() { setNumThreads(previous); }
-    } threadScope;
-    setNumThreads(1);
-
-    for (const Size size : {Size(1024, 640), Size(1025, 1025)})
-    {
-        Mat1b storage(size.height + 4, size.width + 11, uchar(255));
-        Mat1b mask = storage(Rect(3, 2, size.width, size.height));
-        mask.setTo(0);
-        const int spacing = size.height < 1024 ? 8 : 16;
-        const int stripes = 1024 / spacing;
-        // Place 65,536 runs in aligned stripes that pass both probe sizes.
-        for (int x = 0; x < 1024; x += spacing)
-            mask(Rect(x, 0, 5, 65536 / stripes)).setTo(7);
-
-        for (int extra : {0, 1})
-        {
-            SCOPED_TRACE(cv::format("size=%dx%d, extra=%d", size.width, size.height, extra));
-            mask(size.height - 1, size.width - 1) = static_cast<uchar>(extra);
-            const int expectedCount = stripes + 1 + extra;
-            Mat reference16, referenceLabels, referenceStats, referenceCentroids;
-            ASSERT_EQ(expectedCount, connectedComponentsWithStats(
-                mask, reference16, referenceStats, referenceCentroids, 8, CV_16U, CCL_SPAGHETTI));
-            reference16.convertTo(referenceLabels, CV_32S);
-
-            Mat labels, stats, centroids;
-            ASSERT_EQ(expectedCount, connectedComponentsWithStats(
-                mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
-            EXPECT_EQ(0, countNonZero(referenceLabels != labels));
-            EXPECT_EQ(0, countNonZero(referenceStats != stats));
-            EXPECT_EQ(0, countNonZero(referenceCentroids != centroids));
-        }
+        mask(7, 11) = mask(53, 60) = mask(21, 3) = mask(35, 91) = 0;
+        ASSERT_EQ(2, connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S, CCL_SPAGHETTI));
+        EXPECT_EQ(4, stats.at<int>(0, CC_STAT_AREA));
+        EXPECT_EQ(3, stats.at<int>(0, CC_STAT_LEFT));
+        EXPECT_EQ(7, stats.at<int>(0, CC_STAT_TOP));
+        EXPECT_EQ(89, stats.at<int>(0, CC_STAT_WIDTH));
+        EXPECT_EQ(47, stats.at<int>(0, CC_STAT_HEIGHT));
+        EXPECT_EQ(41.25, centroids.at<double>(0, 0));
+        EXPECT_EQ(29.0, centroids.at<double>(0, 1));
     }
 }
 

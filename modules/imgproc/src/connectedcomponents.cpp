@@ -47,8 +47,7 @@
 //M*/
 //
 #include "precomp.hpp"
-#include "opencv2/core/hal/intrin.hpp"
-#include <cstring>
+#include "connectedcomponents_background.hpp"
 #include <vector>
 
 namespace cv{
@@ -72,6 +71,7 @@ namespace cv{
             CV_UNUSED(c);
             CV_UNUSED(l);
         }
+
         void finish(){
         }
 
@@ -144,21 +144,6 @@ namespace cv{
             integral.y += r;
         }
 
-        void addRun(int r, int begin, int end, int l){
-            if (begin == end)
-                return;
-            int *row = statsv.ptr<int>(l);
-            row[CC_STAT_LEFT] = MIN(row[CC_STAT_LEFT], begin);
-            row[CC_STAT_WIDTH] = MAX(row[CC_STAT_WIDTH], end - 1);
-            row[CC_STAT_TOP] = MIN(row[CC_STAT_TOP], r);
-            row[CC_STAT_HEIGHT] = MAX(row[CC_STAT_HEIGHT], r);
-            const int length = end - begin;
-            row[CC_STAT_AREA] += length;
-            Point2ui64& integral = integrals[l];
-            integral.x += (uint64(begin) + end - 1) * length / 2;
-            integral.y += uint64(r) * length;
-        }
-
         void finish(){
             for (int l = 0; l < statsv.rows; ++l){
                 int *row =& statsv.at<int>(l, 0);
@@ -210,6 +195,63 @@ namespace cv{
             }
         }
     };
+
+    static inline void finishSpaghettiStats(const cv::Mat&, NoOp&)
+    {
+    }
+
+    static inline void finishSpaghettiStats(const cv::Mat& img, CCStatsOp& sop)
+    {
+        const uint64 width = img.cols, height = img.rows;
+        uint64 area = width * height;
+        Point2ui64 sum(0, 0);
+        const bool useForegroundTotals = area <= INT_MAX;
+        if (useForegroundTotals)
+        {
+            // The labeled foreground and the background partition the image rectangle.
+            sum.x = (width * (width - 1) / 2) * height;
+            sum.y = (height * (height - 1) / 2) * width;
+            for (int label = 1; label < sop.statsv.rows; ++label)
+            {
+                area -= static_cast<unsigned>(sop.statsv.ptr<int>(label)[CC_STAT_AREA]);
+                sum.x -= sop.integrals[label].x;
+                sum.y -= sop.integrals[label].y;
+            }
+        }
+
+        const Rect bounds = area == 0 ? Rect() : backgroundBounds(img);
+        if (!bounds.empty())
+        {
+            if (!useForegroundTotals)
+            {
+                // Foreground areas may exceed the range of their 32-bit counters.
+                area = 0;
+                for (int r = bounds.y; r < bounds.y + bounds.height; ++r)
+                {
+                    const uchar* row = img.ptr<uchar>(r);
+                    for (int c = bounds.x; c < bounds.x + bounds.width; ++c)
+                    {
+                        if (row[c] == 0)
+                        {
+                            ++area;
+                            sum.x += c;
+                            sum.y += r;
+                        }
+                    }
+                }
+            }
+
+            int* row = sop.statsv.ptr<int>(0);
+            row[CC_STAT_LEFT] = bounds.x;
+            row[CC_STAT_TOP] = bounds.y;
+            row[CC_STAT_WIDTH] = bounds.x + bounds.width - 1;
+            row[CC_STAT_HEIGHT] = bounds.y + bounds.height - 1;
+            reinterpret_cast<unsigned*>(row)[CC_STAT_AREA] = static_cast<unsigned>(area);
+            sop.integrals[0] = sum;
+        }
+
+        sop.finish();
+    }
 
     //Find the root of the tree of node i
     template<typename LabelT>
@@ -312,326 +354,6 @@ namespace cv{
     {
         CV_DbgAssert((y & 1) == 0);
         return LT((y /*+ 1*/) / 2) * LT((w + 1) / 2) + 1;
-    }
-
-    struct SparseRun
-    {
-        int row, begin, end, label;
-    };
-
-    static inline int nextSparseRun(const uchar* row, int x, int width)
-    {
-        if (x < width && row[x] != 0)
-            return x;
-#if CV_SIMD || CV_SIMD_SCALABLE
-        const int lanes = VTraits<v_uint8>::vlanes();
-        const v_uint8 zero = vx_setzero_u8();
-        for (; x <= width - lanes; x += lanes)
-        {
-            const v_uint8 foreground = v_ne(vx_load(row + x), zero);
-            if (v_check_any(foreground))
-                return x + v_scan_forward(foreground);
-        }
-#else
-        const int bytes = static_cast<int>(sizeof(uint64));
-        for (; x <= width - bytes; x += bytes)
-        {
-            uint64 word;
-            std::memcpy(&word, row + x, sizeof(word));
-            if (word != 0)
-                break;
-        }
-#endif
-        for (; x < width && row[x] == 0; ++x)
-            ;
-        return x;
-    }
-
-    // Fixed integer mixing keeps the sample reproducible without a regular pixel grid.
-    static inline uint32_t probeJitter(uint32_t index)
-    {
-        uint32_t value = index + 314159U;
-        value = (value ^ (value >> 16)) * 0x7feb352dU;
-        value = (value ^ (value >> 15)) * 0x846ca68bU;
-        return value ^ (value >> 16);
-    }
-
-    struct RunProbe
-    {
-        unsigned starts, foreground, unmatchedBackground, sites;
-
-        bool rejects(size_t pixels, size_t limit) const
-        {
-            // Leave a 15% margin for sampling error before skipping the exact count.
-            return uint64(starts) * pixels * 100 > uint64(limit) * sites * 115;
-        }
-    };
-
-    enum RunProbeMode { RUN_STARTS, RUN_STARTS_AND_FOREGROUND, UNMATCHED_BACKGROUND };
-
-    template<RunProbeMode mode>
-    static inline void countRunWindow(const uchar* row, const uchar* adjacent, int width,
-                                      int begin, int end, RunProbe& probe)
-    {
-        if (mode == UNMATCHED_BACKGROUND)
-        {
-            for (int x = begin; x < end; ++x)
-                probe.unmatchedBackground += row[x] == 0 && adjacent[x] != 0 &&
-                                             (x == 0 || adjacent[x - 1] != 0) &&
-                                             (x == width - 1 || adjacent[x + 1] != 0);
-            return;
-        }
-        if (begin == 0)
-        {
-            const bool present = row[0] != 0;
-            probe.starts += present;
-            if (mode == RUN_STARTS_AND_FOREGROUND)
-                probe.foreground += present;
-            ++begin;
-        }
-        for (int x = begin; x < end; ++x)
-        {
-            const bool present = row[x] != 0;
-            probe.starts += present & (row[x - 1] == 0);
-            if (mode == RUN_STARTS_AND_FOREGROUND)
-                probe.foreground += present;
-        }
-    }
-
-    template<int rowStrata, int window, RunProbeMode mode, bool denseOnly = false>
-    static RunProbe sampleRuns(const Mat& img)
-    {
-        // Sample windows distributed across the image.
-        const int colStrata = 4;
-        RunProbe probe = {0, 0, 0, rowStrata * colStrata * window};
-        for (int band = 0; band < rowStrata; ++band)
-        {
-            const int yBegin = int(int64(band) * img.rows / rowStrata);
-            const int yEnd = int(int64(band + 1) * img.rows / rowStrata);
-            const unsigned index = unsigned(band * (colStrata + 1));
-            const int y = yBegin + int(probeJitter(index) % unsigned(yEnd - yBegin));
-            const uchar* row = img.ptr<uchar>(y);
-            const uchar* adjacent = mode == UNMATCHED_BACKGROUND ? img.ptr<uchar>(y == 0 ? 1 : y - 1) : nullptr;
-            for (int stratum = 0; stratum < colStrata; ++stratum)
-            {
-                const int begin = int(int64(stratum) * img.cols / colStrata);
-                const int end = int(int64(stratum + 1) * img.cols / colStrata);
-                const int offset = int(probeJitter(index + 1 + unsigned(stratum)) % unsigned(end - begin));
-                const int first = std::min(window, end - begin - offset);
-                countRunWindow<mode>(row, adjacent, img.cols, begin + offset, begin + offset + first, probe);
-                if (first != window)
-                    countRunWindow<mode>(row, adjacent, img.cols, begin, begin + window - first, probe);
-            }
-            // Stop if the remaining sites cannot bring foreground occupancy to 80%.
-            const unsigned sitesVisited = unsigned(band + 1) * colStrata * window;
-            if (denseOnly && sitesVisited - probe.foreground > probe.sites / 5)
-                break;
-        }
-        return probe;
-    }
-
-    template<int rowStrata>
-    static bool rejectsDenseRuns(const Mat& img, const RunProbe& probe)
-    {
-        // Scale the 15% margin above 1/16 at 1,024 sites with the inverse
-        // square root of the sample size.
-        const int excess = int(16 * probe.starts) - int(probe.sites);
-        // A background gap can recur in the adjacent row with a one-pixel shift.
-        return probe.foreground * 5 >= probe.sites * 4 && excess > 0 &&
-               25 * uint64(excess) * excess > 576 * probe.sites &&
-               sampleRuns<rowStrata, 16, UNMATCHED_BACKGROUND>(img).unmatchedBackground * 2 >= probe.starts;
-    }
-
-    // Count exactly before reserving storage, including for masks the sample missed.
-    template<bool countFirstVector>
-    static int countSparseRuns(const Mat& img, size_t runLimit)
-    {
-        const int width = img.cols;
-        size_t runs = 0;
-#if CV_SIMD || CV_SIMD_SCALABLE
-        const int lanes = VTraits<v_uint8>::vlanes();
-        const v_uint8 zero = vx_setzero_u8();
-        const v_uint8 one = vx_setall_u8(1);
-#endif
-        for (int y = 0; y < img.rows; ++y)
-        {
-            const uchar* row = img.ptr<uchar>(y);
-            int x = 0;
-#if CV_SIMD || CV_SIMD_SCALABLE
-            if (countFirstVector && width >= lanes)
-            {
-                const v_uint8 present = v_ne(vx_load(row), zero);
-                if (v_check_any(present))
-                {
-                    // Treat the pixel before column zero as background.
-                    const v_uint8 previous = v_rotate_left<1>(present);
-                    runs += v_reduce_sum(v_and(v_and(present, v_not(previous)), one));
-                }
-                x = lanes;
-            }
-#endif
-            if (x == 0)
-            {
-                runs += row[0] != 0;
-                x = 1;
-            }
-#if CV_SIMD || CV_SIMD_SCALABLE
-            for (; x <= width - lanes; x += lanes)
-            {
-                const v_uint8 present = v_ne(vx_load(row + x), zero);
-                if (!v_check_any(present))
-                    continue;
-                const v_uint8 starts = v_and(present, v_eq(vx_load(row + x - 1), zero));
-                runs += v_reduce_sum(v_and(starts, one));
-            }
-#endif
-            for (; x < width; ++x)
-            {
-                const bool present = row[x] != 0;
-                runs += present && row[x - 1] == 0;
-            }
-            if (runs > runLimit)
-                return -1;
-        }
-        return static_cast<int>(runs);
-    }
-
-    static inline int tryLabelBolelliSparse(const Mat&, Mat&, NoOp&)
-    {
-        return 0;
-    }
-
-    static int tryLabelBolelliSparse(const Mat& img, Mat& labels, CCStatsOp& sop)
-    {
-        const int height = img.rows, width = img.cols;
-        const size_t pixels = img.total();
-        if (width < 64 || pixels < 32768 || pixels > INT_MAX)
-            return 0;
-
-        const size_t probeLimit = std::min(pixels / 8, size_t(65536));
-        size_t runLimit = probeLimit;
-        const bool large = pixels >= 1024 * 1024;
-        if (large)
-        {
-            if (width >= 128 && height >= 64 && sampleRuns<64, 32, RUN_STARTS>(img).rejects(pixels, probeLimit))
-                return 0;
-        }
-        // The run-start probes sample at most 1/128 of the eligible image's pixels.
-        else if (pixels >= 128 * 1024 && height >= 16)
-        {
-            const RunProbe probe = sampleRuns<16, 16, RUN_STARTS_AND_FOREGROUND>(img);
-            if (probe.rejects(pixels, probeLimit))
-                return 0;
-            if (rejectsDenseRuns<16>(img, probe))
-                return 0;
-            // Leave room for the exact count to admit masks near the probe threshold.
-            runLimit = std::min(pixels / 6, size_t(65536));
-        }
-        else if (pixels >= 64 * 1024 && height >= 8)
-        {
-            if (rejectsDenseRuns<8>(img, sampleRuns<8, 16, RUN_STARTS_AND_FOREGROUND, true>(img)))
-                return 0;
-        }
-        else if (height >= 4)
-        {
-            if (rejectsDenseRuns<4>(img, sampleRuns<4, 16, RUN_STARTS_AND_FOREGROUND, true>(img)))
-                return 0;
-        }
-
-#if CV_SIMD || CV_SIMD_SCALABLE
-        const int runCount = large ? countSparseRuns<false>(img, runLimit) : countSparseRuns<true>(img, runLimit);
-#else
-        const int runCount = countSparseRuns<false>(img, runLimit);
-#endif
-        if (runCount < 0)
-            return 0;
-
-        std::vector<SparseRun> runs;
-        runs.reserve(runCount);
-        std::vector<int> parents(1, 0);
-        size_t previousBegin = 0;
-        for (int y = 0; runCount != 0 && y < height; ++y)
-        {
-            const size_t previousEnd = runs.size();
-            size_t neighbor = previousBegin;
-            const uchar* row = img.ptr<uchar>(y);
-            int end = 0;
-            while (true)
-            {
-                const int begin = nextSparseRun(row, end, width);
-                if (begin == width)
-                    break;
-                end = begin + 1;
-                while (end < width && row[end] != 0)
-                    ++end;
-                // Include diagonals by allowing adjacent endpoints of half-open runs.
-                while (neighbor < previousEnd && runs[neighbor].end < begin)
-                    ++neighbor;
-                int label = 0;
-                for (size_t i = neighbor; i < previousEnd && runs[i].begin <= end; ++i)
-                    label = label == 0 ? runs[i].label : set_union(parents.data(), label, runs[i].label);
-                if (label == 0)
-                {
-                    label = static_cast<int>(parents.size());
-                    parents.push_back(label);
-                }
-                runs.push_back({y, begin, end, label});
-            }
-            previousBegin = previousEnd;
-        }
-        CV_DbgAssert(runs.size() == static_cast<size_t>(runCount));
-
-        const int nLabels = flattenL(parents.data(), static_cast<int>(parents.size()));
-        std::vector<int> ordered(nLabels, 0);
-        int nextLabel = 1;
-        for (size_t first = 0; first < runs.size();)
-        {
-            const int y = runs[first].row;
-            size_t middle = first + 1;
-            while (middle < runs.size() && runs[middle].row == y)
-                ++middle;
-            size_t last = middle;
-            if (y % 2 == 0)
-                while (last < runs.size() && runs[last].row == y + 1)
-                    ++last;
-
-            // Spaghetti numbers components by their first occupied 2x2 block.
-            // Runs starting in the same block belong to the same component.
-            size_t top = first, bottom = middle;
-            while (top < middle || bottom < last)
-            {
-                const SparseRun& run = bottom == last ||
-                    (top < middle && runs[top].begin <= runs[bottom].begin) ? runs[top++] : runs[bottom++];
-                int& label = ordered[parents[run.label]];
-                if (label == 0)
-                    label = nextLabel++;
-            }
-            first = last;
-        }
-
-        sop.init(nLabels);
-        if (labels.isContinuous())
-            std::memset(labels.ptr(), 0, pixels * sizeof(int));
-        size_t i = 0;
-        for (int y = 0; y < height; ++y)
-        {
-            int* out = labels.ptr<int>(y);
-            if (!labels.isContinuous())
-                std::memset(out, 0, static_cast<size_t>(width) * sizeof(int));
-            int end = 0;
-            for (; i < runs.size() && runs[i].row == y; ++i)
-            {
-                const SparseRun& run = runs[i];
-                const int label = ordered[parents[run.label]];
-                std::fill(out + run.begin, out + run.end, label);
-                sop.addRun(y, end, run.begin, 0);
-                sop.addRun(y, run.begin, run.end, label);
-                end = run.end;
-            }
-            sop.addRun(y, end, width, 0);
-        }
-        sop.finish();
-        return nLabels;
     }
 
     //Parallel implementation of Spaghetti algorithm, described in "Spaghetti Labeling: Directed Acyclic Graphs
@@ -874,7 +596,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sopArray_[rowBegin](r, c, 0);
                                         }
                                         if (c + 1 < imgLabels_.cols) {
                                             if (img_row[c + 1] > 0) {
@@ -883,7 +604,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row[c + 1] = 0;
-                                                sopArray_[rowBegin](r, c + 1, 0);
                                             }
                                             if (r + 1 < imgLabels_.rows) {
                                                 if (img_row_fol[c] > 0) {
@@ -892,7 +612,6 @@ namespace cv{
                                                 }
                                                 else {
                                                     imgLabels_row_fol[c] = 0;
-                                                    sopArray_[rowBegin](r + 1, c, 0);
                                                 }
                                                 if (img_row_fol[c + 1] > 0) {
                                                     imgLabels_row_fol[c + 1] = iLabel;
@@ -900,7 +619,6 @@ namespace cv{
                                                 }
                                                 else {
                                                     imgLabels_row_fol[c + 1] = 0;
-                                                    sopArray_[rowBegin](r + 1, c + 1, 0);
                                                 }
                                             }
                                         }
@@ -911,26 +629,20 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c] = 0;
-                                                sopArray_[rowBegin](r + 1, c, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
-                                        sopArray_[rowBegin](r, c, 0);
                                         if (c + 1 < imgLabels_.cols) {
                                             imgLabels_row[c + 1] = 0;
-                                            sopArray_[rowBegin](r, c + 1, 0);
                                             if (r + 1 < imgLabels_.rows) {
                                                 imgLabels_row_fol[c] = 0;
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sopArray_[rowBegin](r + 1, c, 0);
-                                                sopArray_[rowBegin](r + 1, c + 1, 0);
                                             }
                                         }
                                         else if (r + 1 < imgLabels_.rows) {
                                             imgLabels_row_fol[c] = 0;
-                                            sopArray_[rowBegin](r + 1, c, 0);
                                         }
                                     }
                                 }
@@ -955,7 +667,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sopArray_[rowBegin](r, c, 0);
                                         }
                                         if (img_row[c + 1] > 0) {
                                             imgLabels_row[c + 1] = iLabel;
@@ -963,7 +674,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c + 1] = 0;
-                                            sopArray_[rowBegin](r, c + 1, 0);
                                         }
                                         if (r + 1 < imgLabels_.rows) {
                                             if (img_row_fol[c] > 0) {
@@ -972,7 +682,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c] = 0;
-                                                sopArray_[rowBegin](r + 1, c, 0);
                                             }
                                             if (img_row_fol[c + 1] > 0) {
                                                 imgLabels_row_fol[c + 1] = iLabel;
@@ -980,20 +689,15 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sopArray_[rowBegin](r + 1, c + 1, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
                                         imgLabels_row[c + 1] = 0;
-                                        sopArray_[rowBegin](r, c, 0);
-                                        sopArray_[rowBegin](r, c + 1, 0);
                                         if (r + 1 < imgLabels_.rows) {
                                             imgLabels_row_fol[c] = 0;
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sopArray_[rowBegin](r + 1, c, 0);
-                                            sopArray_[rowBegin](r + 1, c + 1, 0);
                                         }
                                     }
                                 }
@@ -1020,7 +724,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sopArray_[rowBegin](r, c, 0);
                                         }
                                         if (img_row_fol[c] > 0) {
                                             imgLabels_row_fol[c] = iLabel;
@@ -1028,7 +731,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c] = 0;
-                                            sopArray_[rowBegin](r + 1, c, 0);
                                         }
                                         if (c + 1 < imgLabels_.cols) {
                                             if (img_row[c + 1] > 0) {
@@ -1037,7 +739,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row[c + 1] = 0;
-                                                sopArray_[rowBegin](r, c + 1, 0);
                                             }
                                             if (img_row_fol[c + 1] > 0) {
                                                 imgLabels_row_fol[c + 1] = iLabel;
@@ -1045,20 +746,15 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sopArray_[rowBegin](r + 1, c + 1, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
                                         imgLabels_row_fol[c] = 0;
-                                        sopArray_[rowBegin](r, c, 0);
-                                        sopArray_[rowBegin](r + 1, c, 0);
                                         if (c + 1 < imgLabels_.cols) {
                                             imgLabels_row[c + 1] = 0;
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sopArray_[rowBegin](r, c + 1, 0);
-                                            sopArray_[rowBegin](r + 1, c + 1, 0);
                                         }
                                     }
                                 }
@@ -1083,7 +779,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sopArray_[rowBegin](r, c, 0);
                                         }
                                         if (img_row[c + 1] > 0) {
                                             imgLabels_row[c + 1] = iLabel;
@@ -1091,7 +786,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c + 1] = 0;
-                                            sopArray_[rowBegin](r, c + 1, 0);
                                         }
                                         if (img_row_fol[c] > 0) {
                                             imgLabels_row_fol[c] = iLabel;
@@ -1099,7 +793,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c] = 0;
-                                            sopArray_[rowBegin](r + 1, c, 0);
                                         }
                                         if (img_row_fol[c + 1] > 0) {
                                             imgLabels_row_fol[c + 1] = iLabel;
@@ -1107,7 +800,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sopArray_[rowBegin](r + 1, c + 1, 0);
                                         }
                                     }
                                     else {
@@ -1115,10 +807,6 @@ namespace cv{
                                         imgLabels_row[c + 1] = 0;
                                         imgLabels_row_fol[c] = 0;
                                         imgLabels_row_fol[c + 1] = 0;
-                                        sopArray_[rowBegin](r, c, 0);
-                                        sopArray_[rowBegin](r, c + 1, 0);
-                                        sopArray_[rowBegin](r + 1, c, 0);
-                                        sopArray_[rowBegin](r + 1, c + 1, 0);
                                     }
                                 }
                             }//END case 4
@@ -1149,7 +837,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sop_(r, c, 0);
                                         }
                                         if (c + 1 < imgLabels_.cols) {
                                             if (img_row[c + 1] > 0) {
@@ -1158,7 +845,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row[c + 1] = 0;
-                                                sop_(r, c + 1, 0);
                                             }
                                             if (r + 1 < imgLabels_.rows) {
                                                 if (img_row_fol[c] > 0) {
@@ -1167,7 +853,6 @@ namespace cv{
                                                 }
                                                 else {
                                                     imgLabels_row_fol[c] = 0;
-                                                    sop_(r + 1, c, 0);
                                                 }
                                                 if (img_row_fol[c + 1] > 0) {
                                                     imgLabels_row_fol[c + 1] = iLabel;
@@ -1175,7 +860,6 @@ namespace cv{
                                                 }
                                                 else {
                                                     imgLabels_row_fol[c + 1] = 0;
-                                                    sop_(r + 1, c + 1, 0);
                                                 }
                                             }
                                         }
@@ -1186,26 +870,20 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c] = 0;
-                                                sop_(r + 1, c, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
-                                        sop_(r, c, 0);
                                         if (c + 1 < imgLabels_.cols) {
                                             imgLabels_row[c + 1] = 0;
-                                            sop_(r, c + 1, 0);
                                             if (r + 1 < imgLabels_.rows) {
                                                 imgLabels_row_fol[c] = 0;
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sop_(r + 1, c, 0);
-                                                sop_(r + 1, c + 1, 0);
                                             }
                                         }
                                         else if (r + 1 < imgLabels_.rows) {
                                             imgLabels_row_fol[c] = 0;
-                                            sop_(r + 1, c, 0);
                                         }
                                     }
                                 }
@@ -1230,7 +908,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sop_(r, c, 0);
                                         }
                                         if (img_row[c + 1] > 0) {
                                             imgLabels_row[c + 1] = iLabel;
@@ -1238,7 +915,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c + 1] = 0;
-                                            sop_(r, c + 1, 0);
                                         }
                                         if (r + 1 < imgLabels_.rows) {
                                             if (img_row_fol[c] > 0) {
@@ -1247,7 +923,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c] = 0;
-                                                sop_(r + 1, c, 0);
                                             }
                                             if (img_row_fol[c + 1] > 0) {
                                                 imgLabels_row_fol[c + 1] = iLabel;
@@ -1255,20 +930,15 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sop_(r + 1, c + 1, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
                                         imgLabels_row[c + 1] = 0;
-                                        sop_(r, c, 0);
-                                        sop_(r, c + 1, 0);
                                         if (r + 1 < imgLabels_.rows) {
                                             imgLabels_row_fol[c] = 0;
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sop_(r + 1, c, 0);
-                                            sop_(r + 1, c + 1, 0);
                                         }
                                     }
                                 }
@@ -1295,7 +965,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sop_(r, c, 0);
                                         }
                                         if (img_row_fol[c] > 0) {
                                             imgLabels_row_fol[c] = iLabel;
@@ -1303,7 +972,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c] = 0;
-                                            sop_(r + 1, c, 0);
                                         }
                                         if (c + 1 < imgLabels_.cols) {
                                             if (img_row[c + 1] > 0) {
@@ -1312,7 +980,6 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row[c + 1] = 0;
-                                                sop_(r, c + 1, 0);
                                             }
                                             if (img_row_fol[c + 1] > 0) {
                                                 imgLabels_row_fol[c + 1] = iLabel;
@@ -1320,20 +987,15 @@ namespace cv{
                                             }
                                             else {
                                                 imgLabels_row_fol[c + 1] = 0;
-                                                sop_(r + 1, c + 1, 0);
                                             }
                                         }
                                     }
                                     else {
                                         imgLabels_row[c] = 0;
                                         imgLabels_row_fol[c] = 0;
-                                        sop_(r, c, 0);
-                                        sop_(r + 1, c, 0);
                                         if (c + 1 < imgLabels_.cols) {
                                             imgLabels_row[c + 1] = 0;
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sop_(r, c + 1, 0);
-                                            sop_(r + 1, c + 1, 0);
                                         }
                                     }
                                 }
@@ -1358,7 +1020,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c] = 0;
-                                            sop_(r, c, 0);
                                         }
                                         if (img_row[c + 1] > 0) {
                                             imgLabels_row[c + 1] = iLabel;
@@ -1366,7 +1027,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row[c + 1] = 0;
-                                            sop_(r, c + 1, 0);
                                         }
                                         if (img_row_fol[c] > 0) {
                                             imgLabels_row_fol[c] = iLabel;
@@ -1374,7 +1034,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c] = 0;
-                                            sop_(r + 1, c, 0);
                                         }
                                         if (img_row_fol[c + 1] > 0) {
                                             imgLabels_row_fol[c + 1] = iLabel;
@@ -1382,7 +1041,6 @@ namespace cv{
                                         }
                                         else {
                                             imgLabels_row_fol[c + 1] = 0;
-                                            sop_(r + 1, c + 1, 0);
                                         }
                                     }
                                     else {
@@ -1390,10 +1048,6 @@ namespace cv{
                                         imgLabels_row[c + 1] = 0;
                                         imgLabels_row_fol[c] = 0;
                                         imgLabels_row_fol[c + 1] = 0;
-                                        sop_(r, c, 0);
-                                        sop_(r, c + 1, 0);
-                                        sop_(r + 1, c, 0);
-                                        sop_(r + 1, c + 1, 0);
                                     }
                                 }
                             }//END case 4
@@ -1519,7 +1173,7 @@ namespace cv{
             cv::parallel_for_(range2, SecondScan(img, imgLabels, P.data(), sop, sopArray.data(), nLabels), nParallelStripes);
 
             StatsOp::mergeStats(imgLabels, sopArray.data(), sop, nLabels);
-            sop.finish();
+            finishSpaghettiStats(img, sop);
 
             return nLabels;
         }
@@ -1754,7 +1408,6 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c] = 0;
-                            sop(r, c, 0);
                         }
                         if (img_row[c + 1] > 0) {
                             img_labels_row[c + 1] = iLabel;
@@ -1762,7 +1415,6 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c + 1] = 0;
-                            sop(r, c + 1, 0);
                         }
                         if (img_row_fol[c] > 0) {
                             img_labels_row_fol[c] = iLabel;
@@ -1770,7 +1422,6 @@ namespace cv{
                         }
                         else {
                             img_labels_row_fol[c] = 0;
-                            sop(r + 1, c, 0);
                         }
                         if (img_row_fol[c + 1] > 0) {
                             img_labels_row_fol[c + 1] = iLabel;
@@ -1778,18 +1429,13 @@ namespace cv{
                         }
                         else {
                             img_labels_row_fol[c + 1] = 0;
-                            sop(r + 1, c + 1, 0);
                         }
                     }
                     else {
                         img_labels_row[c] = 0;
-                        sop(r, c, 0);
                         img_labels_row[c + 1] = 0;
-                        sop(r, c + 1, 0);
                         img_labels_row_fol[c] = 0;
-                        sop(r + 1, c, 0);
                         img_labels_row_fol[c + 1] = 0;
-                        sop(r + 1, c + 1, 0);
                     }
                 }
                 // Last column if the number of columns is odd
@@ -1803,7 +1449,6 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c] = 0;
-                            sop(r, c, 0);
                         }
                         if (img_row_fol[c] > 0) {
                             img_labels_row_fol[c] = iLabel;
@@ -1811,14 +1456,11 @@ namespace cv{
                         }
                         else {
                             img_labels_row_fol[c] = 0;
-                            sop(r + 1, c, 0);
                         }
                     }
                     else {
                         img_labels_row[c] = 0;
-                        sop(r, c, 0);
                         img_labels_row_fol[c] = 0;
-                        sop(r + 1, c, 0);
                     }
                 }
             }
@@ -1838,7 +1480,6 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c] = 0;
-                            sop(r, c, 0);
                         }
                         if (img_row[c + 1] > 0) {
                             img_labels_row[c + 1] = iLabel;
@@ -1846,14 +1487,11 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c + 1] = 0;
-                            sop(r, c + 1, 0);
                         }
                     }
                     else {
                         img_labels_row[c] = 0;
-                        sop(r, c, 0);
                         img_labels_row[c + 1] = 0;
-                        sop(r, c + 1, 0);
                     }
                 }
                 // Last column if the number of columns is odd
@@ -1867,17 +1505,15 @@ namespace cv{
                         }
                         else {
                             img_labels_row[c] = 0;
-                            sop(r, c, 0);
                         }
                     }
                     else {
                         img_labels_row[c] = 0;
-                        sop(r, c, iLabel);
                     }
                 }
             }
 
-            sop.finish();
+            finishSpaghettiStats(img, sop);
             return nLabels;
         }//End function LabelingBolelli operator()
     };//End struct LabelingBolelli
@@ -6056,14 +5692,7 @@ namespace cv{
                     //note that signed types don't really make sense here and not being able to use unsigned matters for scientific projects
                     //OpenCV: how should we proceed?  .at<T> typechecks in debug mode
                     if (!is_parallel)
-                    {
-                        if (iDepth == CV_8U) {
-                            const int nLabels = connectedcomponents::tryLabelBolelliSparse(I, L, sop);
-                            if (nLabels != 0)
-                                return nLabels;
-                        }
                         return (int)LabelingBolelli<int, uchar, StatsOp>()(I, L, connectivity, sop);
-                    }
                     else
                         return (int)LabelingBolelliParallel<int, uchar, StatsOp>()(I, L, connectivity, sop);
                 }
