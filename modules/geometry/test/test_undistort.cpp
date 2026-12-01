@@ -1202,6 +1202,53 @@ TEST(Imgproc_Undistort, wide_angle_proj_map_distcoeffs_order)
         EXPECT_NEAR(u, static_cast<float>(500.0 * xd), 1e-3f);
         EXPECT_NEAR(v, static_cast<float>(500.0 * yd), 1e-3f);
     }
+
+    // Case 3: verify non-zero principal point (cx, cy) and 8-coefficient rational model (k4, k5, k6)
+    {
+        Mat K_pp = Mat::eye(3, 3, CV_64F);
+        K_pp.at<double>(0, 0) = 500.0;
+        K_pp.at<double>(1, 1) = 500.0;
+        K_pp.at<double>(0, 2) = 320.0;
+        K_pp.at<double>(1, 2) = 240.0;
+
+        const double k1 = 0.05, k2 = -0.02, p1 = 0.01, p2 = -0.01, k3 = 0.02;
+        const double k4 = 0.15, k5 = -0.05, k6 = 0.10;
+        Mat dist = Mat::zeros(8, 1, CV_64F);
+        dist.at<double>(0) = k1;
+        dist.at<double>(1) = k2;
+        dist.at<double>(2) = p1;
+        dist.at<double>(3) = p2;
+        dist.at<double>(4) = k3;
+        dist.at<double>(5) = k4;
+        dist.at<double>(6) = k5;
+        dist.at<double>(7) = k6;
+
+        Mat map1, map2;
+        float scale = initWideAngleProjMap(K_pp, dist, Size(640, 480), 640, CV_32FC1,
+                                           map1, map2, PROJ_SPHERICAL_EQRECT, 0.0);
+
+        int y = map1.rows / 2 + 40;
+        int x = map1.cols / 2 + 60;
+        float u = map1.at<float>(y, x);
+        float v = map2.at<float>(y, x);
+        ASSERT_GE(u, 0.f);
+        ASSERT_GE(v, 0.f);
+
+        double px = (x - (map1.cols - 1) * 0.5) / scale;
+        double py = (y - (map1.rows - 1) * 0.5) / scale;
+        double sx = std::sin(px), sy = std::sin(py);
+        double sz = std::sqrt(1.0 - sx * sx - sy * sy);
+        double qx = sx / sz;
+        double qy = sy / sz;
+
+        double x2 = qx * qx, y2 = qy * qy, r2 = x2 + y2, _2xy = 2.0 * qx * qy;
+        double kr = (1.0 + ((k3 * r2 + k2) * r2 + k1) * r2) / (1.0 + ((k6 * r2 + k5) * r2 + k4) * r2);
+        double xd = qx * kr + p1 * _2xy + p2 * (r2 + 2.0 * x2);
+        double yd = qy * kr + p1 * (r2 + 2.0 * y2) + p2 * _2xy;
+
+        EXPECT_NEAR(u, static_cast<float>(500.0 * xd + 320.0), 1e-3f);
+        EXPECT_NEAR(v, static_cast<float>(500.0 * yd + 240.0), 1e-3f);
+    }
 }
 
 }} // namespace
