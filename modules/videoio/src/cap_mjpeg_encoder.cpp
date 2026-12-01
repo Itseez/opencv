@@ -92,8 +92,19 @@ static const int MJPEG_CAT_TAB_SIZE = 4096;
 // Baseline Huffman tables define DC categories 0..11 and AC categories 0..10.
 // cat_table only covers [-4096, 4096]. A coefficient past that was an OOB read
 // that showed up as put_bits(len>=32) on some platforms.
-// mjpeg_clamp_category keeps the emitted symbol in range. The DC predictor must
-// follow that clamped difference: the decoder accumulates what was written.
+// mjpeg_clamp_category keeps an AC symbol in range.
+//
+// The DC difference is kept in range by clamping the DC coefficient itself, so the
+// predictor is exactly the previous clamped coefficient. A stripe can then be seeded
+// from the last block of the previous stripe, matching what the decoder accumulates.
+static const int MJPEG_DC_MIN = -1024;
+static const int MJPEG_DC_MAX = 1023;   // MAX - MIN = 2047, the largest category 11 difference
+
+static inline int mjpeg_clamp_dc(int dc)
+{
+    return dc < MJPEG_DC_MIN ? MJPEG_DC_MIN : dc > MJPEG_DC_MAX ? MJPEG_DC_MAX : dc;
+}
+
 static inline int mjpeg_coeff_category(int val, const uchar* cat_table)
 {
     int idx = val;
@@ -1157,7 +1168,7 @@ public:
                     aan_fdct8x8( src_ptr, buffer, src_step, fdct_qtab[is_chroma] );
 
                     j = is_chroma + (i > luma_count);
-                    dc_pred[j] = buffer[0];
+                    dc_pred[j] = mjpeg_clamp_dc(buffer[0]);
                 }
             }
         }
@@ -1206,12 +1217,12 @@ public:
                         aan_fdct8x8( src_ptr, buffer, src_step, fdct_qtab[is_chroma] );
 
                         j = is_chroma + (i > luma_count);
-                        val = buffer[0] - dc_pred[j];
+                        const int dc = mjpeg_clamp_dc(buffer[0]);
+                        val = dc - dc_pred[j];
+                        dc_pred[j] = dc;
 
                         {
-                            int cat = mjpeg_clamp_category(val, mjpeg_coeff_category(val, cat_table), 11);
-                            // Decoder predictor is the previous DC plus the difference actually written.
-                            dc_pred[j] += val;
+                            int cat = mjpeg_coeff_category(val, cat_table);
                             output_buffer.put_val_bits(cat, huff_dc_tab[is_chroma],
                                                        (unsigned)(val - (val < 0 ? 1 : 0)), cat);
                         }
