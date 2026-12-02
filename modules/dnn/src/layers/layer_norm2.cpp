@@ -137,14 +137,10 @@ public:
 
         if (outputs.size() >= 2)
         {
-            Mat mean = outputs[1];
-            Mat invStdDev = outputs.size() >= 3 ? outputs[2] : Mat();
-            if (mean.empty() && !invStdDev.empty())
-                mean.create(invStdDev.dims, invStdDev.size.p, invStdDev.type());
-            else if (invStdDev.empty() && !mean.empty())
-                invStdDev.create(mean.dims, mean.size.p, mean.type());
-            if (!mean.empty() && !invStdDev.empty())
-                fastNormMeanInvStdDev(input, mean, invStdDev, epsilon, (size_t)axis_);
+            Mat& mean = outputs[1];
+            Mat scratch = outputs.size() >= 3 ? Mat() : Mat(mean.shape(), mean.type());
+            Mat& invStdDev = outputs.size() >= 3 ? outputs[2] : scratch;
+            fastNormMeanInvStdDev(input, mean, invStdDev, epsilon, (size_t)axis_);
         }
 
         if ((int)inputs.size() + (int)blobs.size() >= 3)

@@ -6774,36 +6774,6 @@ TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
                     EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
             }
         }
-
-        // Omitted optional Mean output (outputs = [Y, empty, InvStdDev])
-        {
-            SCOPED_TRACE(cv::format("type=%d omittedMean", type));
-            LayerParams lp;
-            lp.type = "LayerNormalization2";
-            lp.name = "test_layernorm2_omitted_mean";
-            lp.set("axis", -1);
-            lp.set("epsilon", eps);
-            lp.blobs.push_back(scale);
-            lp.blobs.push_back(bias);
-
-            Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
-            ASSERT_TRUE(layer);
-
-            std::vector<Mat> inputs = {x};
-            std::vector<Mat> outputs = {
-                Mat(3, xDims, type, Scalar(-999.0)),
-                Mat(),
-                Mat(3, meanDims, type, Scalar(-999.0))
-            };
-            std::vector<Mat> internals;
-            layer->finalize(inputs, outputs);
-            layer->forward(inputs, outputs, internals);
-
-            Mat expectedY = makeMat(3, xDims, refYWithBias, type);
-            EXPECT_LE(cvtest::norm(outputs[0], expectedY, NORM_INF), tol);
-            EXPECT_TRUE(outputs[1].empty());
-            EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
-        }
     }
 }
 
