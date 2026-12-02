@@ -109,6 +109,44 @@ TEST(Imgproc_Hist_Calc, badarg)
     EXPECT_NO_THROW(cv::calcBackProject(&img, 1, channels, hist, backProj, NULL, 1, true));
 }
 
+// A negative number of bins used to crash on 5.x: Mat::create did not reject a negative size, so the histogram
+// had no memory behind it and calcHist then wrote into it.
+TEST(Imgproc_Hist_Calc, regression_negative_hist_size)
+{
+    const int channels[] = {0, 1};
+    float range[] = {0, 256};
+    const float* ranges[] = {range, range};
+    Mat img = cv::Mat::zeros(16, 16, CV_8UC1);
+    const Mat images[] = {img, img};
+    Mat mask(16, 16, CV_8UC1, Scalar(255));
+    Mat hist;
+
+    const int bad1d[][1] = { {-1}, {-2}, {-5} };
+    for (size_t i = 0; i < sizeof(bad1d) / sizeof(bad1d[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("1D, %d bins", bad1d[i][0]));
+        EXPECT_THROW(cv::calcHist(images, 1, channels, noArray(), hist, 1, bad1d[i], ranges, true), cv::Exception);
+        EXPECT_THROW(cv::calcHist(images, 1, channels, mask, hist, 1, bad1d[i], ranges, true), cv::Exception);
+    }
+    const int bad2d[][2] = { {-1, 8}, {8, -1}, {-3, -3} };
+    for (size_t i = 0; i < sizeof(bad2d) / sizeof(bad2d[0]); i++)
+    {
+        SCOPED_TRACE(cv::format("2D, %d x %d bins", bad2d[i][0], bad2d[i][1]));
+        EXPECT_THROW(cv::calcHist(images, 2, channels, noArray(), hist, 2, bad2d[i], ranges, true), cv::Exception);
+    }
+
+    // normal calls still work afterwards
+    const int good1d[] = {8};
+    const int good2d[] = {8, 8};
+    EXPECT_NO_THROW(cv::calcHist(images, 1, channels, noArray(), hist, 1, good1d, ranges, true));
+    EXPECT_EQ(8, (int)hist.total());
+    EXPECT_EQ(256, cvRound(cv::sum(hist)[0]));
+    EXPECT_NO_THROW(cv::calcHist(images, 2, channels, noArray(), hist, 2, good2d, ranges, true));
+    EXPECT_EQ(2, hist.dims);
+    EXPECT_EQ(64, (int)hist.total());
+    EXPECT_EQ(256, cvRound(cv::sum(hist)[0]));
+}
+
 TEST(Imgproc_Hist_Calc, IPP_ranges_with_equal_exponent_21595)
 {
     const int channels[] = { 0 };
