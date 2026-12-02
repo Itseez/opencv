@@ -7,8 +7,10 @@
 #include "opencv2/core/utils/logger.hpp"
 
 #include <opencv2/core/utils/fp_control_utils.hpp>
+#include <opencv2/core/utils/instrumentation.hpp>
 
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 
 namespace opencv_test { namespace {
@@ -399,6 +401,83 @@ TEST_P(Core_Parallel_IndexCoverage, every_index_exactly_once)
 // exercise the shrinking-chunk claim loop.
 INSTANTIATE_TEST_CASE_P(/**/, Core_Parallel_IndexCoverage,
     testing::Values(1, 2, 4, 8, 16, 17, 32, 64, 100, 300, 100000));
+
+// See https://github.com/opencv/opencv/issues/25315
+#ifndef OPENCV_DISABLE_THREAD_SUPPORT
+struct ScopedInstrumentation
+{
+    bool prev;
+    explicit ScopedInstrumentation(bool enable) : prev(cv::instr::useInstrumentation())
+    {
+        cv::instr::setUseInstrumentation(enable);
+    }
+    ~ScopedInstrumentation() { cv::instr::setUseInstrumentation(prev); }
+};
+
+TEST(Core_Parallel, parallel_for_from_std_thread)
+{
+    // Ensure instrumentation state is initialized on the calling thread first
+    // so spawned worker threads start with a fresh TLS entry (pCurrentNode == NULL).
+    std::vector<int> mainHits(64, 0);
+    parallel_for_(cv::Range(0, (int)mainHits.size()), CountingParallelLoopBody(mainHits));
+
+    auto runInThread = []() {
+        std::vector<int> hits(64, 0);
+        parallel_for_(cv::Range(0, (int)hits.size()), CountingParallelLoopBody(hits));
+        for (size_t i = 0; i < hits.size(); ++i)
+            EXPECT_EQ(1, hits[i]);
+    };
+
+    // Case 1: default instrumentation state (useInstrumentation == false)
+    {
+        std::thread worker(runInThread);
+        worker.join();
+    }
+
+    // Case 2: instrumentation enabled (useInstrumentation == true)
+    {
+        ScopedInstrumentation guard(true);
+        std::thread worker(runInThread);
+        worker.join();
+    }
+}
+
+#ifdef ENABLE_INSTRUMENTATION
+TEST(Core_Instrumentation, fun_meta_error_from_std_thread)
+{
+    // Ensure main thread initializes InstrStruct so worker thread has pCurrentNode == NULL.
+    cv::instr::getTrace();
+
+    ScopedInstrumentation guard(true);
+
+    std::thread worker([]() {
+        volatile bool shouldThrow = true;
+
+        auto failingFunc = [](int v) -> int { return v; };
+        int rc = CV_INSTRUMENT_FUN_RT_META(cv::instr::TYPE_FUN, cv::instr::IMPL_PLAIN, instrStatus < 0, failingFunc, -1);
+        EXPECT_EQ(-1, rc);
+
+        auto throwingRtFunc = [](bool doThrow) -> int {
+            if (doThrow)
+                throw std::runtime_error("rt");
+            return 0;
+        };
+        EXPECT_THROW(
+            CV_INSTRUMENT_FUN_RT_META(cv::instr::TYPE_FUN, cv::instr::IMPL_PLAIN, instrStatus < 0, throwingRtFunc, shouldThrow),
+            std::runtime_error);
+
+        auto throwingRvFunc = [](bool doThrow) {
+            if (doThrow)
+                throw std::runtime_error("rv");
+        };
+        EXPECT_THROW(
+            CV_INSTRUMENT_FUN_RV_META(cv::instr::TYPE_FUN, cv::instr::IMPL_PLAIN, throwingRvFunc, shouldThrow),
+            std::runtime_error);
+    });
+    worker.join();
+}
+#endif
+#endif // !OPENCV_DISABLE_THREAD_SUPPORT
 
 TEST(Core_Version, consistency)
 {

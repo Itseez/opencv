@@ -228,8 +228,11 @@ namespace {
         void finalize()
         {
 #ifdef ENABLE_INSTRUMENTATION
-            for(size_t i = 0; i < pThreadRoot->m_childs.size(); i++)
-                SyncNodes(pThreadRoot->m_childs[i]);
+            if (pThreadRoot)
+            {
+                for(size_t i = 0; i < pThreadRoot->m_childs.size(); i++)
+                    SyncNodes(pThreadRoot->m_childs[i]);
+            }
 #endif
             if (is_rng_used)
             {
