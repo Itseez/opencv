@@ -59,75 +59,70 @@ if __name__ == "__main__":
             if fname not in seen and not seen.add(fname):
                 files.append(fname)
 
-            file = os.path.abspath(fname)
-            if not os.path.isfile(file):
-                sys.stderr.write("IOError reading \"" + file + "\" - " + str(err) + os.linesep)
-                parser.print_help()
-                exit(0)
+    for file in files:
+        fname = os.path.basename(file)
+        find_module_name = re.search(r'([^_]*)', fname)
+        module_name = find_module_name.group(0)
 
-            fname = os.path.basename(fname)
-            find_module_name = re.search(r'([^_]*)', fname)
-            module_name = find_module_name.group(0)
+        test_sets = []
+        try:
+            tests = testlog_parser.parseLogFile(file)
+            if tests:
+                test_sets.append((os.path.basename(file), tests))
+        except IOError as err:
+            sys.stderr.write("IOError reading \"" + file + "\" - " + str(err) + os.linesep)
+        except xml.parsers.expat.ExpatError as err:
+            sys.stderr.write("ExpatError reading \"" + file + "\" - " + str(err) + os.linesep)
 
-            test_sets = []
-            try:
-                tests = testlog_parser.parseLogFile(file)
-                if tests:
-                    test_sets.append((os.path.basename(file), tests))
-            except IOError as err:
-                sys.stderr.write("IOError reading \"" + file + "\" - " + str(err) + os.linesep)
-            except xml.parsers.expat.ExpatError as err:
-                sys.stderr.write("ExpatError reading \"" + file + "\" - " + str(err) + os.linesep)
+        if not test_sets:
+            continue
 
-            if not test_sets:
-                continue
+        # find matches
+        setsCount = len(test_sets)
+        test_cases = {}
 
-            # find matches
-            setsCount = len(test_sets)
-            test_cases = {}
+        name_extractor = lambda name: str(name)
 
-            name_extractor = lambda name: str(name)
+        for i in range(setsCount):
+            for case in test_sets[i][1]:
+                name = name_extractor(case)
+                if name not in test_cases:
+                    test_cases[name] = [None] * setsCount
+                test_cases[name][i] = case
+
+        prevGroupName = None
+        suit_time = 0
+        suit_num = 0
+        fails_num = 0
+        for name in sorted(test_cases.keys(), key=alphanum_keyselector):
+            cases = test_cases[name]
+
+            groupName = next(c for c in cases if c).shortName()
+            if groupName != prevGroupName:
+                if prevGroupName != None:
+                    suit_time = suit_time/60 #from seconds to minutes
+                    testsuits.append({'module': module_name, 'name': prevGroupName, \
+                        'time': suit_time, 'num': suit_num, 'failed': fails_num})
+                    overall_time += suit_time
+                    suit_time = 0
+                    suit_num = 0
+                    fails_num = 0
+                prevGroupName = groupName
 
             for i in range(setsCount):
-                for case in test_sets[i][1]:
-                    name = name_extractor(case)
-                    if name not in test_cases:
-                        test_cases[name] = [None] * setsCount
-                    test_cases[name][i] = case
+                case = cases[i]
+                if not case is None:
+                    suit_num += 1
+                    if case.get('status') == 'run':
+                        suit_time += case.get('time')
+                    if case.get('status') == 'failed':
+                        fails_num += 1
 
-            prevGroupName = None
-            suit_time = 0
-            suit_num = 0
-            fails_num = 0
-            for name in sorted(test_cases.keys(), key=alphanum_keyselector):
-                cases = test_cases[name]
-
-                groupName = next(c for c in cases if c).shortName()
-                if groupName != prevGroupName:
-                    if prevGroupName != None:
-                        suit_time = suit_time/60 #from seconds to minutes
-                        testsuits.append({'module': module_name, 'name': prevGroupName, \
-                            'time': suit_time, 'num': suit_num, 'failed': fails_num})
-                        overall_time += suit_time
-                        suit_time = 0
-                        suit_num = 0
-                        fails_num = 0
-                    prevGroupName = groupName
-
-                for i in range(setsCount):
-                    case = cases[i]
-                    if not case is None:
-                        suit_num += 1
-                        if case.get('status') == 'run':
-                            suit_time += case.get('time')
-                        if case.get('status') == 'failed':
-                            fails_num += 1
-
-            # last testsuit processing
-            suit_time = suit_time/60
-            testsuits.append({'module': module_name, 'name': prevGroupName, \
-                'time': suit_time, 'num': suit_num, 'failed': fails_num})
-            overall_time += suit_time
+        # last testsuit processing
+        suit_time = suit_time/60
+        testsuits.append({'module': module_name, 'name': prevGroupName, \
+            'time': suit_time, 'num': suit_num, 'failed': fails_num})
+        overall_time += suit_time
 
     if len(testsuits)==0:
         exit(0)
