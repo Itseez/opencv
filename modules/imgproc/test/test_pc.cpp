@@ -122,6 +122,50 @@ TEST(Imgproc_PhaseCorrelatorTest, accuracy_1d_odd_fft) {
     ASSERT_NEAR(phaseShift.x, (double)xShift, 1.);
 }
 
+// A column vector and its transpose must describe the same 1D shift.
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_PhaseCorrelatorTest_Column;
+
+TEST_P(Imgproc_PhaseCorrelatorTest_Column, column_vector_shift)
+{
+    const int length = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    const int shifts[] = {-3, 0, 3};
+    for (int expected : shifts)
+    {
+        SCOPED_TRACE(expected);
+        Mat first = Mat::zeros(length, 1, type);
+        Mat second = Mat::zeros(length, 1, type);
+        first.row(6).setTo(1);
+        second.row(6 + expected).setTo(1);
+        double columnResponse = 0, rowResponse = 0;
+        const Point2d columnShift = phaseCorrelate(first, second, noArray(), &columnResponse);
+        const Point2d rowShift = phaseCorrelate(first.t(), second.t(), noArray(), &rowResponse);
+        EXPECT_NEAR(0.0, columnShift.x, 1e-5);
+        EXPECT_NEAR(static_cast<double>(expected), columnShift.y, 1e-5);
+        EXPECT_NEAR(rowShift.x, columnShift.y, 1e-5);
+        EXPECT_NEAR(rowShift.y, columnShift.x, 1e-5);
+        EXPECT_NEAR(1.0, columnResponse, 1e-5);
+        EXPECT_NEAR(rowResponse, columnResponse, 1e-5);
+
+        Mat parent1(length, 3, type, Scalar::all(0));
+        Mat parent2(length, 3, type, Scalar::all(0));
+        Mat firstColumn = parent1.col(1);
+        Mat secondColumn = parent2.col(1);
+        ASSERT_FALSE(firstColumn.isContinuous());
+        ASSERT_FALSE(secondColumn.isContinuous());
+        first.copyTo(firstColumn);
+        second.copyTo(secondColumn);
+        double stridedResponse = 0;
+        const Point2d stridedShift = phaseCorrelate(firstColumn, secondColumn, noArray(), &stridedResponse);
+        EXPECT_NEAR(columnShift.x, stridedShift.x, 1e-5);
+        EXPECT_NEAR(columnShift.y, stridedShift.y, 1e-5);
+        EXPECT_NEAR(columnResponse, stridedResponse, 1e-5);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(FFTSize, Imgproc_PhaseCorrelatorTest_Column,
+    testing::Combine(testing::Values(15, 16, 17), testing::Values(CV_32F, CV_64F)));
+
 typedef testing::TestWithParam<int> Imgproc_PhaseCorrelatorTest_Types;
 
 TEST_P(Imgproc_PhaseCorrelatorTest_Types, roi_padding_isolated)

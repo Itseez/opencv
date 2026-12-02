@@ -377,18 +377,17 @@ static void fftShift(InputOutputArray _out)
 
     if(is_1d)
     {
-        int is_odd = (xMid > 0 && out.cols % 2 == 1) || (yMid > 0 && out.rows % 2 == 1);
-        xMid = xMid + yMid;
+        const int length = out.cols == 1 ? out.rows : out.cols;
+        const int mid = length / 2;
+        const int firstLength = length - mid;
 
         for(size_t i = 0; i < planes.size(); i++)
         {
+            Mat row = planes[i].reshape(0, 1);
             Mat tmp;
-            Mat half0(planes[i], Rect(0, 0, xMid + is_odd, 1));
-            Mat half1(planes[i], Rect(xMid + is_odd, 0, xMid, 1));
-
-            half0.copyTo(tmp);
-            half1.copyTo(planes[i](Rect(0, 0, xMid, 1)));
-            tmp.copyTo(planes[i](Rect(xMid, 0, xMid + is_odd, 1)));
+            row.colRange(0, firstLength).copyTo(tmp);
+            row.colRange(firstLength, length).copyTo(row.colRange(0, mid));
+            tmp.copyTo(row.colRange(mid, length));
         }
     }
     else
