@@ -32,7 +32,7 @@ jobs:
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-U20-OpenVINO.yaml@main
 
   Ubuntu2004-x64-CUDA:
-    if: "${{ contains(github.event.pull_request.labels.*.name, 'category: dnn') }} || ${{ contains(github.event.pull_request.labels.*.name, 'category: dnn (onnx)') }}"
+    if: "${{ contains(github.event.pull_request.labels.*.name, 'category: dnn') || contains(github.event.pull_request.labels.*.name, 'category: dnn (onnx)') || contains(github.event.pull_request.labels.*.name, 'category: gpu/cuda (contrib)') }}"
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-U20-Cuda.yaml@main
 
 # Vulkan configuration disabled as Vulkan backend for DNN does not support int/int64 for now
