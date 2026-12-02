@@ -52,6 +52,15 @@ int ipp_hal_minMaxIdxMaskStep(const uchar* src_data, size_t src_step, int width,
 #define IPP_DISABLE_NORM_L1_32F_C3CMR  1
 #define IPP_DISABLE_NORM_L2_32F_C3CMR  1
 
+// Same mask buffer over-read, in the masked 16u L1/L2 norm primitives
+// (ippiNorm_L1/L2_16u_C1MR/C3CMR and the matching ippiNormRel_*/ippiNormDiff_*
+// functions in norm_ipp.cpp): unlike the 32f case above, this one is not
+// narrower to a single IPP code path, it reproduces on both AVX2 and AVX-512
+#define IPP_DISABLE_NORM_L1_16U_C1MR   1
+#define IPP_DISABLE_NORM_L2_16U_C1MR   1
+#define IPP_DISABLE_NORM_L1_16U_C3CMR  1
+#define IPP_DISABLE_NORM_L2_16U_C3CMR  1
+
 int ipp_hal_norm(const uchar* src, size_t src_step, const uchar* mask, size_t mask_step,
                  int width, int height, int type, int norm_type, double* result);
 
