@@ -6679,4 +6679,104 @@ TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
     EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
 }
 
+TEST(Layer_Test_Gather2, Int64IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "Gather2";
+    lp.name = "test_gather2";
+    lp.set("axis", 0);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {10.f, 20.f, 30.f, 40.f, 50.f, 60.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, 0, -1, 1};
+        int64_t idx64Vals[] = {-3, 0, -1, 1};
+        float expectedVals[] = {10.f, 20.f, 10.f, 20.f, 50.f, 60.f, 30.f, 40.f};
+        Mat expected(4, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(1, 4, CV_32S, idx32Vals)
+                                          : Mat(1, 4, CV_64S, idx64Vals);
+            int idxShape[] = {4};
+            idx = idx.reshape(1, 1, idxShape);
+            std::vector<Mat> inputs = {data, idx}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    // Out-of-range int64 indices, including values that wrap to 0 or -1 when truncated to int32
+    const int64_t oob64[] = {
+        3,
+        -4,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_64S);
+        idx.at<int64_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-range int32 indices
+    for (int32_t badIdx : {3, -4, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_32S);
+        idx.at<int32_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Multi-slice gather along axis=1 (verifies outer slices and negative indices)
+    {
+        LayerParams lp1;
+        lp1.type = "Gather2";
+        lp1.name = "test_gather2_axis1";
+        lp1.set("axis", 1);
+        Ptr<Layer> layer1 = LayerFactory::createLayerInstance(lp1.type, lp1);
+        ASSERT_TRUE(layer1);
+
+        int idxShape[] = {2};
+        int64_t idxVals[] = {-1, 0};
+        Mat idx(1, idxShape, CV_64S, idxVals);
+        float expectedVals[] = {20.f, 10.f, 40.f, 30.f, 60.f, 50.f};
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        runLayer(layer1, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, 2, CV_32F, expectedVals), NORM_INF));
+    }
+}
+
 }} // namespace
