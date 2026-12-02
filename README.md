@@ -20,7 +20,7 @@ Please read the [contribution guidelines](https://github.com/opencv/opencv/wiki/
 #### Summary of the guidelines:
 
 * One pull request per issue;
-* Choose the right base branch;
+* Choose the right base branch: all new work goes to `5.x`, while `4.x` accepts only bug fixes and other minor fixes;
 * Include tests and documentation;
 * Clean up "oops" commits before submitting;
 * Follow the [coding style guide](https://github.com/opencv/opencv/wiki/Coding_Style_Guide).
