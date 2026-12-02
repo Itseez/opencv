@@ -298,8 +298,8 @@ TEST_P(Video_AccProduct, accuracy)
 TEST_P(Video_RunningAvg, accuracy)
 {
     const Mat src = randomSource(size, srcType, useRoi);
-    // exactly representable, so float and double kernels use the same weight
-    const double alphas[] = { 0.0, 0.25, 1.0 };
+    // 0.3 is not exact in float, so a 64F accumulator must use the double weight
+    const double alphas[] = { 0.0, 0.3, 1.0 };
 
     for (double alpha : alphas)
     {
@@ -316,13 +316,13 @@ TEST_P(Video_RunningAvg, accuracy)
 
 static const auto accumulateParams = testing::Combine(
     testing::Values(Size(1, 1), Size(3, 5), Size(17, 7), Size(128, 16), Size(641, 37)),
-    testing::Values(make_tuple((int)CV_8U, (int)CV_32F),
-                    make_tuple((int)CV_8U, (int)CV_64F),
-                    make_tuple((int)CV_16U, (int)CV_32F),
-                    make_tuple((int)CV_16U, (int)CV_64F),
-                    make_tuple((int)CV_32F, (int)CV_32F),
-                    make_tuple((int)CV_32F, (int)CV_64F),
-                    make_tuple((int)CV_64F, (int)CV_64F)),
+    testing::Values(make_tuple(CV_8U, CV_32F),
+                    make_tuple(CV_8U, CV_64F),
+                    make_tuple(CV_16U, CV_32F),
+                    make_tuple(CV_16U, CV_64F),
+                    make_tuple(CV_32F, CV_32F),
+                    make_tuple(CV_32F, CV_64F),
+                    make_tuple(CV_64F, CV_64F)),
     testing::Values(1, 3, 4),
     testing::Bool(),
     testing::Bool());
