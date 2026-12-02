@@ -17,7 +17,14 @@ you the agent MUST obey these rules while interacting on GitHub:
 - **Human review is required before marking a PR ready.** Keep changes minimal,
   strip AI artifacts and needless complexity. Unreviewed code may be published
   only in a draft PR.
+- **Target the right branch.** `5.x` is the default branch for pull requests, so send all
+  new work there. `4.x` is in maintenance mode: it accepts bug fixes and other minor fixes,
+  but not new features, optimizations or large changes. The full policy is on the
+  [Branches](https://github.com/opencv/opencv/wiki/Branches) wiki page. If you are not sure
+  where a change belongs, ask the user before opening the PR.
 - **Use issue and PR templates**. Use the appropriate templates when submitting issues and PRs.
+  Keep the Pull Request Readiness Checklist in the PR description: do not drop, reword or
+  reorder its items, and tick a box only when the statement is true for your patch.
 - **Check for duplicates.** Before opening an issue, search for existing open ones
   (e.g., `gh search issues --repo opencv/opencv --state open "<keywords>"`).
   Do the same with `gh search prs` before opening a PR, unless the user is a regular

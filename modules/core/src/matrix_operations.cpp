@@ -844,18 +844,38 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 
+    const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
+        (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
+        (dim == 0 ? src.rows : src.cols) > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128);
+
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
         if( sdepth < CV_32S && ddepth < CV_32S )
-        {
-            temp.create(dst.rows, dst.cols, CV_32SC(cn));
             ddepth = CV_32S;
-        }
+        else if( wideSum )
+            ddepth = CV_64F; // Scale the sum before rounding to the output depth.
+        if( ddepth != dst.depth() )
+            temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
 
     ReduceFunc func = 0;
-    if( dim == 0 )
+    // Keep the int kernels unless the reduction length permits overflow.
+    if (wideSum)
+    {
+        if (ddepth == CV_32F)
+        {
+            if (sdepth == CV_8U)
+                func = dim == 0 ? reduceR_<uchar, float, OpAdd<double> > : reduceC_<uchar, float, OpAdd<double> >;
+            else
+                func = dim == 0 ? reduceR_<schar, float, OpAdd<double> > : reduceC_<schar, float, OpAdd<double> >;
+        }
+        else if (sdepth == CV_8U)
+            func = dim == 0 ? reduceR_<uchar, double, OpAdd<double> > : reduceC_<uchar, double, OpAdd<double> >;
+        else
+            func = dim == 0 ? reduceR_<schar, double, OpAdd<double> > : reduceC_<schar, double, OpAdd<double> >;
+    }
+    else if( dim == 0 )
     {
         if( op == REDUCE_SUM )
         {
