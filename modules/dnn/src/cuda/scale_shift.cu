@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 
 using namespace cv::dnn::cuda4dnn::csl;
@@ -28,30 +27,13 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        template <class T, std::size_t N>
-        __global__ void biasN_vec(Span<T> output, View<T> input, fast_divmod inner_dm, fast_divmod bias_dm, View<T> bias) {
-            using vector_type = get_vector_type_t<T, N>;
-
-            auto output_vPtr = vector_type::get_pointer(output.data());
-            auto input_vPtr = vector_type::get_pointer(input.data());
-
-            const int nvec = static_cast<int>(output.size() / vector_type::size());
-            for (int i : grid_stride_range(nvec)) {
-                const int bias_idx = bias_dm.mod(inner_dm.div(i));
-                const T bval = bias[bias_idx];
-
-                vector_type vec;
-                v_load(vec, input_vPtr[i]);
-#pragma unroll
-                for (int j = 0; j < static_cast<int>(N); j++)
-                    vec.data[j] = vec.data[j] + bval;
-                v_store(output_vPtr[i], vec);
-            }
-        }
-
-        template <class T, std::size_t N>
-        __global__ void scaleN_vec(Span<T> output, View<T> input, fast_divmod inner_dm, fast_divmod w_dm, View<T> weights)
+        template <class T, std::size_t N, bool HasWeights, bool HasBias>
+        __global__ void scale_shift_vec(
+            Span<T> output, View<T> input,
+            fast_divmod inner_dm, fast_divmod param_dm,
+            const T* weights, const T* bias)
         {
+            static_assert(HasWeights || HasBias, "scale_shift_vec requires weights or bias");
             using vector_type = get_vector_type_t<T, N>;
 
             auto output_vPtr = vector_type::get_pointer(output.data());
@@ -59,14 +41,26 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
             const int nvec = static_cast<int>(output.size() / vector_type::size());
             for (int i : grid_stride_range(nvec)) {
-                const int scale_idx = w_dm.mod(inner_dm.div(i));
-                const T wval = weights[scale_idx];
-
+                const int param_idx = param_dm.mod(inner_dm.div(i));
                 vector_type vec;
                 v_load(vec, input_vPtr[i]);
+                if (HasWeights && HasBias) {
+                    const T wval = weights[param_idx];
+                    const T bval = bias[param_idx];
 #pragma unroll
-                for (int j = 0; j < static_cast<int>(N); j++)
-                    vec.data[j] = vec.data[j] * wval;
+                    for (int j = 0; j < static_cast<int>(N); j++)
+                        vec.data[j] = vec.data[j] * wval + bval;
+                } else if (HasWeights) {
+                    const T wval = weights[param_idx];
+#pragma unroll
+                    for (int j = 0; j < static_cast<int>(N); j++)
+                        vec.data[j] = vec.data[j] * wval;
+                } else {
+                    const T bval = bias[param_idx];
+#pragma unroll
+                    for (int j = 0; j < static_cast<int>(N); j++)
+                        vec.data[j] = vec.data[j] + bval;
+                }
                 v_store(output_vPtr[i], vec);
             }
         }
@@ -84,29 +78,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 v_load(vec, input_vPtr[i]);
                 for (int j = 0; j < vec.size(); j++)
                     vec.data[j] = alpha * vec.data[j] + beta;
-                v_store(output_vPtr[i], vec);
-            }
-        }
-
-        template <class T, std::size_t N>
-        __global__ void scaleN_with_biasN_vec(Span<T> output, View<T> input, fast_divmod inner_dm, fast_divmod w_dm, View<T> weights, View<T> bias)
-        {
-            using vector_type = get_vector_type_t<T, N>;
-
-            auto output_vPtr = vector_type::get_pointer(output.data());
-            auto input_vPtr = vector_type::get_pointer(input.data());
-
-            const int nvec = static_cast<int>(output.size() / vector_type::size());
-            for (int i : grid_stride_range(nvec)) {
-                const int scale_idx = w_dm.mod(inner_dm.div(i));
-                const T wval = weights[scale_idx];
-                const T bval = bias[scale_idx];
-
-                vector_type vec;
-                v_load(vec, input_vPtr[i]);
-#pragma unroll
-                for (int j = 0; j < static_cast<int>(N); j++)
-                    vec.data[j] = vec.data[j] * wval + bval;
                 v_store(output_vPtr[i], vec);
             }
         }
@@ -130,7 +101,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const auto* in_v = reinterpret_cast<const vector_type*>(input);
             auto* out_v = reinterpret_cast<vector_type*>(output);
             for (int r = blockIdx.y; r < rows; r += gridDim.y) {
-                const std::int64_t idx = static_cast<std::int64_t>(r) * cols_vec + vc;
+                const int idx = r * cols_vec + vc;
                 vector_type vec;
                 v_load(vec, in_v[idx]);
 #pragma unroll
@@ -195,18 +166,46 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         return true;
     }
 
-    template <class T, std::size_t N> static
-    void launch_biasN_vec_kernel(const Stream& stream, Span<T> output, View<T> input, std::size_t inner_size, View<T> bias){
+    template <class T, std::size_t N, bool HasWeights, bool HasBias> static
+    void launch_scale_shift_vec(
+        const Stream& stream, Span<T> output, View<T> input,
+        std::size_t inner_size, View<T> weights, View<T> bias)
+    {
+        const std::size_t param_size = HasWeights ? weights.size() : bias.size();
         CV_Assert(is_fully_aligned<T>(output, N));
         CV_Assert(is_fully_aligned<T>(input, N));
         CV_Assert(inner_size % N == 0);
         CV_Assert(inner_size / N <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+        CV_Assert(param_size > 0 && param_size <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
-        auto kernel = raw::biasN_vec<T, N>;
+        auto kernel = raw::scale_shift_vec<T, N, HasWeights, HasBias>;
         auto policy = make_policy(kernel, output.size() / N, 0, stream);
         launch_kernel(kernel, policy, output, input,
                       fast_divmod(static_cast<int>(inner_size / N)),
-                      fast_divmod(static_cast<int>(bias.size())), bias);
+                      fast_divmod(static_cast<int>(param_size)),
+                      HasWeights ? weights.data().get() : nullptr,
+                      HasBias ? bias.data().get() : nullptr);
+    }
+
+    template <class T, bool HasWeights, bool HasBias> static
+    void launch_scale_shift(
+        const Stream& stream, TensorSpan<T> output, TensorView<T> input,
+        std::size_t inner_size, View<T> weights, View<T> bias)
+    {
+        CV_Assert(is_shape_same(input, output));
+        CV_Assert(inner_size > 0);
+        CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+
+        if (try_launch_scale_shift_inner1<T, HasWeights, HasBias>(stream, output, input, inner_size, weights, bias))
+            return;
+
+        if (is_fully_aligned<T>(output, 4) && is_fully_aligned<T>(input, 4) && inner_size % 4 == 0) {
+            launch_scale_shift_vec<T, 4, HasWeights, HasBias>(stream, output, input, inner_size, weights, bias);
+        } else if (is_fully_aligned<T>(output, 2) && is_fully_aligned<T>(input, 2) && inner_size % 2 == 0) {
+            launch_scale_shift_vec<T, 2, HasWeights, HasBias>(stream, output, input, inner_size, weights, bias);
+        } else {
+            launch_scale_shift_vec<T, 1, HasWeights, HasBias>(stream, output, input, inner_size, weights, bias);
+        }
     }
 
     template <class T>
@@ -216,40 +215,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         TensorView<T> input, std::size_t inner_size,
         TensorView<T> bias)
     {
-        CV_Assert(is_shape_same(input, output));
-        CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-        if (output.size() == 0) return;
-
-        if (try_launch_scale_shift_inner1<T, false, true>(stream, output, input, inner_size, View<T>(), bias))
-            return;
-
-        if (is_fully_aligned<T>(output, 4) && is_fully_aligned<T>(input, 4) && inner_size % 4 == 0) {
-            launch_biasN_vec_kernel<T, 4>(stream, output, input, inner_size, bias);
-        } else if (is_fully_aligned<T>(output, 2) && is_fully_aligned<T>(input, 2) && inner_size % 2 == 0) {
-            launch_biasN_vec_kernel<T, 2>(stream, output, input, inner_size, bias);
-        } else {
-            launch_biasN_vec_kernel<T, 1>(stream, output, input, inner_size, bias);
-        }
+        launch_scale_shift<T, false, true>(stream, output, input, inner_size, View<T>(), bias);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
     template void biasN<__half>(const Stream&, TensorSpan<__half>, TensorView<__half>, std::size_t, TensorView<__half>);
 #endif
     template void biasN<float>(const Stream&, TensorSpan<float>, TensorView<float>, std::size_t, TensorView<float>);
-
-    template <class T, std::size_t N> static
-    void launch_scaleN_vec_kernel(const Stream& stream, Span<T> output, View<T> input, std::size_t inner_size, View<T> weights) {
-        CV_Assert(is_fully_aligned<T>(output, N));
-        CV_Assert(is_fully_aligned<T>(input, N));
-        CV_Assert(inner_size % N == 0);
-        CV_Assert(inner_size / N <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-
-        auto kernel = raw::scaleN_vec<T, N>;
-        auto policy = make_policy(kernel, output.size() / N, 0, stream);
-        launch_kernel(kernel, policy, output, input,
-                      fast_divmod(static_cast<int>(inner_size / N)),
-                      fast_divmod(static_cast<int>(weights.size())), weights);
-    }
 
     template <class T>
     void scaleN(
@@ -258,20 +230,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         TensorView<T> input, std::size_t inner_size,
         TensorView<T> weights)
     {
-        CV_Assert(is_shape_same(input, output));
-        CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-        if (output.size() == 0) return;
-
-        if (try_launch_scale_shift_inner1<T, true, false>(stream, output, input, inner_size, weights, View<T>()))
-            return;
-
-        if (is_fully_aligned<T>(output, 4) && is_fully_aligned<T>(input, 4) && inner_size % 4 == 0) {
-            launch_scaleN_vec_kernel<T, 4>(stream, output, input, inner_size, weights);
-        } else if (is_fully_aligned<T>(output, 2) && is_fully_aligned<T>(input, 2) && inner_size % 2 == 0) {
-            launch_scaleN_vec_kernel<T, 2>(stream, output, input, inner_size, weights);
-        } else {
-            launch_scaleN_vec_kernel<T, 1>(stream, output, input, inner_size, weights);
-        }
+        launch_scale_shift<T, true, false>(stream, output, input, inner_size, weights, View<T>());
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
@@ -307,20 +266,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 #endif
     template void scale1_with_bias1<float>(const Stream&, Span<float>, View<float>, float, float);
 
-    template <class T, std::size_t N> static
-    void launch_scaleN_with_biasN_vec_kernel(const Stream& stream, Span<T> output, View<T> input, std::size_t inner_size, View<T> weights, View<T> bias) {
-        CV_Assert(is_fully_aligned<T>(output, N));
-        CV_Assert(is_fully_aligned<T>(input, N));
-        CV_Assert(inner_size % N == 0);
-        CV_Assert(inner_size / N <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-
-        auto kernel = raw::scaleN_with_biasN_vec<T, N>;
-        auto policy = make_policy(kernel, output.size() / N, 0, stream);
-        launch_kernel(kernel, policy, output, input,
-                      fast_divmod(static_cast<int>(inner_size / N)),
-                      fast_divmod(static_cast<int>(weights.size())), weights, bias);
-    }
-
     template <class T>
     void scaleN_with_biasN(
         const Stream& stream,
@@ -328,21 +273,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         TensorView<T> input, std::size_t inner_size,
         TensorView<T> weights, TensorView<T> bias)
     {
-        CV_Assert(is_shape_same(input, output));
         CV_Assert(weights.size() == bias.size());
-        CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
-        if (output.size() == 0) return;
-
-        if (try_launch_scale_shift_inner1<T, true, true>(stream, output, input, inner_size, weights, bias))
-            return;
-
-        if (is_fully_aligned<T>(output, 4) && is_fully_aligned<T>(input, 4) && inner_size % 4 == 0) {
-            launch_scaleN_with_biasN_vec_kernel<T, 4>(stream, output, input, inner_size, weights, bias);
-        } else if (is_fully_aligned<T>(output, 2) && is_fully_aligned<T>(input, 2) && inner_size % 2 == 0) {
-            launch_scaleN_with_biasN_vec_kernel<T, 2>(stream, output, input, inner_size, weights, bias);
-        } else {
-            launch_scaleN_with_biasN_vec_kernel<T, 1>(stream, output, input, inner_size, weights, bias);
-        }
+        launch_scale_shift<T, true, true>(stream, output, input, inner_size, weights, bias);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

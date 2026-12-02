@@ -33,29 +33,8 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        template <class T, std::size_t Rank>
-        __global__ void permute(
-            array<index_type, Rank> axis_order,
-            Span<T> output, array<fast_divmod, Rank> outStrides_dm,
-            View<T> input, array<size_type, Rank> inStrides)
-        {
-            const int n = static_cast<int>(input.size());
-            for (int i : grid_stride_range(n)) {
-                index_type oldPosition = 0;
-                int rem = i;
-#pragma unroll
-                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
-                    int coord = 0;
-                    outStrides_dm[j].divmod(rem, coord, rem);
-                    oldPosition += static_cast<index_type>(coord) * inStrides[axis_order[j]];
-                }
-                oldPosition += static_cast<index_type>(rem) * inStrides[axis_order[Rank - 1]];
-                output[i] = input[oldPosition];
-            }
-        }
-
         template <class T, std::size_t V, std::size_t Rank>
-        __global__ void permute_vec_last(
+        __global__ void permute(
             array<index_type, Rank> axis_order,
             T* output, array<fast_divmod, Rank> outStrides_dm,
             const T* input, array<size_type, Rank> inStrides,
@@ -73,7 +52,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                     outStrides_dm[j].divmod(rem, coord, rem);
                     oldPos += static_cast<index_type>(coord) * inStrides[axis_order[j]];
                 }
-                oldPos += static_cast<index_type>(rem); // last axis unpermuted, stride=1 in vec units
+                if (V == 1)
+                    oldPos += static_cast<index_type>(rem) * inStrides[axis_order[Rank - 1]];
+                else
+                    oldPos += static_cast<index_type>(rem); // last axis unpermuted, stride=1 in vec units
                 vec_t val;
                 v_load(val, in_v[oldPos]);
                 v_store(out_v[i], val);
@@ -132,6 +114,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template <class T> static
     void launch_transpose(const Stream& stream, Span<T> output, View<T> input, std::size_t batch, std::size_t in_width, std::size_t out_width)
     {
+        if (batch == 0 || in_width == 0 || out_width == 0)
+            return;
+
         /* Each block processes a TILE_SIZE x TILE_SIZE piece */
         constexpr int TILE_SIZE = 32;
 
@@ -143,14 +128,16 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         constexpr std::size_t max_blocks = 65535;
 
         const std::size_t num_tiles_y = (out_width + TILE_SIZE - 1) / TILE_SIZE;
-        dim3 grid_size((in_width + TILE_SIZE - 1) / TILE_SIZE,
-                       std::min(num_tiles_y, max_blocks),
-                       std::min(batch, max_blocks));
+        dim3 grid_size(static_cast<unsigned int>((in_width + TILE_SIZE - 1) / TILE_SIZE),
+                       static_cast<unsigned int>(std::min(num_tiles_y, max_blocks)),
+                       static_cast<unsigned int>(std::min(batch, max_blocks)));
         dim3 block_size(TILE_SIZE, TILE_SIZE / ROWS_PER_THREAD);
         auto policy = execution_policy(grid_size, block_size, stream);
 
         auto kernel = raw::transpose<T, TILE_SIZE, ROWS_PER_THREAD>;
-        launch_kernel(kernel, policy, output, input, batch, in_width, out_width, num_tiles_y);
+        launch_kernel(kernel, policy, output, input,
+                      static_cast<size_type>(batch), static_cast<size_type>(in_width),
+                      static_cast<size_type>(out_width), static_cast<size_type>(num_tiles_y));
     }
 
     template <class T>
@@ -166,6 +153,30 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void transpose(const Stream&, Span<int32_t>, View<int32_t>, std::size_t, std::size_t);
     template void transpose(const Stream&, Span<int64_t>, View<int64_t>, std::size_t, std::size_t);
 
+    template <class T, std::size_t V, std::size_t Rank> static
+    void launch_permute_vec(
+        const Stream& stream,
+        const std::vector<std::size_t>& order,
+        Span<T> output, const std::vector<std::size_t>& outStride,
+        View<T> input, const std::vector<std::size_t>& inStride)
+    {
+        array<index_type, Rank> order_k;
+        order_k.assign(std::begin(order), std::end(order));
+
+        array<fast_divmod, Rank> outDm;
+        array<size_type, Rank> inS_v;
+        for (std::size_t j = 0; j + 1 < Rank; ++j) {
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+            inS_v[j] = static_cast<size_type>(inStride[j] / V);
+        }
+        outDm[Rank - 1] = fast_divmod(1);
+        inS_v[Rank - 1] = static_cast<size_type>(inStride[Rank - 1]);
+        const int total_vecs = static_cast<int>(input.size() / V);
+        auto kernel = raw::permute<T, V, Rank>;
+        auto policy = make_policy(kernel, total_vecs, 0, stream);
+        launch_kernel(kernel, policy, order_k, output.data().get(), outDm, input.data().get(), inS_v, total_vecs);
+    }
+
     template <class T, std::size_t Rank> static
     void launch_permute_kernel(
         const Stream& stream,
@@ -177,46 +188,20 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(outStride.size() == Rank);
         CV_Assert(inStride.size() == Rank);
 
-        array<index_type, Rank> order_k;
-        order_k.assign(std::begin(order), std::end(order));
-
-        array<size_type, Rank> inStride_k;
-        inStride_k.assign(std::begin(inStride), std::end(inStride));
-
-        const std::size_t total_elems = input.size();
-
         // Vectorized fast path when the innermost axis is unpermuted (e.g. [B,S,N,D] <-> [B,N,S,D])
         if (order[Rank - 1] == Rank - 1) {
-            constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
-            const std::size_t last_dim = outStride[Rank - 2];
-            bool strides_div = (last_dim % V == 0);
-            for (std::size_t j = 0; j + 1 < Rank && strides_div; ++j) {
-                if (outStride[j] % V != 0 || inStride[j] % V != 0)
-                    strides_div = false;
+            constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+            bool vec_ok = is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
+            for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
+                if (outStride[j] % Vmax != 0 || inStride[j] % Vmax != 0)
+                    vec_ok = false;
             }
-            if (strides_div && is_fully_aligned<T>(output, V) && is_fully_aligned<T>(input, V)) {
-                array<fast_divmod, Rank> outDm;
-                array<size_type, Rank> inS_v;
-                for (std::size_t j = 0; j + 1 < Rank; ++j) {
-                    outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                    inS_v[j] = static_cast<size_type>(inStride[j] / V);
-                }
-                outDm[Rank - 1] = fast_divmod(1);
-                inS_v[Rank - 1] = 1;
-                const int total_vecs = static_cast<int>(total_elems / V);
-                auto kernel = raw::permute_vec_last<T, V, Rank>;
-                auto policy = make_policy(kernel, total_vecs, 0, stream);
-                launch_kernel(kernel, policy, order_k, output.data().get(), outDm, input.data().get(), inS_v, total_vecs);
+            if (vec_ok) {
+                launch_permute_vec<T, Vmax, Rank>(stream, order, output, outStride, input, inStride);
                 return;
             }
         }
-
-        array<fast_divmod, Rank> outDm;
-        for (std::size_t j = 0; j < Rank; ++j)
-            outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
-        auto kernel = raw::permute<T, Rank>;
-        auto policy = make_policy(kernel, total_elems, 0, stream);
-        launch_kernel(kernel, policy, order_k, output, outDm, input, inStride_k);
+        launch_permute_vec<T, 1, Rank>(stream, order, output, outStride, input, inStride);
     }
 
     GENERATE_KERNEL_DISPATCHER(permute_dispatcher, launch_permute_kernel);

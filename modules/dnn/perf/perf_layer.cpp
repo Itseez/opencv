@@ -225,6 +225,11 @@ PERF_TEST_P_(Layer_NaryEltwise, NHWC_H)
     test_layer({N, H, W, C}, {1, H, 1, 1}, "sum");
 }
 
+PERF_TEST_P_(Layer_NaryEltwise, Bcast3D_LastAxis)
+{
+    test_layer({8, 512, 768}, {1, 1, 768}, "add");
+}
+
 PERF_TEST_P_(Layer_Slice, YOLOv4_tiny_1)
 {
     const int inputShape[4] = {1, 64, 104, 104};
@@ -256,6 +261,55 @@ PERF_TEST_P_(Layer_Slice, FastNeuralStyle_eccv16)
     const int begin[] = {0, 0, 2, 2};
     const int end[] = {1, 128, 76, 96};
     test_slice<4>(inputShape, begin, end);
+}
+
+PERF_TEST_P_(Layer_Slice, Slice3D_Aligned)
+{
+    const int inputShape[3] = {8, 512, 520};
+    const int begin[] = {0, 0, 8};
+    const int end[] = {8, 512, 520};
+    test_slice<3>(inputShape, begin, end);
+}
+
+struct Layer_Permute : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    void test_permute(const MatShape& shape, const std::vector<int>& order)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        Mat input(shape, CV_32FC1);
+        randu(input, -1.f, 1.f);
+
+        Net net;
+        LayerParams lp;
+        lp.type = "Permute";
+        lp.name = "testLayer";
+        lp.set("order", DictValue::arrayInt<const int*>(order.data(), static_cast<int>(order.size())));
+        net.addLayerToPrev(lp.name, lp.type, lp);
+
+        net.setInput(input);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_GT(cv::norm(out, NORM_INF), 0);
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_Permute, Transpose4D_HeadSwap)
+{
+    test_permute(MatShape{8, 512, 12, 64}, {0, 2, 1, 3});
+}
+
+PERF_TEST_P_(Layer_Permute, Transpose3D_Batched)
+{
+    test_permute(MatShape{48, 256, 256}, {0, 2, 1});
 }
 
 using Layer_Scatter = TestBaseWithParam<tuple<std::vector<int>, std::string, int, tuple<Backend, Target>>>;
@@ -985,6 +1039,7 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
 
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 #ifdef HAVE_CUDA
 INSTANTIATE_TEST_CASE_P(CUDA, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_CUDA, DNN_TARGET_CUDA)));

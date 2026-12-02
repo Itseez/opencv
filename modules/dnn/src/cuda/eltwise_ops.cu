@@ -47,37 +47,8 @@ namespace raw {
         }
     }
 
-    template <class T, class EltwiseOp, std::size_t Rank>
-    __global__ void eltwise_op_bcast(
-        Span<T> output, array<fast_divmod, Rank> out_dm,
-        View<T> x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
-        View<T> y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
-        const typename EltwiseOp::Params params) {
-        EltwiseOp eltwise_op(params);
-        const int n = static_cast<int>(output.size());
-        for (int i : grid_stride_range(n)) {
-            int rem = i;
-            index_type x_index = 0;
-            index_type y_index = 0;
-#pragma unroll
-            for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
-                int coord = 0;
-                out_dm[j].divmod(rem, coord, rem);
-                if (!x_bcast[j])
-                    x_index += static_cast<index_type>(coord) * x_strides[j];
-                if (!y_bcast[j])
-                    y_index += static_cast<index_type>(coord) * y_strides[j];
-            }
-            if (!x_bcast[Rank - 1])
-                x_index += static_cast<index_type>(rem) * x_strides[Rank - 1];
-            if (!y_bcast[Rank - 1])
-                y_index += static_cast<index_type>(rem) * y_strides[Rank - 1];
-            output[i] = eltwise_op(x[x_index], y[y_index]);
-        }
-    }
-
     template <class T, class EltwiseOp, std::size_t V, std::size_t Rank>
-    __global__ void eltwise_op_bcast_vec(
+    __global__ void eltwise_op_bcast(
         T* output, array<fast_divmod, Rank> out_dm,
         const T* x, array<size_type, Rank> x_strides, array<bool, Rank> x_bcast,
         const T* y, array<size_type, Rank> y_strides, array<bool, Rank> y_bcast,
@@ -152,6 +123,38 @@ void launch_vectorized_eltwise_op(const Stream& stream, Span<T> output, View<T> 
     launch_kernel(kernel, policy, output, x, y, params);
 }
 
+template <class T, class EltwiseOp, std::size_t V, std::size_t Rank> static
+void launch_eltwise_op_bcast_vec(
+    const Stream& stream,
+    Span<T> output, const std::vector<std::size_t>& outStride,
+    View<T> x, const std::vector<std::size_t>& inStride1, const std::vector<int>& inBcast1,
+    View<T> y, const std::vector<std::size_t>& inStride2, const std::vector<int>& inBcast2,
+    const typename EltwiseOp::Params& params)
+{
+    const bool xb_last = inBcast1[Rank - 1] != 0;
+    const bool yb_last = inBcast2[Rank - 1] != 0;
+    array<fast_divmod, Rank> outDm;
+    array<size_type, Rank> xS, yS;
+    array<bool, Rank> inBcast1_k, inBcast2_k;
+    inBcast1_k.assign(std::begin(inBcast1), std::end(inBcast1));
+    inBcast2_k.assign(std::begin(inBcast2), std::end(inBcast2));
+    for (std::size_t j = 0; j + 1 < Rank; ++j) {
+        outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+        xS[j] = static_cast<size_type>(xb_last ? inStride1[j] : (inStride1[j] / V));
+        yS[j] = static_cast<size_type>(yb_last ? inStride2[j] : (inStride2[j] / V));
+    }
+    outDm[Rank - 1] = fast_divmod(1);
+    xS[Rank - 1] = 1;
+    yS[Rank - 1] = 1;
+    const int total_vecs = static_cast<int>(output.size() / V);
+    auto kernel = raw::eltwise_op_bcast<T, EltwiseOp, V, Rank>;
+    auto policy = make_policy(kernel, total_vecs, 0, stream);
+    launch_kernel(kernel, policy, output.data().get(), outDm,
+                  x.data().get(), xS, inBcast1_k,
+                  y.data().get(), yS, inBcast2_k,
+                  params, total_vecs);
+}
+
 template <class T, class EltwiseOp, std::size_t Rank> static
 void launch_eltwise_op_bcast(
     const Stream& stream,
@@ -165,57 +168,23 @@ void launch_eltwise_op_bcast(
     CV_Assert(inStride2.size() == Rank);
     CV_Assert(inBcast1.size() == Rank);
     CV_Assert(inBcast2.size() == Rank);
+    CV_Assert(inStride1[Rank - 1] == 1 && inStride2[Rank - 1] == 1);
 
-    array<size_type, Rank> inStride1_k, inStride2_k;
-    inStride1_k.assign(std::begin(inStride1), std::end(inStride1));
-    inStride2_k.assign(std::begin(inStride2), std::end(inStride2));
-
-    array<bool, Rank> inBcast1_k, inBcast2_k;
-    inBcast1_k.assign(std::begin(inBcast1), std::end(inBcast1));
-    inBcast2_k.assign(std::begin(inBcast2), std::end(inBcast2));
-
-    const std::size_t total_elems = output.size();
-
-    if (Rank >= 2) {
-        constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
-        const bool xb_last = inBcast1[Rank - 1] != 0;
-        const bool yb_last = inBcast2[Rank - 1] != 0;
-        bool vec_ok = is_fully_aligned<T>(output, V) &&
-                      (xb_last || is_fully_aligned<T>(x, V)) &&
-                      (yb_last || is_fully_aligned<T>(y, V));
-        for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
-            if (outStride[j] % V != 0) vec_ok = false;
-            if (!xb_last && !inBcast1[j] && inStride1[j] % V != 0) vec_ok = false;
-            if (!yb_last && !inBcast2[j] && inStride2[j] % V != 0) vec_ok = false;
-        }
-        if (vec_ok) {
-            array<fast_divmod, Rank> outDm;
-            array<size_type, Rank> xS, yS;
-            for (std::size_t j = 0; j + 1 < Rank; ++j) {
-                outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                xS[j] = static_cast<size_type>(xb_last ? inStride1[j] : (inStride1[j] / V));
-                yS[j] = static_cast<size_type>(yb_last ? inStride2[j] : (inStride2[j] / V));
-            }
-            outDm[Rank - 1] = fast_divmod(1);
-            xS[Rank - 1] = 1;
-            yS[Rank - 1] = 1;
-            const int total_vecs = static_cast<int>(total_elems / V);
-            auto kernel = raw::eltwise_op_bcast_vec<T, EltwiseOp, V, Rank>;
-            auto policy = make_policy(kernel, total_vecs, 0, stream);
-            launch_kernel(kernel, policy, output.data().get(), outDm,
-                          x.data().get(), xS, inBcast1_k,
-                          y.data().get(), yS, inBcast2_k,
-                          params, total_vecs);
-            return;
-        }
+    constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+    const bool xb_last = inBcast1[Rank - 1] != 0;
+    const bool yb_last = inBcast2[Rank - 1] != 0;
+    bool vec_ok = is_fully_aligned<T>(output, Vmax) &&
+                  (xb_last || is_fully_aligned<T>(x, Vmax)) &&
+                  (yb_last || is_fully_aligned<T>(y, Vmax));
+    for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
+        if (outStride[j] % Vmax != 0) vec_ok = false;
+        if (!xb_last && !inBcast1[j] && inStride1[j] % Vmax != 0) vec_ok = false;
+        if (!yb_last && !inBcast2[j] && inStride2[j] % Vmax != 0) vec_ok = false;
     }
-
-    array<fast_divmod, Rank> outDm;
-    for (std::size_t j = 0; j < Rank; ++j)
-        outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
-    auto kernel = raw::eltwise_op_bcast<T, EltwiseOp, Rank>;
-    auto policy = make_policy(kernel, total_elems, 0, stream);
-    launch_kernel(kernel, policy, output, outDm, x, inStride1_k, inBcast1_k, y, inStride2_k, inBcast2_k, params);
+    if (vec_ok)
+        launch_eltwise_op_bcast_vec<T, EltwiseOp, Vmax, Rank>(stream, output, outStride, x, inStride1, inBcast1, y, inStride2, inBcast2, params);
+    else
+        launch_eltwise_op_bcast_vec<T, EltwiseOp, 1, Rank>(stream, output, outStride, x, inStride1, inBcast1, y, inStride2, inBcast2, params);
 }
 
 GENERATE_KERNEL_DISPATCHER_2TP(eltwise_op_bcast_dispatcher, launch_eltwise_op_bcast);

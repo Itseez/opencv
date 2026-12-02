@@ -34,30 +34,10 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        template <class T, std::size_t Rank>
-        __global__ void slice(
-            Span<T> output, array<fast_divmod, Rank> out_dm,
-            View<T> input, array<size_type, Rank> in_strides, array<index_type, Rank> in_offset)
-        {
-            const int n = static_cast<int>(output.size());
-            for (int i : grid_stride_range(n)) {
-                int rem = i;
-                index_type iidx = 0;
-#pragma unroll
-                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
-                    int coord = 0;
-                    out_dm[j].divmod(rem, coord, rem);
-                    iidx += (in_offset[j] + coord) * in_strides[j];
-                }
-                iidx += (in_offset[Rank - 1] + rem) * in_strides[Rank - 1];
-                output[i] = input[iidx];
-            }
-        }
-
         template <class T, std::size_t V, std::size_t Rank>
-        __global__ void slice_vec(
+        __global__ void slice(
             T* output, array<fast_divmod, Rank> out_dm,
-            const T* input, array<size_type, Rank> in_strides_v, array<index_type, Rank> in_offset,
+            const T* input, array<size_type, Rank> in_strides_v, array<index_type, Rank> in_offset_v,
             int total_vecs)
         {
             using vec_t = get_vector_type_t<T, V>;
@@ -70,9 +50,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
                     int coord = 0;
                     out_dm[j].divmod(rem, coord, rem);
-                    iidx += (in_offset[j] + coord) * in_strides_v[j];
+                    iidx += (in_offset_v[j] + coord) * in_strides_v[j];
                 }
-                iidx += (in_offset[Rank - 1] + rem);
+                iidx += (in_offset_v[Rank - 1] + rem);
                 vec_t val;
                 v_load(val, in_v[iidx]);
                 v_store(out_v[i], val);
@@ -101,6 +81,29 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         }
     }
 
+    template <class T, std::size_t V, std::size_t Rank> static
+    void launch_slice_vec(
+        const Stream& stream,
+        Span<T> output, const std::vector<std::size_t>& outStride,
+        View<T> input, const std::vector<std::size_t>& inStride, const std::vector<std::size_t>& inOffset)
+    {
+        array<fast_divmod, Rank> outDm;
+        array<size_type, Rank> inS_v;
+        array<index_type, Rank> inOff_v;
+        for (std::size_t j = 0; j + 1 < Rank; ++j) {
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+            inS_v[j] = static_cast<size_type>(inStride[j] / V);
+            inOff_v[j] = static_cast<index_type>(inOffset[j]);
+        }
+        outDm[Rank - 1] = fast_divmod(1);
+        inS_v[Rank - 1] = 1;
+        inOff_v[Rank - 1] = static_cast<index_type>(inOffset[Rank - 1] / V);
+        const int total_vecs = static_cast<int>(output.size() / V);
+        auto kernel = raw::slice<T, V, Rank>;
+        auto policy = make_policy(kernel, total_vecs, 0, stream);
+        launch_kernel(kernel, policy, output.data().get(), outDm, input.data().get(), inS_v, inOff_v, total_vecs);
+    }
+
     template <class T, std::size_t Rank> static
     void launch_slice(
         const Stream& stream,
@@ -110,49 +113,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(outStride.size() == Rank);
         CV_Assert(inStride.size() == Rank);
         CV_Assert(inOffset.size() == Rank);
+        CV_Assert(inStride[Rank - 1] == 1);
 
-        array<size_type, Rank> inStride_k;
-        inStride_k.assign(std::begin(inStride), std::end(inStride));
-
-        array<index_type, Rank> inOffset_k;
-        inOffset_k.assign(std::begin(inOffset), std::end(inOffset));
-
-        const std::size_t total_elems = output.size();
-
-        if (Rank >= 2 && inStride[Rank - 1] == 1) {
-            constexpr std::size_t V = (sizeof(T) <= 4) ? 4 : 2;
-            bool ok = (inOffset[Rank - 1] % V == 0) &&
-                      is_fully_aligned<T>(output, V) && is_fully_aligned<T>(input, V);
-            for (std::size_t j = 0; j + 1 < Rank && ok; ++j) {
-                if (outStride[j] % V != 0 || inStride[j] % V != 0)
-                    ok = false;
-            }
-            if (ok) {
-                array<fast_divmod, Rank> outDm;
-                array<size_type, Rank> inS_v;
-                array<index_type, Rank> inOff_v;
-                for (std::size_t j = 0; j + 1 < Rank; ++j) {
-                    outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
-                    inS_v[j] = static_cast<size_type>(inStride[j] / V);
-                    inOff_v[j] = static_cast<index_type>(inOffset[j]);
-                }
-                outDm[Rank - 1] = fast_divmod(1);
-                inS_v[Rank - 1] = 1;
-                inOff_v[Rank - 1] = static_cast<index_type>(inOffset[Rank - 1] / V);
-                const int total_vecs = static_cast<int>(total_elems / V);
-                auto kernel = raw::slice_vec<T, V, Rank>;
-                auto policy = make_policy(kernel, total_vecs, 0, stream);
-                launch_kernel(kernel, policy, output.data().get(), outDm, input.data().get(), inS_v, inOff_v, total_vecs);
-                return;
-            }
+        constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+        bool ok = (inOffset[Rank - 1] % Vmax == 0) &&
+                  is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
+        for (std::size_t j = 0; j + 1 < Rank && ok; ++j) {
+            if (outStride[j] % Vmax != 0 || inStride[j] % Vmax != 0)
+                ok = false;
         }
-
-        array<fast_divmod, Rank> outDm;
-        for (std::size_t j = 0; j < Rank; ++j)
-            outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
-        auto kernel = raw::slice<T, Rank>;
-        auto policy = make_policy(kernel, total_elems, 0, stream);
-        launch_kernel(kernel, policy, output, outDm, input, inStride_k, inOffset_k);
+        if (ok)
+            launch_slice_vec<T, Vmax, Rank>(stream, output, outStride, input, inStride, inOffset);
+        else
+            launch_slice_vec<T, 1, Rank>(stream, output, outStride, input, inStride, inOffset);
     }
 
     GENERATE_KERNEL_DISPATCHER(slice_dispatcher, launch_slice);
