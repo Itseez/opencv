@@ -90,14 +90,7 @@ public:
         return false;
     }
 
-    virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
-        std::vector<Mat> inputs;
-        inputs_arr.getMatVector(inputs);
-        CV_Assert(!inputs.empty());
-
-        const auto input_shape = shape(inputs[0]);
-        normalize_axis(axis, static_cast<int>(input_shape.size()));
-
+    virtual void finalize(InputArrayOfArrays, OutputArrayOfArrays) CV_OVERRIDE {
 #ifdef HAVE_OPENCL
         weight_umat.release();
         bias_umat.release();

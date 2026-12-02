@@ -3672,11 +3672,11 @@ TEST(Layer_Test_Flatten_Axis, keepsNegativeStartAndEndAxisAcrossRanks)
     normAssert(outputs[0], inp3.reshape(1, {2, 12}));
 }
 
-TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisIncreasingRank)
+TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;
     lp.type = "LayerNormalization";
-    lp.name = "test_layernorm_axis_inc";
+    lp.name = "test_layernorm_axis";
     lp.set("axis", -1);
     lp.set("epsilon", 0.0f);
 
@@ -3691,60 +3691,22 @@ TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisIncreasingRank)
     Mat scale(std::vector<int>{2}, CV_32F, scaleData);
     Mat bias(std::vector<int>{2}, CV_32F, biasData);
 
-    // First run: 2D input [2, 2], axis -1 is axis 1
-    std::vector<Mat> inputs{Mat(std::vector<int>{2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
-    runLayer(layer, inputs, outputs);
-    ASSERT_EQ(outputs.size(), (size_t)1);
-    EXPECT_EQ(shape(outputs[0]), shape(2, 2));
-    normAssert(outputs[0], Mat(std::vector<int>{2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+    const std::vector<std::pair<std::string, std::vector<int>>> cases = {
+        {"2D [2, 2] (axis -1 -> 1)", {2, 2}},
+        {"3D [1, 2, 2] (axis -1 -> 2)", {1, 2, 2}},
+        {"4D [1, 2, 1, 2] (axis -1 -> 3)", {1, 2, 1, 2}},
+        {"2D [2, 2] after 4D (axis -1 -> 1)", {2, 2}},
+    };
 
-    // Second run on the same layer: 3D input [1, 2, 2], axis -1 must now be axis 2
-    inputs = {Mat(std::vector<int>{1, 2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
-    runLayer(layer, inputs, outputs);
-    ASSERT_EQ(outputs.size(), (size_t)1);
-    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 2));
-    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
-
-    // Third run on the same layer: 4D input [1, 2, 1, 2], axis -1 must now be axis 3
-    inputs = {Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
-    runLayer(layer, inputs, outputs);
-    ASSERT_EQ(outputs.size(), (size_t)1);
-    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1, 2));
-    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
-}
-
-TEST(Layer_Test_LayerNorm_Axis, keepsNegativeAxisDecreasingRank)
-{
-    LayerParams lp;
-    lp.type = "LayerNormalization";
-    lp.name = "test_layernorm_axis_dec";
-    lp.set("axis", -1);
-    lp.set("epsilon", 0.0f);
-
-    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
-    ASSERT_TRUE(layer);
-
-    float data[] = {0.f, 2.f, 4.f, 6.f};
-    float scaleData[] = {2.f, 3.f};
-    float biasData[] = {0.5f, -0.5f};
-    float expectedData[] = {-1.5f, 2.5f, -1.5f, 2.5f};
-
-    Mat scale(std::vector<int>{2}, CV_32F, scaleData);
-    Mat bias(std::vector<int>{2}, CV_32F, biasData);
-
-    // First run: 4D input [1, 2, 1, 2], axis -1 is axis 3
-    std::vector<Mat> inputs{Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
-    runLayer(layer, inputs, outputs);
-    ASSERT_EQ(outputs.size(), (size_t)1);
-    EXPECT_EQ(shape(outputs[0]), shape(1, 2, 1, 2));
-    normAssert(outputs[0], Mat(std::vector<int>{1, 2, 1, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
-
-    // Second run on the same layer: 2D input [2, 2], axis -1 must now be axis 1
-    inputs = {Mat(std::vector<int>{2, 2}, CV_32F, data).clone(), scale.clone(), bias.clone()};
-    runLayer(layer, inputs, outputs);
-    ASSERT_EQ(outputs.size(), (size_t)1);
-    EXPECT_EQ(shape(outputs[0]), shape(2, 2));
-    normAssert(outputs[0], Mat(std::vector<int>{2, 2}, CV_32F, expectedData), "", 1e-5, 1e-5);
+    for (const auto& tc : cases)
+    {
+        SCOPED_TRACE(tc.first);
+        std::vector<Mat> inputs{Mat(tc.second, CV_32F, data).clone(), scale.clone(), bias.clone()}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(shape(outputs[0]), tc.second);
+        normAssert(outputs[0], Mat(tc.second, CV_32F, expectedData), "", 1e-5, 1e-5);
+    }
 }
 
 TEST(Layer_Test_LayerNorm_Axis, keepsNegativeMultiDimAxisAcrossRanks)
