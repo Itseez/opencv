@@ -821,10 +821,13 @@ TEST(Imgproc_ConnectedComponents, regression_25014)
     applyTestTag(CV_TEST_TAG_VERYLONG);
     applyTestTag(CV_TEST_TAG_MEMORY_14GB);
 
+    if (cv::currentParallelFramework() == NULL || cv::getNumThreads() < 2)
+        throw SkipTestException("Parallel backend with at least 2 threads is required");
+
     // Scale height with thread count so parallel mode is active (h / nThreads >= 2,
     // 2-row stripes ending at lastStripeY = h - 2) and lastStripeY * w > INT_MAX
     // while (lastStripeY / 2) * w + 1 still fits in int32.
-    const int nThreads = std::max(2, cv::getNumThreads());
+    const int nThreads = cv::getNumThreads();
     const int h = nThreads * 8;
     const int lastStripeY = h - 2;
     const int w = static_cast<int>(uint64(INT_MAX) / uint64(lastStripeY) + 1);
@@ -847,6 +850,11 @@ TEST(Imgproc_ConnectedComponents, regression_25014)
         EXPECT_EQ(l1, labels.at<int>(lastStripeY, 1));
         EXPECT_EQ(l1, labels.at<int>(lastStripeY + 1, 1));
         EXPECT_EQ(0, labels.at<int>(0, 1));
+
+        int64 nonZeroLabels = 0;
+        for (int r = 0; r < h; ++r)
+            nonZeroLabels += countNonZero(labels.row(r));
+        EXPECT_EQ((int64)4, nonZeroLabels) << "ccltype=" << ccltype;
     }
 }
 
