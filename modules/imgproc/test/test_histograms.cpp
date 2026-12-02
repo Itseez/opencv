@@ -606,15 +606,6 @@ static Mat refCalcHist(const Mat& img, const std::vector<int>& channels, const M
     return hist;
 }
 
-// Compares histograms element by element, ignoring how 1D histograms are shaped (Nx1, 1xN or 1D)
-static void expectHistEqual(const Mat& expected, const Mat& actual, const char* what)
-{
-    ASSERT_EQ(expected.total(), actual.total()) << what;
-    ASSERT_EQ(CV_32FC1, actual.type()) << what;
-    Mat e = expected.reshape(1, 1), a = actual.isContinuous() ? actual.reshape(1, 1) : actual.clone().reshape(1, 1);
-    EXPECT_EQ(0., cvtest::norm(e, a, NORM_INF)) << what;
-}
-
 static std::vector<int> randomHistChannels(RNG& rng, int cn, int dims)
 {
     std::vector<int> channels(cn);
@@ -664,31 +655,31 @@ TEST_P(Imgproc_Hist_Calc_Accuracy, accuracy)
 
         Mat hist;
         calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
-        expectHistEqual(ref, hist, "dense");
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "dense";
 
         // accumulate=true adds to the existing histogram
         calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, true);
-        expectHistEqual(ref * 2, hist, "dense, accumulated");
+        EXPECT_EQ(0., cvtest::norm(ref * 2, hist, NORM_INF)) << "dense, accumulated";
 
         SparseMat shist;
         calcHist(&img, 1, &channels[0], mask, shist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
         ASSERT_EQ(dims, shist.dims());
         Mat shistDense;
         shist.convertTo(shistDense, CV_32F);
-        expectHistEqual(ref, shistDense, "sparse");
+        EXPECT_EQ(0., cvtest::norm(ref, shistDense, NORM_INF)) << "sparse";
 
         // The same pixels passed as several single-channel images: with explicit channels, the channel
         // indices count through all the images; with channels == NULL, image i provides dimension i.
         std::vector<Mat> planes;
         split(img, planes);
         calcHist(&planes[0], cn, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
-        expectHistEqual(ref, hist, "multiple images");
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "multiple images";
 
         std::vector<Mat> selected(dims);
         for (int i = 0; i < dims; i++)
             selected[i] = planes[channels[i]];
         calcHist(&selected[0], dims, NULL, mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
-        expectHistEqual(ref, hist, "multiple images, channels == NULL");
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "multiple images, channels == NULL";
     }
 }
 
