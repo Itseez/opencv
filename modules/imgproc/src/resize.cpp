@@ -1014,15 +1014,28 @@ private:
 };
 
 static bool
-resizeNN2or4( const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const Range& range )
+resizeNNVec( const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const Range& range )
 {
-    CV_CPU_DISPATCH(resizeNN2or4, (src, dst, x_ofs, y_ofs, range), CV_CPU_DISPATCH_MODES_ALL);
+    CV_CPU_DISPATCH(resizeNNVec, (src, dst, x_ofs, y_ofs, range), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void
+resizeNN1Tab_vbmi( const int* x_ofs, int width, int swidth, std::vector<int>& base, Mat& idx )
+{
+    CV_CPU_DISPATCH(resizeNN1Tab_vbmi, (x_ofs, width, swidth, base, idx), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void
+resizeNN1_vbmi( const Mat& src, Mat& dst, const int* x_ofs, const int* y_ofs,
+                const int* base, const uchar* idx, const Range& range )
+{
+    CV_CPU_DISPATCH(resizeNN1_vbmi, (src, dst, x_ofs, y_ofs, base, idx, range), CV_CPU_DISPATCH_MODES_ALL);
 }
 
 static void
 resizeNN( const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const Range& range )
 {
-    if (!resizeNN2or4(src, dst, x_ofs, y_ofs, range))
+    if (!resizeNNVec(src, dst, x_ofs, y_ofs, range))
     {
         resizeNNInvoker invoker(src, dst, x_ofs, y_ofs);
         invoker(range);
@@ -2604,6 +2617,37 @@ private:
     SIMDVecOp vecOp;
 };
 
+static int
+resizeAreaFastRowU8( const uchar* S, uchar* D, int w, int step, int scale_x, int scale_y, int cn )
+{
+    CV_CPU_DISPATCH(resizeAreaFastRowU8, (S, D, w, step, scale_x, scale_y, cn), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+// 8U INTER_AREA with integer scales: 2x2 keeps its (sum + 2) >> 2 kernel
+class ResizeAreaFastVec_8u
+{
+public:
+    ResizeAreaFastVec_8u(int _scale_x, int _scale_y, int _cn, int _step) :
+        scale_x(_scale_x), scale_y(_scale_y), cn(_cn), step(_step), vec2x2(_scale_x, _scale_y, _cn, _step)
+    {
+        use2x2 = scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 3 || cn == 4);
+    }
+
+    int operator() (const uchar* S, uchar* D, int w) const
+    {
+        if (use2x2)
+            return vec2x2(S, D, w);
+        return resizeAreaFastRowU8(S, D, w, step, scale_x, scale_y, cn);
+    }
+
+private:
+    int scale_x, scale_y;
+    int cn;
+    int step;
+    bool use2x2;
+    ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> vec2x2;
+};
+
 template <typename T, typename WT, typename VecOp>
 class resizeAreaFast_Invoker :
     public ParallelLoopBody
@@ -3467,17 +3511,24 @@ public:
             buildNearestTab(xofs, dsize.width,  ssize.width,  inv_scale_x, coord, rounding, esz);
             buildNearestTab(yofs, dsize.height, ssize.height, inv_scale_y, coord, rounding, 1);
         }
+        if (esz == 1)
+            resizeNN1Tab_vbmi(xofs, dsize.width, ssize.width, nn1Base, nn1Idx);
     }
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
     {
-        resizeNN(src, dst, xofs, yofs, rows);
+        if (!nn1Base.empty())
+            resizeNN1_vbmi(src, dst, xofs, yofs, nn1Base.data(), nn1Idx.ptr(), rows);
+        else
+            resizeNN(src, dst, xofs, yofs, rows);
     }
 
 private:
     AutoBuffer<int> buf;
     int *xofs, *yofs;
+    std::vector<int> nn1Base;
+    Mat nn1Idx;
 };
 
 class NearestExactKernel CV_FINAL : public ResizeKernel
@@ -3514,7 +3565,7 @@ public:
     {
         static ResizeAreaFastFunc areafast_tab[CV_DEPTH_MAX] =
         {
-            resizeAreaFast_<uchar, int, ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> >,
+            resizeAreaFast_<uchar, int, ResizeAreaFastVec_8u>,
             0,
             resizeAreaFast_<ushort, float, ResizeAreaFastVec<ushort, ResizeAreaFastVec_SIMD_16u> >,
             resizeAreaFast_<short, float, ResizeAreaFastVec<short, ResizeAreaFastVec_SIMD_16s> >,
