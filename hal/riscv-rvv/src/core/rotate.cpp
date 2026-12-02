@@ -280,13 +280,13 @@ static void rotate90_64uC2(const uchar* src_data, size_t src_step, int src_width
 
 using RotateFunc = void (*)(const uchar*, size_t, int, int, uchar*, size_t, int);
 
-template<size_t ElementSize, int TileWidth, int TileHeight, int Padding, RotateFunc Kernel>
+template<size_t ElementSize, int TileWidth, int TileHeight, int Padding, RotateFunc Kernel, bool CompactTail = false>
 static bool rotate90Tiled(const uchar* src, size_t src_step, int width, int height,
                           uchar* dst, size_t dst_step, int angle)
 {
     const size_t alignment = 64;
-    const size_t scratch_step = (TileHeight + Padding) * ElementSize;
-    std::unique_ptr<uchar[]> storage(new (std::nothrow) uchar[TileWidth * scratch_step + alignment - 1]);
+    const size_t max_scratch_step = (TileHeight + Padding) * ElementSize;
+    std::unique_ptr<uchar[]> storage(new (std::nothrow) uchar[TileWidth * max_scratch_step + alignment - 1]);
     if (!storage)
         return false;
     uchar* scratch = storage.get();
@@ -297,6 +297,8 @@ static bool rotate90Tiled(const uchar* src, size_t src_step, int width, int heig
     for (int y = 0; y < height; )
     {
         const int block_height = std::min(TileHeight, height - y);
+        const size_t row_bytes = block_height * ElementSize;
+        const size_t scratch_step = CompactTail ? row_bytes + Padding * ElementSize : max_scratch_step;
         for (int x = 0; x < width; )
         {
             const int block_width = std::min(TileWidth, width - x);
@@ -306,8 +308,7 @@ static bool rotate90Tiled(const uchar* src, size_t src_step, int width, int heig
             const int dst_col = angle == 90 ? height - y - block_height : y;
             uchar* out = dst + dst_row * dst_step + dst_col * ElementSize;
             for (int row = 0; row < block_width; ++row)
-                std::memcpy(out + row * dst_step, scratch + row * scratch_step,
-                            block_height * ElementSize);
+                std::memcpy(out + row * dst_step, scratch + row * scratch_step, row_bytes);
             x += block_width;
         }
         y += block_height;
@@ -348,6 +349,17 @@ static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_
     }
 }
 
+template<size_t ElementSize, int TileWidth, int TileHeight, uint64_t MinArea, RotateFunc Kernel>
+static void rotate90C3(const uchar* src, size_t src_step, int width, int height,
+                       uchar* dst, size_t dst_step, int angle)
+{
+    if (width >= 256 && height >= 256 && static_cast<uint64_t>(width) * height >= MinArea &&
+        rotate90Tiled<ElementSize, TileWidth, TileHeight, 1, Kernel, true>(
+            src, src_step, width, height, dst, dst_step, angle))
+        return;
+    Kernel(src, src_step, width, height, dst, dst_step, angle);
+}
+
 } // namespace
 
 int rotate90(int src_type, const uchar* src_data, size_t src_step, int src_width, int src_height,
@@ -368,10 +380,22 @@ int rotate90(int src_type, const uchar* src_data, size_t src_step, int src_width
             return CV_HAL_ERROR_NOT_IMPLEMENTED;
         switch (channel_size)
         {
-        case 1: rotate90_8uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 2: rotate90_16uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 4: rotate90_32uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
-        case 8: rotate90_64uC3(src_data, src_step, src_width, src_height, dst_data, dst_step, angle); break;
+        case 1:
+            rotate90C3<3, 96, 96, 640 * 480, rotate90_8uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 2:
+            rotate90C3<6, 96, 48, 640 * 512, rotate90_16uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 4:
+            rotate90C3<12, 48, 48, 640 * 480, rotate90_32uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
+        case 8:
+            rotate90C3<24, 48, 24, 640 * 480, rotate90_64uC3>(
+                src_data, src_step, src_width, src_height, dst_data, dst_step, angle);
+            break;
         default: return CV_HAL_ERROR_NOT_IMPLEMENTED;
         }
         return CV_HAL_ERROR_OK;
