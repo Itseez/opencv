@@ -55,22 +55,12 @@ public:
             total *= dimSize;
         }
 
-        void* handle = NULL;
+        ScopedCudaBuffer devBuf;
         if (total > 0)
-            cudaSafeCall(cudaMalloc(&handle, total));
+            cudaSafeCall(cudaMalloc(&devBuf.ptr, total));
 
-        UMatData* u = NULL;
-        try
-        {
-            u = new UMatData(this);
-        }
-        catch (...)
-        {
-            if (handle)
-                (void)cudaFree(handle);
-            throw;
-        }
-        u->handle = handle;
+        UMatData* u = new UMatData(this);
+        u->handle = devBuf.release();
         u->size = total;
         u->flags |= UMatData::COPY_ON_MAP;
 
@@ -115,22 +105,9 @@ public:
         CV_Assert(u->currAllocator == this);
         CV_Assert(u->urefcount == 0);
         CV_Assert(u->refcount == 0);
-        if (u->handle)
-        {
-            cudaError_t err = cudaFree(u->handle);
-            if (err != cudaSuccess)
-            {
-                (void)cudaGetLastError();
-                CV_LOG_WARNING(NULL, "CudaUMatAllocator: cudaFree failed: " << cudaGetErrorString(err));
-            }
-            u->handle = NULL;
-        }
+        freeDevicePtr(u->handle);
         if (u->data && !(u->flags & UMatData::USER_ALLOCATED))
-        {
             fastFree(u->data);
-            u->data = NULL;
-            u->origdata = NULL;
-        }
         delete u;
     }
 
@@ -188,7 +165,7 @@ public:
         }
         if (!u->handle)
             return;
-        copyPlanes((uchar*)u->handle, srcofs, srcstep, (uchar*)dstptr, NULL, dststep,
+        copyPlanes(static_cast<const uchar*>(u->handle), srcofs, srcstep, static_cast<uchar*>(dstptr), NULL, dststep,
                    dims, sz, cudaMemcpyDeviceToHost);
     }
 
@@ -214,7 +191,7 @@ public:
             return;
         if (u->deviceCopyObsolete() && u->data && !isFullOverwrite(u, dims, sz, dstofs, dststep))
             cudaSafeCall(cudaMemcpy(u->handle, u->data, u->size, cudaMemcpyHostToDevice));
-        copyPlanes((uchar*)srcptr, NULL, srcstep, (uchar*)u->handle, dstofs, dststep,
+        copyPlanes(static_cast<const uchar*>(srcptr), NULL, srcstep, static_cast<uchar*>(u->handle), dstofs, dststep,
                    dims, sz, cudaMemcpyHostToDevice);
         u->markHostCopyObsolete(true);
         u->markDeviceCopyObsolete(false);
@@ -230,33 +207,81 @@ public:
         CV_Assert(src->currAllocator == this && dst->currAllocator == this);
         {
             UMatDataAutoLock lock(src, dst);
-            if (src != dst && src->refcount == 0 && dst->refcount == 0 && src->handle && dst->handle &&
+            if (src->refcount == 0 && dst->refcount == 0 && src->handle && dst->handle &&
                 !src->deviceCopyObsolete() && !dst->deviceCopyObsolete())
             {
-                copyPlanes((uchar*)src->handle, srcofs, srcstep, (uchar*)dst->handle, dstofs, dststep,
-                           dims, sz, cudaMemcpyDeviceToDevice);
+                if (src != dst)
+                {
+                    copyPlanes(static_cast<const uchar*>(src->handle), srcofs, srcstep,
+                               static_cast<uchar*>(dst->handle), dstofs, dststep,
+                               dims, sz, cudaMemcpyDeviceToDevice);
+                }
+                else
+                {
+                    size_t tmpstep[CV_MAX_DIM];
+                    const size_t total = computePackedSteps(dims, sz, tmpstep);
+                    ScopedCudaBuffer tmp;
+                    cudaSafeCall(cudaMalloc(&tmp.ptr, total));
+                    copyPlanes(static_cast<const uchar*>(src->handle), srcofs, srcstep,
+                               static_cast<uchar*>(tmp.ptr), NULL, tmpstep,
+                               dims, sz, cudaMemcpyDeviceToDevice);
+                    copyPlanes(static_cast<const uchar*>(tmp.ptr), NULL, tmpstep,
+                               static_cast<uchar*>(dst->handle), dstofs, dststep,
+                               dims, sz, cudaMemcpyDeviceToDevice);
+                }
                 dst->markHostCopyObsolete(true);
                 if (sync)
                     cudaSafeCall(cudaStreamSynchronize(0));
                 return;
             }
         }
-        // with a Mat view alive, a newer host copy, or within one buffer: through one host buffer,
+        // with a Mat view alive or a newer host copy: through one host buffer,
         // which also keeps overlapping regions safe
         size_t tmpstep[CV_MAX_DIM];
+        const size_t total = computePackedSteps(dims, sz, tmpstep);
+        AutoBuffer<uchar> tmp(total);
+        download(src, tmp.data(), dims, sz, srcofs, srcstep, tmpstep);
+        upload(dst, tmp.data(), dims, sz, dstofs, dststep, tmpstep);
+        if (sync)
+            cudaSafeCall(cudaStreamSynchronize(0));
+    }
+
+private:
+    static void freeDevicePtr(void* ptr)
+    {
+        if (!ptr)
+            return;
+        cudaError_t err = cudaFree(ptr);
+        if (err != cudaSuccess)
+        {
+            (void)cudaGetLastError();
+            CV_LOG_WARNING(NULL, "CudaUMatAllocator: cudaFree failed: " << cudaGetErrorString(err));
+        }
+    }
+
+    struct ScopedCudaBuffer
+    {
+        void* ptr;
+        ScopedCudaBuffer() : ptr(NULL) {}
+        ~ScopedCudaBuffer() { freeDevicePtr(ptr); }
+        void* release() { void* p = ptr; ptr = NULL; return p; }
+        ScopedCudaBuffer(const ScopedCudaBuffer&) = delete;
+        ScopedCudaBuffer& operator=(const ScopedCudaBuffer&) = delete;
+    };
+
+    static size_t computePackedSteps(int dims, const size_t sz[], size_t tmpstep[])
+    {
         size_t total = sz[dims - 1];
         tmpstep[dims - 1] = 1;
         for (int k = dims - 2; k >= 0; k--)
         {
             tmpstep[k] = total;
+            if (sz[k] > 0 && total > std::numeric_limits<size_t>::max() / sz[k])
+                CV_Error(Error::StsOutOfRange, "Copy staging buffer size overflows size_t");
             total *= sz[k];
         }
-        AutoBuffer<uchar> tmp(total);
-        download(src, tmp.data(), dims, sz, srcofs, srcstep, tmpstep);
-        upload(dst, tmp.data(), dims, sz, dstofs, dststep, tmpstep);
+        return total;
     }
-
-private:
     static bool hasEmptyDim(int dims, const size_t sz[])
     {
         if (dims <= 0)
@@ -290,13 +315,13 @@ private:
     }
 
     // sz/steps follow the MatAllocator convention: the last dim carries element bytes.
-    static void copyPlanes(uchar* srcbase, const size_t srcofs[], const size_t srcstep[],
+    static void copyPlanes(const uchar* srcbase, const size_t srcofs[], const size_t srcstep[],
                            uchar* dstbase, const size_t dstofs[], const size_t dststep[],
                            int dims, const size_t sz[], cudaMemcpyKind kind)
     {
         if (hasEmptyDim(dims, sz))
             return;
-        uchar* srcptr = srcbase;
+        const uchar* srcptr = srcbase;
         uchar* dstptr = dstbase;
         for (int i = 0; i < dims; i++)
         {
@@ -346,7 +371,7 @@ private:
             isz[i] = (int)sz[i];
         }
 
-        Mat src(dims, isz, CV_8U, srcptr, srcstep);
+        Mat src(dims, isz, CV_8U, const_cast<uchar*>(srcptr), srcstep);
         Mat dst(dims, isz, CV_8U, dstptr, dststep);
 
         const Mat* arrays[] = { &src, &dst };

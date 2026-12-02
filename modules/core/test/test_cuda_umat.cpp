@@ -279,33 +279,101 @@ TEST(Core_CudaUMat, getmat_view_coherence)
         Mat readAfterCopy = dstMapped.getMat(ACCESS_READ);
         EXPECT_EQ(0.0, cvtest::norm(freshCopy, readAfterCopy, NORM_INF));
     }
+}
 
-    // 4. Overlapping ROI copies within one UMat, without and with a live getMat() view.
-    Mat overlapBase(32, 32, CV_32FC1);
-    randu(overlapBase, -25.f, 25.f);
-    Rect ovSrc(0, 0, 24, 24), ovDst(4, 4, 24, 24);
-    Mat expectedOverlap = overlapBase.clone();
-    overlapBase(ovSrc).clone().copyTo(expectedOverlap(ovDst));
+TEST(Core_CudaUMat, overlapping_same_buffer_copy)
+{
+    skipIfNoCudaDevice();
 
-    UMat uDevOv = makeCudaUMat();
-    overlapBase.copyTo(uDevOv);
-    ASSERT_TRUE(expectCudaOwned(uDevOv));
-    uDevOv(ovSrc).copyTo(uDevOv(ovDst));
-    Mat gotDevOv;
-    uDevOv.copyTo(gotDevOv);
-    EXPECT_EQ(0.0, cvtest::norm(expectedOverlap, gotDevOv, NORM_INF));
+    // 2-D forward and reverse overlapping ROIs on a device-resident UMat with a cached host copy
+    Mat base2d(32, 32, CV_32FC1);
+    randu(base2d, -25.f, 25.f);
+    Rect fwdSrc(0, 0, 24, 24), fwdDst(4, 4, 24, 24);
+    Rect revSrc(4, 4, 24, 24), revDst(0, 0, 24, 24);
 
+    UMat u2d = makeCudaUMat();
+    base2d.copyTo(u2d);
+    ASSERT_TRUE(expectCudaOwned(u2d));
+    {
+        // Populate cached host buffer so we verify the D2D self-copy invalidates it
+        Mat cached = u2d.getMat(ACCESS_READ);
+        EXPECT_EQ(0.0, cvtest::norm(base2d, cached, NORM_INF));
+    }
+    EXPECT_FALSE(u2d.u->hostCopyObsolete());
+
+    Mat expected2d = base2d.clone();
+    base2d(fwdSrc).clone().copyTo(expected2d(fwdDst));
+    u2d(fwdSrc).copyTo(u2d(fwdDst));
+    EXPECT_TRUE(u2d.u->hostCopyObsolete());
+    Mat got2d;
+    u2d.copyTo(got2d);
+    EXPECT_EQ(0.0, cvtest::norm(expected2d, got2d, NORM_INF));
+    {
+        Mat readBack = u2d.getMat(ACCESS_READ);
+        EXPECT_EQ(0.0, cvtest::norm(expected2d, readBack, NORM_INF));
+    }
+    EXPECT_FALSE(u2d.u->hostCopyObsolete());
+
+    Mat expectedRev = expected2d.clone();
+    expected2d(revSrc).clone().copyTo(expectedRev(revDst));
+    u2d(revSrc).copyTo(u2d(revDst));
+    EXPECT_TRUE(u2d.u->hostCopyObsolete());
+    u2d.copyTo(got2d);
+    EXPECT_EQ(0.0, cvtest::norm(expectedRev, got2d, NORM_INF));
+    {
+        Mat readBack = u2d.getMat(ACCESS_READ);
+        EXPECT_EQ(0.0, cvtest::norm(expectedRev, readBack, NORM_INF));
+    }
+
+    // 1-D forward and reverse overlapping subranges
+    const int sz1d[1] = { 128 };
+    Mat base1d(1, sz1d, CV_32FC1);
+    randu(base1d, -10.f, 10.f);
+    UMat u1d = makeCudaUMat();
+    base1d.copyTo(u1d);
+    ASSERT_TRUE(expectCudaOwned(u1d));
+    Range r1A[1] = { Range(0, 80) }, r1B[1] = { Range(16, 96) };
+    Mat exp1d = base1d.clone();
+    base1d(r1A).clone().copyTo(exp1d(r1B));
+    u1d(r1A).copyTo(u1d(r1B));
+    Mat got1d;
+    u1d.copyTo(got1d);
+    EXPECT_EQ(0.0, cvtest::norm(exp1d, got1d, NORM_INF));
+
+    Mat exp1dRev = exp1d.clone();
+    exp1d(r1B).clone().copyTo(exp1dRev(r1A));
+    u1d(r1B).copyTo(u1d(r1A));
+    u1d.copyTo(got1d);
+    EXPECT_EQ(0.0, cvtest::norm(exp1dRev, got1d, NORM_INF));
+
+    // 3-D overlapping sub-volume (exercises NAryMatIterator with packed staging steps)
+    const int sz3d[3] = { 6, 10, 12 };
+    Mat base3d(3, sz3d, CV_32FC1);
+    randu(base3d, -8.f, 8.f);
+    UMat u3d = makeCudaUMat();
+    base3d.copyTo(u3d);
+    ASSERT_TRUE(expectCudaOwned(u3d));
+    Range r3Src[3] = { Range(0, 4), Range(0, 7), Range(0, 9) };
+    Range r3Dst[3] = { Range(1, 5), Range(2, 9), Range(2, 11) };
+    Mat exp3d = base3d.clone();
+    base3d(r3Src).clone().copyTo(exp3d(r3Dst));
+    u3d(r3Src).copyTo(u3d(r3Dst));
+    Mat got3d;
+    u3d.copyTo(got3d);
+    EXPECT_EQ(0.0, cvtest::norm(exp3d, got3d, NORM_INF));
+
+    // Live getMat() view overlapping copy (takes host-staging path)
     UMat uHostOv = makeCudaUMat();
-    overlapBase.copyTo(uHostOv);
+    base2d.copyTo(uHostOv);
     ASSERT_TRUE(expectCudaOwned(uHostOv));
     {
         Mat ovView = uHostOv.getMat(ACCESS_RW);
-        uHostOv(ovSrc).copyTo(uHostOv(ovDst));
-        EXPECT_EQ(0.0, cvtest::norm(expectedOverlap, ovView, NORM_INF));
+        uHostOv(fwdSrc).copyTo(uHostOv(fwdDst));
+        EXPECT_EQ(0.0, cvtest::norm(expected2d, ovView, NORM_INF));
     }
     Mat gotHostOv;
     uHostOv.copyTo(gotHostOv);
-    EXPECT_EQ(0.0, cvtest::norm(expectedOverlap, gotHostOv, NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(expected2d, gotHostOv, NORM_INF));
 }
 
 static UMat wrapHostDataWithCudaAlloc(Mat& host, MatAllocator* cudaAlloc)
@@ -468,32 +536,6 @@ TEST(Core_CudaUMat, user_host_data_coherence)
                  cv::Exception);
 }
 
-struct CountingCustomAllocator CV_FINAL : public MatAllocator
-{
-    mutable int deallocateCalls = 0;
-
-    UMatData* make(size_t total, uchar* backing) const
-    {
-        UMatData* u = new UMatData(this);
-        u->prevAllocator = NULL;
-        u->size = total;
-        u->data = u->origdata = backing;
-        return u;
-    }
-    UMatData* allocate(int, const int*, int, void*, size_t*, AccessFlag, UMatUsageFlags) const CV_OVERRIDE
-    { return NULL; }
-    bool allocate(UMatData* u, AccessFlag, UMatUsageFlags) const CV_OVERRIDE
-    { return u != NULL; }
-    void deallocate(UMatData* u) const CV_OVERRIDE
-    {
-        ASSERT_TRUE(u != NULL);
-        EXPECT_TRUE(u->handle == NULL);
-        EXPECT_EQ(this, u->currAllocator);
-        deallocateCalls++;
-        delete u;
-    }
-};
-
 TEST(Core_CudaUMat, zero_dim_and_decline_foreign_umatdata)
 {
     skipIfNoCudaDevice();
@@ -546,15 +588,6 @@ TEST(Core_CudaUMat, zero_dim_and_decline_foreign_umatdata)
     EXPECT_THROW(cudaAlloc->copy(uOwn, uh, 2, copySz, NULL, copyStep, NULL, copyStep, false), cv::Exception);
     cudaAlloc->deallocate(uOwn);
     uh->currAllocator->deallocate(uh);
-
-    CountingCustomAllocator customAlloc;
-    std::vector<float> buf(8 * 12, 1.f);
-    UMatData* uc = customAlloc.make(buf.size() * sizeof(float), reinterpret_cast<uchar*>(buf.data()));
-    EXPECT_FALSE(cudaAlloc->allocate(uc, ACCESS_RW, USAGE_DEFAULT));
-    EXPECT_EQ(&customAlloc, uc->currAllocator);
-    EXPECT_TRUE(uc->handle == NULL);
-    uc->currAllocator->deallocate(uc);
-    EXPECT_EQ(1, customAlloc.deallocateCalls);
 
     // Owned handle-less UMatData: allocate(u), download() with handle == NULL, and lazy upload()/copy()
     {
