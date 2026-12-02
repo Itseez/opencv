@@ -3450,17 +3450,7 @@ static void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw
 
 static bool useLinear2xUp8u(int cn)
 {
-#if CV_SIMD
-#if CV_SSE2
-    // without AVX2, 3-channel rows are no faster than with the separable kernel
-    if (cn == 3)
-        return checkHardwareSupport(CV_CPU_AVX2);
-#endif
-    return cn <= 4;
-#else
-    CV_UNUSED(cn);
-    return false;
-#endif
+    CV_CPU_DISPATCH(useLinear2xUp8u, (cn), CV_CPU_DISPATCH_MODES_ALL);
 }
 
 // INTER_LINEAR 8U at exactly 2x on both axes under PIXEL_CENTER, with the separable kernel's result.

@@ -55,8 +55,25 @@ int vresizeLanczos4_32f16u(const float** src, ushort* dst, const float* beta, in
 
 // One dst row of an exact 2x INTER_LINEAR upscale of 8U: M is the nearer source row, F the other one.
 void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw, int cn);
+// Whether resizeLinear2xRow8u is faster here than the separable kernel for cn channels.
+bool useLinear2xUp8u(int cn);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+
+bool useLinear2xUp8u(int cn)
+{
+#if CV_SIMD
+#if CV_SSE2 && !CV_AVX2
+    // without AVX2, 3-channel rows are no faster than with the separable kernel
+    if (cn == 3)
+        return false;
+#endif
+    return cn <= 4;
+#else
+    CV_UNUSED(cn);
+    return false;
+#endif
+}
 
 // Same result as the fixed-point separable INTER_LINEAR: the horizontal pass gives 512*E for an even
 // column (E = p[k-1] + 3*p[k]) and 512*O for an odd one (O = 3*p[k] + p[k+1]), and the vertical
