@@ -1116,6 +1116,7 @@ TEST(CV_ArucoDetectionCellRatioDict, serialization) {
 
     // malformed files are rejected, without crashing or allocating the declared marker size
     const char* invalidDictionaries[] = {
+        "nmarkers: -1\nmarkersize: 2\ndictEncoding: 1\n",
         "nmarkers: 1\nmarkersize: 0\ndictEncoding: 1\nmarker_0: []\n",
         "nmarkers: 1\nmarkersize: 65536\ndictEncoding: 1\nmarker_0: []\n",
         "nmarkers: 1\nmarkersize: 2\ndictEncoding: 2\nmarker_0: [0, 50, 100, 100]\n",
@@ -1185,6 +1186,21 @@ TEST(CV_ArucoDetectionCellRatioDict, separationDistance) {
             }
         }
     }
+}
+
+TEST(CV_ArucoDetectionCellRatioDict, invalidInput) {
+    // cell ratio data must be stored as bytes
+    EXPECT_THROW(aruco::Dictionary(Mat(1, 16, CV_32FC4, Scalar::all(0)), 4, 0, aruco::DICT_ENCODING_CELL_RATIO),
+                 cv::Exception);
+    aruco::Dictionary dict(aruco::Dictionary::getRatioListFromCellRatios(Mat(4, 4, CV_8UC1, Scalar(100))),
+                           4, 0, aruco::DICT_ENCODING_CELL_RATIO);
+    dict.bytesList = Mat(1, 16, CV_32FC4, Scalar::all(0));
+    EXPECT_THROW(dict.getMarkerBits(0), cv::Exception);
+
+    // cell ratios are percentages
+    EXPECT_THROW(aruco::Dictionary::getRatioListFromCellRatios(Mat(4, 4, CV_8UC1, Scalar(101))), cv::Exception);
+    EXPECT_THROW(aruco::Dictionary(Mat(1, 16, CV_8UC4, Scalar::all(101)), 4, 0, aruco::DICT_ENCODING_CELL_RATIO),
+                 cv::Exception);
 }
 
 /**

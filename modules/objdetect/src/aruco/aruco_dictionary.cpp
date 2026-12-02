@@ -169,8 +169,11 @@ Dictionary::Dictionary(): markerSize(0), maxCorrectionBits(0), dictEncoding(DICT
 
 Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr, int _dictEncoding) {
     CV_Assert(_dictEncoding == DICT_ENCODING_BINARY || _dictEncoding == DICT_ENCODING_CELL_RATIO);
-    if(_dictEncoding == DICT_ENCODING_CELL_RATIO && !_bytesList.empty())
+    if(_dictEncoding == DICT_ENCODING_CELL_RATIO && !_bytesList.empty()) {
+        CV_Assert(_bytesList.depth() == CV_8U);
         CV_Assert(_markerSize > 0 && (int64)_bytesList.cols * _bytesList.channels() == 4 * (int64)_markerSize * _markerSize);
+        CV_Assert(checkRange(_bytesList, true, NULL, 0, 101));
+    }
     markerSize = _markerSize;
     maxCorrectionBits = _maxcorr;
     bytesList = _bytesList;
@@ -181,6 +184,7 @@ Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr, int
 // cell ratios in percent of one bytesList row of a DICT_ENCODING_CELL_RATIO dictionary, in the
 // given rotation, see Dictionary::getRatioListFromCellRatios()
 static Mat _getCellRatiosFromRatioList(const Mat &ratioList, int markerSize, int rotationId = 0) {
+    CV_Assert(ratioList.depth() == CV_8U);
     CV_Assert(markerSize > 0 && ratioList.rows == 1);
     CV_Assert((int64)ratioList.total() * ratioList.channels() == 4 * (int64)markerSize * markerSize);
     CV_Assert(rotationId >= 0 && rotationId < 4);
@@ -194,7 +198,7 @@ bool Dictionary::readDictionary(const cv::FileNode& fn) {
     int nMarkers = 0, _markerSize = 0;
     if (fn.empty() || !readParameter("nmarkers", nMarkers, fn) || !readParameter("markersize", _markerSize, fn))
         return false;
-    if (_markerSize <= 0)
+    if (_markerSize <= 0 || nMarkers < 0)
         return false;
     int _dictEncoding = (int)DICT_ENCODING_BINARY;
     readParameter("dictEncoding", _dictEncoding, fn);
@@ -476,6 +480,7 @@ Mat Dictionary::getRatioListFromCellRatios(const Mat &cellRatios) {
         for(int col = 0; col < markerSize; col++) {
             const int cell = row * markerSize + col;
             rot0[cell] = cellRatios.at<uchar>(row, col);
+            CV_Assert(rot0[cell] <= 100);
             rot1[cell] = cellRatios.at<uchar>(col, markerSize - 1 - row);
             rot2[cell] = cellRatios.at<uchar>(markerSize - 1 - row, markerSize - 1 - col);
             rot3[cell] = cellRatios.at<uchar>(markerSize - 1 - col, row);
