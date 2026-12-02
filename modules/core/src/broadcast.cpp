@@ -218,11 +218,7 @@ static bool fastSameShape(const Mat* const* arrays, int K, bool expandChannels,
         for (int i = 0; i < rdims; i++) if (a.size[i] != R.size[i]) return false;
     }
     const long long total = (long long)R.total() * rcn;   // channels folded into the 1D run
-    if (total > (long long)INT_MAX)
-    {
-        CV_LOG_ERROR(NULL, "broadcast: 1D fast path extent " << total << " exceeds INT_MAX, falling back to tiled path");
-        return false;
-    }
+    if (total > (long long)INT_MAX) { return false; }
     for (int k = 0; k < K; k++)
     {
         const Mat& a = *arrays[k];
@@ -311,15 +307,14 @@ void BroadcastOp::run(const Mat* const* arrays, int narrays,
     const int G = 16;                  // SIMD/cacheline granule
     int tw = W, th = Hgt;
 
-    auto ceilDiv = [](int n, int d) { return 1 + (n - 1) / d; };
     auto ntilesOf = [&](int tw_, int th_) {
-        long long nw = ceilDiv(W, tw_), nh = ceilDiv(Hgt, th_);
+        long long nw = cv::divUp(W, tw_), nh = cv::divUp(Hgt, th_);
         return nplanes * nh * nw;
     };
     long long ntiles = ntilesOf(tw, th);
     while (ntiles < wantTiles && th > 1)               // split height for parallelism
     {
-        th = ceilDiv(th, 2);
+        th = cv::divUp(th, 2);
         ntiles = ntilesOf(tw, th);
     }
     while (ntiles < wantTiles && tw > G)               // then split width
@@ -330,8 +325,8 @@ void BroadcastOp::run(const Mat* const* arrays, int narrays,
     }
     CV_Assert(ntiles <= (long long)INT_MAX);
 
-    const int ntilesW = ceilDiv(W, tw);
-    const int ntilesH = ceilDiv(Hgt, th);
+    const int ntilesW = cv::divUp(W, tw);
+    const int ntilesH = cv::divUp(Hgt, th);
 
     // ---- 7. execution; decode tile index -> per-operand slices. stepx/stepy are the same for
     //         every tile, so they are set ONCE; only the per-tile base pointer is recomputed. ----
