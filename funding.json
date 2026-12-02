@@ -1,0 +1,63 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
+  "version": "v1.1.0",
+  "entity": {
+    "type": "organisation",
+    "role": "steward",
+    "name": "Open Source Vision Foundation",
+    "email": "grants@opencv.org",
+    "description": "Open Source Vision Foundation is the U.S. 501(c)(3) nonprofit that operates OpenCV. We support the development and maintenance of freely available computer vision software. Support helps the people who maintain the library, test changes, review community contributions, and keep useful computer vision tools available to everyone.",
+    "webpageUrl": {
+      "url": "https://github.com/opencv"
+    }
+  },
+  "projects": [
+    {
+      "guid": "opencv",
+      "name": "OpenCV",
+      "description": "OpenCV is an open source computer vision and machine learning library released under the Apache License 2.0. It provides reusable algorithms for working with images and video, with C++, Python and Java interfaces across major desktop and mobile platforms. Students, researchers and developers use OpenCV as a shared foundation for their applications.",
+      "webpageUrl": {
+        "url": "https://github.com/opencv/opencv"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/opencv/opencv"
+      },
+      "licenses": [
+        "spdx:Apache-2.0"
+      ],
+      "tags": [
+        "computer-vision",
+        "machine-learning",
+        "image-processing",
+        "video",
+        "library",
+        "cpp",
+        "python"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/opencv",
+        "description": "OpenCV's official GitHub Sponsors page. For grant payment arrangements and required nonprofit documentation, contact grants@opencv.org."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "opencv-maintenance",
+        "status": "active",
+        "name": "OpenCV maintenance and sustainability",
+        "description": "We are seeking $100,000 for one year to help sustain OpenCV's ongoing maintenance and development. Support will contribute to core developer work, bug fixes, testing, documentation, and review of community contributions. These are continuing needs of the existing library. The request is for general project support rather than a new product or a fixed staffing commitment.",
+        "amount": 100000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "github-sponsors"
+        ]
+      }
+    ]
+  }
+}
