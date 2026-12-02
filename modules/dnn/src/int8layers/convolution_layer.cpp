@@ -353,7 +353,7 @@ public:
         // Padding Type
         tim::vx::PadType tvPadType;
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             tvPadType = tim::vx::PadType::AUTO; // TODO! check the padding type.
         }

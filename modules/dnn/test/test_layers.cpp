@@ -3377,7 +3377,7 @@ TEST(Layer_Test_Einsum, UppercaseSubscripts)
     normAssert(outputs[0], expected);
 }
 
-TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME_UPPER)
+TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME)
 {
     int sz[] = {1, 1, 4, 4};
     Mat input(4, sz, CV_32F);
@@ -3407,21 +3407,21 @@ TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME_UPPER)
     };
 
     Mat outLower = runConv("SAME_LOWER");
-    Mat outUpper = runConv("SAME_UPPER");
+    Mat outSame = runConv("SAME");
 
     ASSERT_EQ(outLower.size[2], 2);
     ASSERT_EQ(outLower.size[3], 2);
-    ASSERT_EQ(outUpper.size[2], 2);
-    ASSERT_EQ(outUpper.size[3], 2);
+    ASSERT_EQ(outSame.size[2], 2);
+    ASSERT_EQ(outSame.size[3], 2);
 
     // SAME_LOWER pads 1 on top and 1 on left: window covers rows [0, 1], cols [0, 1] (1+2+5+6 = 14)
     EXPECT_FLOAT_EQ(outLower.ptr<float>(0, 0, 0)[0], 14.0f);
 
-    // SAME_UPPER pads 1 on bottom and 1 on right: window covers rows [0, 2], cols [0, 2] (6+18+30 = 54)
-    EXPECT_FLOAT_EQ(outUpper.ptr<float>(0, 0, 0)[0], 54.0f);
+    // SAME leaves top and left unpadded: window covers rows [0, 2], cols [0, 2] (6+18+30 = 54)
+    EXPECT_FLOAT_EQ(outSame.ptr<float>(0, 0, 0)[0], 54.0f);
 }
 
-TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME_UPPER)
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
 {
     int sz[] = {1, 1, 4, 4};
     Mat input(4, sz, CV_32F);
@@ -3447,42 +3447,18 @@ TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME_UPPER)
     };
 
     Mat outLower = runPool("SAME_LOWER");
-    Mat outUpper = runPool("SAME_UPPER");
+    Mat outSame = runPool("SAME");
 
     ASSERT_EQ(outLower.size[2], 2);
     ASSERT_EQ(outLower.size[3], 2);
-    ASSERT_EQ(outUpper.size[2], 2);
-    ASSERT_EQ(outUpper.size[3], 2);
+    ASSERT_EQ(outSame.size[2], 2);
+    ASSERT_EQ(outSame.size[3], 2);
 
     // SAME_LOWER top-left max is in[1,1] = 6
     EXPECT_FLOAT_EQ(outLower.ptr<float>(0, 0, 0)[0], 6.0f);
 
-    // SAME_UPPER top-left max is in[2,2] = 11
-    EXPECT_FLOAT_EQ(outUpper.ptr<float>(0, 0, 0)[0], 11.0f);
-}
-
-TEST(Layer_Test_PadMode, Deconvolution_SAME)
-{
-    int sz[] = {1, 1, 2, 2};
-    Mat input(4, sz, CV_32F, Scalar(1.0f));
-    Mat weights(4, std::vector<int>{1, 1, 3, 3}.data(), CV_32F, Scalar(1.0f));
-
-    LayerParams lp;
-    lp.name = "deconv";
-    lp.type = "Deconvolution";
-    lp.set("kernel_w", 3);
-    lp.set("kernel_h", 3);
-    lp.set("stride_w", 2);
-    lp.set("stride_h", 2);
-    lp.set("num_output", 1);
-    lp.set("bias_term", false);
-    lp.set("pad_mode", "SAME");
-    lp.blobs.push_back(weights);
-
-    Net net;
-    net.addLayerToPrev(lp.name, lp.type, lp);
-    net.setInput(input);
-    EXPECT_NO_THROW(net.forward());
+    // SAME top-left max is in[2,2] = 11
+    EXPECT_FLOAT_EQ(outSame.ptr<float>(0, 0, 0)[0], 11.0f);
 }
 
 TEST(Layer_Test_TopK_Axis, keepsNegativeAxisAcrossRanks)

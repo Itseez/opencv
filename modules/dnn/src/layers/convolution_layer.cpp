@@ -764,22 +764,14 @@ public:
         // recalculate pads in case of "SAME" padMode with odd pads
         // since in 'getConvPoolPaddings' pads are divided equally
         // leading to the loss of one pad
-        if (padMode == "SAME" || padMode == "SAME_UPPER" || padMode == "SAME_LOWER")
+        if (padMode == "SAME")
         {
             for (int i = 0; i < pads_begin.size(); i++) {
                 if (strides[i] <= kernel_size[i])
                 {
                     int pads_at_i = kernel_size[i] - 1 - (shape_x[i+2] - 1 + strides[i]) % strides[i];
-                    if (padMode == "SAME_LOWER")
-                    {
-                        pads_begin[i] = pads_at_i - pads_at_i / 2;
-                        pads_end[i] = pads_at_i / 2;
-                    }
-                    else
-                    {
-                        pads_begin[i] = pads_at_i / 2;
-                        pads_end[i] = pads_at_i - pads_begin[i];
-                    }
+                    pads_begin[i] = pads_at_i / 2;
+                    pads_end[i] = pads_at_i - pads_begin[i];
                 }
             }
         }
@@ -1362,7 +1354,7 @@ public:
         config.dilations.assign(std::begin(dilations), std::end(dilations));
         config.strides.assign(std::begin(strides), std::end(strides));
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             config.padMode = ConvolutionConfiguration::PaddingMode::MANUAL;
             config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));

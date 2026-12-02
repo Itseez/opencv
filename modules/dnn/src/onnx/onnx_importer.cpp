@@ -2061,11 +2061,10 @@ void ONNXImporter::parseConvTranspose(LayerParams& layerParams, const opencv_onn
 {
     CV_Assert(node_proto.input_size() >= 2);
     layerParams.type = "Deconvolution";
-    if (layerParams.has("pad_mode"))
+    if (layerParams.has("pad_mode") && layerParams.get<String>("pad_mode") == "SAME_LOWER")
     {
-        String padMode = toUpperCase(layerParams.get<String>("pad_mode"));
-        if (padMode == "SAME_UPPER" || padMode == "SAME_LOWER")
-            layerParams.set("pad_mode", "SAME");
+        CV_LOG_WARNING(NULL, "DNN/ONNXImporter: ConvTranspose with auto_pad=SAME_LOWER is not supported and will be computed as SAME_UPPER");
+        layerParams.set("pad_mode", "SAME");
     }
     for (int j = 1; j < node_proto.input_size(); j++) {
         layerParams.blobs.push_back(getBlob(node_proto, j));
