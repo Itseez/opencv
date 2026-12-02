@@ -8426,12 +8426,7 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
         }
 
-        // BORDER_TRANSPARENT takes this path for every full batch, so use a constant
-        // size there to let the compiler replace the library call with a few moves
-        if (dlen == BATCH)
-            memcpy(dst, outbuf, BATCH*NCHANNELS*sizeof(dst[0]));
-        else
-            memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
+        memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
     }
 }
 #endif
