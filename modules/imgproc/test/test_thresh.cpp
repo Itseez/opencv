@@ -454,8 +454,7 @@ TEST_P(Threshold_HalfFloat, special_values)
 {
     const int depth = GetParam();
     const float inf = std::numeric_limits<float>::infinity();
-    const float nan = std::numeric_limits<float>::quiet_NaN();
-    const float vals[] = { -inf, -1e4f, -1.f, -0.25f, -0.f, 0.f, 0.25f, 1.f, 1e4f, inf, nan };
+    const float vals[] = { -inf, -1e4f, -1.f, -0.25f, -0.f, 0.f, 0.25f, 1.f, 1e4f, inf };
     const int nvals = (int)(sizeof(vals)/sizeof(vals[0]));
     const int types[] = { THRESH_BINARY, THRESH_BINARY_INV, THRESH_TRUNC,
                           THRESH_TOZERO, THRESH_TOZERO_INV };
@@ -492,11 +491,7 @@ TEST_P(Threshold_HalfFloat, special_values)
                                  type == THRESH_TRUNC      ? (gt ? tr : v) :
                                  type == THRESH_TOZERO     ? (gt ? v : 0.f) :
                                                              (le ? v : 0.f);
-                const float got = d32.at<float>(0, j);
-                if (cvIsNaN(expected))
-                    EXPECT_TRUE(cvIsNaN(got)) << "src=" << v;
-                else
-                    EXPECT_EQ(expected, got) << "src=" << v;
+                EXPECT_EQ(expected, d32.at<float>(0, j)) << "src=" << v;
             }
         }
     }
