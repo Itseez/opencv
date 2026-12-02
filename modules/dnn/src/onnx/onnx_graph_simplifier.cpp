@@ -1944,13 +1944,14 @@ static bool isPathInsideDir(const std::string& dir, const std::string& path)
 // utils::fs::canonical() is _fullpath() here, which normalizes a path lexically and leaves every
 // reparse point in it alone, so a junction or a directory symlink below the model directory would
 // survive a containment check made on its result. The final name of an opened handle is the path
-// the open landed on, which is what realpath() reports on POSIX.
-static std::string resolveReparsePoints(const std::string& path)
+// the open landed on, which is what realpath() reports on POSIX. False when that name cannot be
+// established: the lexical result is not a substitute, since its reparse points are still in place.
+static bool resolveReparsePoints(const std::string& path, std::string& result)
 {
     const int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                              path.c_str(), (int)path.size(), NULL, 0);
     if (wide_len <= 0)
-        return path;
+        return false;
     std::wstring wide((size_t)wide_len, L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), (int)path.size(),
                         &wide[0], wide_len);
@@ -1961,7 +1962,7 @@ static std::string resolveReparsePoints(const std::string& path)
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE)
-        return path;
+        return false;
     // Short of room, the call reports the size it wants, counting the terminator.
     std::wstring real((size_t)MAX_PATH, L'\0');
     DWORD len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
@@ -1974,33 +1975,35 @@ static std::string resolveReparsePoints(const std::string& path)
     }
     CloseHandle(h);
     if (len == 0 || len >= real.size())
-        return path;
+        return false;
     real.resize((size_t)len);
 
     const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(),
                                              NULL, 0, NULL, NULL);
     if (utf8_len <= 0)
-        return path;
-    std::string result((size_t)utf8_len, '\0');
+        return false;
+    result.assign((size_t)utf8_len, '\0');
     WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(), &result[0], utf8_len,
                         NULL, NULL);
     // The name comes back in "\\?\" form, which not every consumer of a path accepts.
     if (result.compare(0, 8, "\\\\?\\UNC\\") == 0)
-        return "\\\\" + result.substr(8);
-    if (result.compare(0, 4, "\\\\?\\") == 0)
-        return result.substr(4);
-    return result;
+        result = "\\\\" + result.substr(8);
+    else if (result.compare(0, 4, "\\\\?\\") == 0)
+        result = result.substr(4);
+    return true;
 }
 #endif
 
-// The path with every link in it resolved, i.e. the name the open will land on.
-static std::string canonicalPath(const std::string& path)
+// The path with every link in it resolved, i.e. the name the open will land on. False when that
+// name cannot be established.
+static bool canonicalPath(const std::string& path, std::string& result)
 {
     const std::string full_path = utils::fs::canonical(path);
 #ifdef _WIN32
-    return resolveReparsePoints(full_path);
+    return resolveReparsePoints(full_path, result);
 #else
-    return full_path;  // canonical() is realpath() here, which resolves links already
+    result = full_path;  // canonical() is realpath() here, which resolves links already
+    return true;
 #endif
 }
 
@@ -2026,12 +2029,18 @@ static std::string resolveExternalDataPath(const std::string& base_path,
 
     std::string full_path = utils::fs::join(base_path, location);
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
-    // canonicalPath() hands back what it cannot resolve, so only an existing file says anything
-    // about containment; a missing one still fails at the open, with the message it had before.
+    // Only an existing file says anything about containment; a missing one still fails at the
+    // open, with the message it had before.
     if (utils::fs::exists(full_path))
     {
-        const std::string real_path = canonicalPath(full_path);
-        if (!isPathInsideDir(canonicalPath(base_path), real_path))
+        // A name that cannot be canonicalized is rejected rather than compared as it is: the
+        // check would then run on a path whose reparse points were never resolved.
+        std::string real_path, real_base;
+        if (!canonicalPath(full_path, real_path) || !canonicalPath(base_path, real_base))
+            CV_Error(Error::StsBadArg,
+                     format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be "
+                            "resolved to a canonical path", location.c_str(), tensor_name.c_str()));
+        if (!isPathInsideDir(real_base, real_path))
             CV_Error(Error::StsBadArg,
                      format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
                             "outside the model directory", location.c_str(), tensor_name.c_str(),
