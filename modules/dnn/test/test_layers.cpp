@@ -6679,4 +6679,132 @@ TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
     EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
 }
 
+TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
+{
+    // Input [2, 2, 4] with power-of-two normalization size (exact in float32 and float64):
+    // slice (0,0): [1, 2, 3, 4] -> mean = 2.5, var = 1.25
+    // slice (0,1): [2, 4, 6, 8] -> mean = 5.0, var = 5.0
+    // slice (1,0): [-3, -1, 1, 3] -> mean = 0.0, var = 5.0
+    // slice (1,1): [4, 4, 4, 4] -> mean = 4.0, var = 0.0
+    const int xDims[] = {2, 2, 4};
+    const int meanDims[] = {2, 2, 1};
+    const double xVals[] = {
+        1, 2, 3, 4,
+        2, 4, 6, 8,
+        -3, -1, 1, 3,
+        4, 4, 4, 4
+    };
+    const double scaleVals[] = {2.0, 0.5, 1.0, 1.5};
+    const double biasVals[] = {0.5, -1.0, 2.0, -0.25};
+    const float eps = 1e-5f;
+
+    const double refMean[] = {2.5, 5.0, 0.0, 4.0};
+    const double refVar[] = {1.25, 5.0, 5.0, 0.0};
+    double refInvStd[4];
+    double refYWithBias[16], refYNoBias[16];
+    for (int i = 0; i < 4; ++i)
+    {
+        refInvStd[i] = 1.0 / std::sqrt(refVar[i] + (double)eps);
+        for (int j = 0; j < 4; ++j)
+        {
+            double normVal = (xVals[i * 4 + j] - refMean[i]) * refInvStd[i] * scaleVals[j];
+            refYNoBias[i * 4 + j] = normVal;
+            refYWithBias[i * 4 + j] = normVal + biasVals[j];
+        }
+    }
+
+    auto makeMat = [](int dims, const int* sz, const double* vals, int type) {
+        Mat m64(dims, sz, CV_64F);
+        std::memcpy(m64.ptr<double>(), vals, m64.total() * sizeof(double));
+        if (type == CV_64F)
+            return m64;
+        Mat m32;
+        m64.convertTo(m32, CV_32F);
+        return m32;
+    };
+
+    for (int type : {CV_32F, CV_64F})
+    {
+        const double tol = (type == CV_64F) ? 1e-10 : 1e-5;
+        Mat x = makeMat(3, xDims, xVals, type);
+        Mat scale = makeMat(1, &xDims[2], scaleVals, type);
+        Mat bias = makeMat(1, &xDims[2], biasVals, type);
+        Mat expectedMean = makeMat(3, meanDims, refMean, type);
+        Mat expectedInvStd = makeMat(3, meanDims, refInvStd, type);
+
+        for (bool withBias : {false, true})
+        {
+            Mat expectedY = makeMat(3, xDims, withBias ? refYWithBias : refYNoBias, type);
+
+            for (int noutputs : {1, 2, 3})
+            {
+                SCOPED_TRACE(cv::format("type=%d withBias=%d noutputs=%d", type, (int)withBias, noutputs));
+                LayerParams lp;
+                lp.type = "LayerNormalization2";
+                lp.name = "test_layernorm2";
+                lp.set("axis", -1);
+                lp.set("epsilon", eps);
+                lp.blobs.push_back(scale);
+                if (withBias)
+                    lp.blobs.push_back(bias);
+
+                Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+                ASSERT_TRUE(layer);
+
+                std::vector<Mat> inputs = {x};
+                std::vector<MatShape> inpShapes = {shape(x)}, outShapes, intShapes;
+                std::vector<cv::dnn::MatType> inpTypes = {cv::dnn::MatType(type)}, outTypes, intTypes;
+                layer->getMemoryShapes(inpShapes, noutputs, outShapes, intShapes);
+                ASSERT_EQ(outShapes.size(), (size_t)noutputs);
+                layer->getTypes(inpTypes, noutputs, (int)intShapes.size(), outTypes, intTypes);
+
+                std::vector<Mat> outputs(noutputs), internals(intShapes.size());
+                for (int i = 0; i < noutputs; ++i)
+                {
+                    outputs[i].create(outShapes[i], outTypes[i]);
+                    outputs[i].setTo(Scalar(-999.0));
+                }
+                layer->finalize(inputs, outputs);
+                layer->forward(inputs, outputs, internals);
+
+                EXPECT_LE(cvtest::norm(outputs[0], expectedY, NORM_INF), tol);
+                if (noutputs >= 2)
+                    EXPECT_LE(cvtest::norm(outputs[1], expectedMean, NORM_INF), tol);
+                if (noutputs >= 3)
+                    EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
+            }
+        }
+
+        // Omitted optional Mean output (outputs = [Y, empty, InvStdDev])
+        {
+            SCOPED_TRACE(cv::format("type=%d omittedMean", type));
+            LayerParams lp;
+            lp.type = "LayerNormalization2";
+            lp.name = "test_layernorm2_omitted_mean";
+            lp.set("axis", -1);
+            lp.set("epsilon", eps);
+            lp.blobs.push_back(scale);
+            lp.blobs.push_back(bias);
+
+            Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+            ASSERT_TRUE(layer);
+
+            std::vector<Mat> inputs = {x};
+            std::vector<Mat> outputs = {
+                Mat(3, xDims, type, Scalar(-999.0)),
+                Mat(),
+                Mat(3, meanDims, type, Scalar(-999.0))
+            };
+            std::vector<Mat> internals;
+            layer->finalize(inputs, outputs);
+            layer->forward(inputs, outputs, internals);
+
+            Mat expectedY = makeMat(3, xDims, refYWithBias, type);
+            EXPECT_LE(cvtest::norm(outputs[0], expectedY, NORM_INF), tol);
+            EXPECT_TRUE(outputs[1].empty());
+            EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
+        }
+    }
+}
+
 }} // namespace
