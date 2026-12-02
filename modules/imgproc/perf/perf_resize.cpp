@@ -179,6 +179,31 @@ PERF_TEST_P(MatInfo_Size_Scale, ResizeAreaFast,
     SANITY_CHECK(dst, 1);
 }
 
+PERF_TEST_P(MatInfo_Size_Scale, ResizeAreaFast_16S_32F,
+            testing::Combine(
+                testing::Values(CV_16SC1, CV_16SC3, CV_16SC4, CV_32FC1, CV_32FC3, CV_32FC4),
+                testing::Values(szVGA, szqHD, sz720p, sz1080p),
+                testing::Values(2)
+                )
+            )
+{
+    int matType = get<0>(GetParam());
+    Size from = get<1>(GetParam());
+    int scale = get<2>(GetParam());
+
+    from.width = (from.width/scale)*scale;
+    from.height = (from.height/scale)*scale;
+
+    cv::Mat src(from, matType);
+    cv::Mat dst(from.height / scale, from.width / scale, matType);
+
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE_MULTIRUN(15) resize(src, dst, dst.size(), 0, 0, INTER_AREA);
+
+    SANITY_CHECK_NOTHING();
+}
+
 
 PERF_TEST_P(MatInfo_Size_Size, resizeDownAreaFractional,
             testing::Values(MatInfo_Size_Size_t(CV_8UC3, szVGA, Size(224, 224)),

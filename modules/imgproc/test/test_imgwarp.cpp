@@ -852,6 +852,45 @@ TEST(Resize, Area_fractional_shared_rows)
     EXPECT_EQ(0.0, cv::norm(dst, expected, NORM_INF));
 }
 
+TEST(Resize, Area_2x2)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const int widths[] = {1, 7, 33, 67, 131};
+    RNG& rng = theRNG();
+    for (int depth : depths)
+        for (int cn = 1; cn <= 4; cn++)
+            for (int dw : widths)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d dw=%d", depth, cn, dw));
+                const int dh = 3, type = CV_MAKETYPE(depth, cn);
+                Mat storage(dh*2 + 2, dw*2 + 5, type);
+                Mat src = storage(Rect(1, 1, dw*2, dh*2));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat src64, expected(dh, dw, CV_64FC(cn));
+                src.convertTo(src64, CV_64F);
+                for (int y = 0; y < dh; y++)
+                    for (int x = 0; x < dw*cn; x++)
+                    {
+                        const int x0 = (x/cn*2)*cn + x%cn;
+                        const double* S0 = src64.ptr<double>(y*2);
+                        const double* S1 = src64.ptr<double>(y*2 + 1);
+                        const double sum = S0[x0] + S0[x0 + cn] + S1[x0] + S1[x0 + cn];
+                        // integer depths: 2 channels take the generic path, which rounds sum*0.25 half to even
+                        expected.ptr<double>(y)[x] = depth == CV_32F ? sum*0.25 :
+                                                     cn == 2 ? std::nearbyint(sum/4) : std::floor((sum + 2)/4);
+                    }
+
+                Mat dst, dst64;
+                resize(src, dst, Size(dw, dh), 0, 0, INTER_AREA);
+                dst.convertTo(dst64, CV_64F);
+                EXPECT_LE(cvtest::norm(dst64, expected, NORM_INF), depth == CV_32F ? 1e-3 : 0);
+            }
+}
+
 TEST(Resize, Area_half)
 {
     const Size size(258, 130);
