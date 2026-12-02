@@ -891,6 +891,44 @@ TEST(Resize, Area_2x2)
             }
 }
 
+TEST(Resize, Area_fractional)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const Size sizes[][2] = {{Size(101, 37), Size(61, 23)}, {Size(640, 9), Size(213, 4)},
+                             {Size(97, 31), Size(13, 5)}, {Size(19, 7), Size(18, 6)}};
+    RNG& rng = theRNG();
+    struct UseOptimizedGuard
+    {
+        const bool saved = cv::useOptimized();
+        ~UseOptimizedGuard() { cv::setUseOptimized(saved); }
+    } guard;
+    for (int depth : depths)
+        for (int cn = 1; cn <= 5; cn++)
+            for (const auto& sz : sizes)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d %dx%d -> %dx%d", depth, cn,
+                                        sz[0].width, sz[0].height, sz[1].width, sz[1].height));
+                Mat storage(sz[0].height + 2, sz[0].width + 3, CV_MAKETYPE(depth, cn));
+                Mat src = storage(Rect(1, 1, sz[0].width, sz[0].height));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat dst, dstRef, src64, dst64;
+                cv::setUseOptimized(false);
+                resize(src, dstRef, sz[1], 0, 0, INTER_AREA);
+                cv::setUseOptimized(guard.saved);
+                resize(src, dst, sz[1], 0, 0, INTER_AREA);
+                EXPECT_EQ(0, cvtest::norm(dst, dstRef, NORM_INF));
+
+                src.convertTo(src64, CV_64F);
+                resize(src64, dst64, sz[1], 0, 0, INTER_AREA);
+                dst.convertTo(dst, CV_64F);
+                EXPECT_LE(cvtest::norm(dst, dst64, NORM_INF), depth == CV_32F ? 1e-3 : 1);
+            }
+}
+
 TEST(Resize, Area_half)
 {
     const Size size(258, 130);

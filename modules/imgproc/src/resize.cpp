@@ -2506,6 +2506,143 @@ inline void muladd(const WT* buf, int width, WT beta, WT* sum) {
 
 }  // namespace inter_area
 
+// Horizontal INTER_AREA taps, stored tap-major so that neighbouring dst elements load tap t
+// contiguously. Elements with fewer than ntaps taps repeat a valid index with zero weight.
+struct AreaXPlan
+{
+    int ntaps = 0, width = 0, vend = 0;
+    std::vector<int> idx, cnt;
+    std::vector<float> w;
+};
+
+static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth, int width, int cn,
+                            AreaXPlan& p )
+{
+    p.cnt.assign(width, 0);
+    int* cnt = p.cnt.data();
+    for( int k = 0; k < xtab_size; k++ )
+        cnt[xtab[k].di]++;
+    int ntaps = 0;
+    for( int e = 0; e < width; e += cn )
+        ntaps = std::max(ntaps, cnt[e]);
+
+    p.idx.resize((size_t)ntaps*width);
+    p.w.assign((size_t)ntaps*width, 0.f);
+    int* idx = p.idx.data();
+    float* w = p.w.data();
+    for( int k = 0, t = 0; k < xtab_size; k++ )
+    {
+        const int e = xtab[k].di;
+        t = k > 0 && xtab[k-1].di == e ? t + 1 : 0;
+        for( int c = 0; c < cn; c++ )
+        {
+            idx[(size_t)t*width + e + c] = xtab[k].si + c;
+            w[(size_t)t*width + e + c] = xtab[k].alpha;
+            if( t == 0 )
+                for( int q = cnt[e]; q < ntaps; q++ )
+                    idx[(size_t)q*width + e + c] = xtab[k].si + c;
+        }
+    }
+    for( int e = 0; e < width; e += cn )
+        for( int c = 1; c < cn; c++ )
+            cnt[e + c] = cnt[e];
+
+    // Pixels whose 4-float loads and stores stay inside the rows (3- and 4-channel path)
+    int e = 0;
+    if( cn == 3 || cn == 4 )
+        while( e + 4 <= width && (cnt[e] == 0 || idx[(size_t)(cnt[e] - 1)*width + e] + 4 <= swidth) )
+            e += cn;
+    p.ntaps = ntaps;
+    p.width = width;
+    p.vend = e;
+}
+
+static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
+{
+    const int width = p.width;
+    const int* idx = p.idx.data();
+    const float* w = p.w.data();
+    const int* cnt = p.cnt.data();
+    int e = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+#if CV_SIMD128
+    if( cn == 3 || cn == 4 )
+    {
+        for( ; e < p.vend; e += cn )
+        {
+            v_float32x4 acc = v_setzero_f32();
+            for( int t = 0; t < cnt[e]; t++ )
+            {
+                const size_t o = (size_t)t*width + e;
+                acc = v_add(acc, v_mul(v_load(S + idx[o]), v_setall_f32(w[o])));
+            }
+            v_store(D + e, acc);
+        }
+    }
+    else
+#endif
+    {
+        const int L = VTraits<v_float32>::vlanes();
+        for( ; e <= width - L; e += L )
+        {
+            const v_int32 vcnt = vx_load(cnt + e);
+            v_float32 acc = vx_setzero_f32();
+            for( int t = 0; t < p.ntaps; t++ )
+            {
+                const size_t o = (size_t)t*width + e;
+                const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), vcnt));
+                acc = v_select(m, v_add(acc, v_mul(vx_lut(S, idx + o), vx_load(w + o))), acc);
+            }
+            v_store(D + e, acc);
+        }
+    }
+#endif
+    for( ; e < width; e++ )
+    {
+        float acc = 0.f;
+        for( int t = 0; t < cnt[e]; t++ )
+            acc += S[idx[(size_t)t*width + e]]*w[(size_t)t*width + e];
+        D[e] = acc;
+    }
+}
+
+static inline const float* areaRowToFloat( const float* S, int, float* ) { return S; }
+
+template<typename T>
+static const float* areaRowToFloat( const T* S, int n, float* buf )
+{
+    int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    for( ; x <= n - L; x += L )
+    {
+        v_float32 v;
+        if constexpr (std::is_same<T, uchar>::value)
+            v = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(S + x)));
+        else if constexpr (std::is_same<T, ushort>::value)
+            v = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand(S + x)));
+        else
+            v = v_cvt_f32(vx_load_expand(S + x));
+        v_store(buf + x, v);
+    }
+#endif
+    for( ; x < n; x++ )
+        buf[x] = (float)S[x];
+    return buf;
+}
+
+template<typename T>
+static bool areaHRow( const T* S, float* D, float* srow, int n, const AreaXPlan& p, int cn )
+{
+    if( p.ntaps == 0 )
+        return false;
+    areaHPass(areaRowToFloat(S, n, srow), D, p, cn);
+    return true;
+}
+
+template<typename T>
+static bool areaHRow( const T*, double*, float*, int, const AreaXPlan&, int ) { return false; }
+
 template<typename T, typename WT> class ResizeArea_Invoker :
     public ParallelLoopBody
 {
@@ -2513,7 +2650,8 @@ public:
     ResizeArea_Invoker( const Mat& _src, Mat& _dst,
                         const DecimateAlpha* _xtab, int _xtab_size,
                         const DecimateAlpha* _ytab, int _ytab_size,
-                        const int* _tabofs )
+                        const int* _tabofs, const AreaXPlan& _xplan ) :
+        xplan(_xplan)
     {
         src = &_src;
         dst = &_dst;
@@ -2530,6 +2668,7 @@ public:
         int cn = dst->channels();
         dsize.width *= cn;
         AutoBuffer<WT> _buffer(dsize.width*2);
+        AutoBuffer<float> _srow(xplan.ntaps > 0 && !std::is_same<T, float>::value ? src->cols*cn : 1);
         const DecimateAlpha* xtab = xtab0;
         int xtab_size = xtab_size0;
         WT *buf = _buffer.data(), *sum = buf + dsize.width;
@@ -2551,61 +2690,64 @@ public:
             {
                 prev_sy = sy;
                 const T* S = src->template ptr<T>(sy);
-                for( dx = 0; dx < dsize.width; dx++ )
-                    buf[dx] = (WT)0;
+                if( !areaHRow(S, buf, _srow.data(), src->cols*cn, xplan, cn) )
+                {
+                    for( dx = 0; dx < dsize.width; dx++ )
+                        buf[dx] = (WT)0;
 
-                if( cn == 1 )
-                    for( k = 0; k < xtab_size; k++ )
+                    if( cn == 1 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            buf[dxn] += S[xtab[k].si]*alpha;
+                        }
+                    else if( cn == 2 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1;
+                        }
+                    else if( cn == 3 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            WT t2 = buf[dxn+2] + S[sxn+2]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1; buf[dxn+2] = t2;
+                        }
+                    else if( cn == 4 )
                     {
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        buf[dxn] += S[xtab[k].si]*alpha;
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1;
+                            t0 = buf[dxn+2] + S[sxn+2]*alpha;
+                            t1 = buf[dxn+3] + S[sxn+3]*alpha;
+                            buf[dxn+2] = t0; buf[dxn+3] = t1;
+                        }
                     }
-                else if( cn == 2 )
-                    for( k = 0; k < xtab_size; k++ )
+                    else
                     {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                    }
-                else if( cn == 3 )
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        WT t2 = buf[dxn+2] + S[sxn+2]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1; buf[dxn+2] = t2;
-                    }
-                else if( cn == 4 )
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                        t0 = buf[dxn+2] + S[sxn+2]*alpha;
-                        t1 = buf[dxn+3] + S[sxn+3]*alpha;
-                        buf[dxn+2] = t0; buf[dxn+3] = t1;
-                    }
-                }
-                else
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        for( int c = 0; c < cn; c++ )
-                            buf[dxn + c] += S[sxn + c]*alpha;
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            for( int c = 0; c < cn; c++ )
+                                buf[dxn + c] += S[sxn + c]*alpha;
+                        }
                     }
                 }
             }
@@ -2632,6 +2774,7 @@ private:
     const DecimateAlpha* ytab;
     int xtab_size0, ytab_size;
     const int* tabofs;
+    const AreaXPlan& xplan;
 };
 
 
@@ -2639,9 +2782,9 @@ template <typename T, typename WT>
 static void resizeArea_( const Mat& src, Mat& dst,
                          const DecimateAlpha* xtab, int xtab_size,
                          const DecimateAlpha* ytab, int ytab_size,
-                         const int* tabofs, const Range& range )
+                         const int* tabofs, const AreaXPlan& xplan, const Range& range )
 {
-    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs);
+    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, xplan);
     invoker(range);
 }
 
@@ -2658,7 +2801,7 @@ typedef void (*ResizeAreaFastFunc)( const Mat& src, Mat& dst,
 typedef void (*ResizeAreaFunc)( const Mat& src, Mat& dst,
                                 const DecimateAlpha* xtab, int xtab_size,
                                 const DecimateAlpha* ytab, int ytab_size,
-                                const int* yofs, const Range& range);
+                                const int* yofs, const AreaXPlan& xplan, const Range& range);
 
 
 // Shared resize-area coefficient-table math for the CPU and OpenCL callers; the
@@ -3326,12 +3469,15 @@ public:
             }
         }
         tabofs[dy] = ytab_size;
+        // 32FC2: the scalar loop's 2-channel branch is faster than the gather
+        if( CV_MAT_DEPTH(type) != CV_64F && type != CV_32FC2 && cv::useOptimized() )
+            buildAreaXPlan(xtab, xtab_size, ssize.width*cn, dsize.width*cn, cn, xplan);
     }
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
     {
-        func(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, rows);
+        func(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, xplan, rows);
     }
 
 private:
@@ -3341,6 +3487,7 @@ private:
     DecimateAlpha *xtab, *ytab;
     int xtab_size, ytab_size;
     int* tabofs;
+    AreaXPlan xplan;
 };
 
 // Taps per axis of a separable kernel; INTER_AREA upscales with linear taps.
