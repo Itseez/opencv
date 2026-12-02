@@ -15,14 +15,16 @@
 namespace cv { namespace ew {
 
 // ---- pluggable-HAL bridge for exp/log --------------------------------------------------------
-// The raw cv_hal_* entry points return int for a reason: without an installed HAL they are stubs
-// returning CV_HAL_ERROR_NOT_IMPLEMENTED. getMathFunc PROBES each one once (a 1-element call on
-// the safe input 1.0 - fine for both exp and log): implemented -> wrap it as an engine kernel
-// (the function pointer rides in TKernel::userdata, castKernel-style) and the engine adds tiling
-// and parallelism on top of the vendor code; not implemented -> the engine's own v_exp/v_log
-// kernels. Uniform over ANY HAL (an external vendor one, the IPP HAL module, ...) - the get is
-// called once per program build, the probe cost is nothing next to the kernel calls that follow.
-template<typename T>
+// The raw cv_hal_* entry points return int for a reason: a HAL may decline ANY individual call
+// with CV_HAL_ERROR_NOT_IMPLEMENTED (e.g. the IPP HAL does so on every call while IPP is disabled
+// at run time via cv::ipp::setUseIPP(false); a vendor HAL may support only some sizes/alignments).
+// So the decision cannot be made once and cached: when a HAL is compiled in, getMathFunc wraps it
+// as an engine kernel (the function pointer rides in TKernel::userdata, castKernel-style) and the
+// engine adds tiling and parallelism on top of the vendor code; each span the HAL declines is
+// computed by the engine's own v_exp/v_log kernel instead - the same contract as CALL_HAL in
+// cv::hal::exp32f & co. When no HAL is compiled in (cv_hal_* is the hal_ni_* stub), the engine's
+// own kernel is returned directly, with no per-call overhead.
+template<typename T, TOp OP>
 static int halUnaryKernel(const void* src0_, size_t s0y, size_t s0x,
                           const void*, size_t, size_t, const void*, size_t, size_t,
                           void* dst_, size_t dsty, int width, int height,
@@ -30,6 +32,7 @@ static int halUnaryKernel(const void* src0_, size_t s0y, size_t s0x,
 {
     typedef int (*HalFunc)(const T*, T*, int);
     const HalFunc fn = (HalFunc)userdata;
+    const int depth = traits::Depth<T>::value;
     s0y /= sizeof(T);
     dsty /= sizeof(T);
     CV_Assert(s0x <= 1u);
@@ -39,17 +42,24 @@ static int halUnaryKernel(const void* src0_, size_t s0y, size_t s0x,
     const int urows = (s0y == 0 && height > 1) ? 1 : height;   // vertical broadcast: 1 row + copies
     for (int y = 0; y < urows; y++, src0 += s0y, dst += dsty)
     {
-        int code;
         if (s0x == 0)                     // broadcast-scalar source: one value covers the row
         {
             T v;
-            code = fn(src0, &v, 1);
+            int code = fn(src0, &v, 1);
+            if (code == CV_HAL_ERROR_NOT_IMPLEMENTED)
+                mathSpanEngine(OP, depth, src0, &v, 1);
+            else if (code != CV_HAL_ERROR_OK)
+                return code;              // a real HAL error - let exec assert
             for (int x = 0; x < width; x++) dst[x] = v;
         }
         else
-            code = fn(src0, dst, width);
-        if (code != CV_HAL_ERROR_OK)
-            return code;                  // shouldn't happen (probed at get time) - let exec assert
+        {
+            int code = fn(src0, dst, width);
+            if (code == CV_HAL_ERROR_NOT_IMPLEMENTED)
+                mathSpanEngine(OP, depth, src0, dst, width);   // HAL declined this call
+            else if (code != CV_HAL_ERROR_OK)
+                return code;              // a real HAL error - let exec assert
+        }
     }
     dst = (T*)dst_;
     for (int y = urows; y < height; y++)
@@ -57,13 +67,13 @@ static int halUnaryKernel(const void* src0_, size_t s0y, size_t s0x,
     return 0;
 }
 
-template<typename T, typename HalFunc>
-static TKernel probeHalUnary(HalFunc fn)
+// Wrap the HAL entry point `fn` unless it is the built-in "not implemented" stub.
+template<typename T, TOp OP>
+static TKernel wrapHalUnary(int (*fn)(const T*, T*, int), int (*stub)(const T*, T*, int))
 {
-    T one = (T)1, r = (T)0;
-    if (fn(&one, &r, 1) == CV_HAL_ERROR_OK)
-        return {halUnaryKernel<T>, (void*)fn, 0};
-    return {};
+    if (fn == stub)
+        return {};
+    return {halUnaryKernel<T, OP>, (void*)fn, 0};
 }
 
 // The engine's OWN kernel for (op, T) - v_exp/v_log & co, no HAL/IPP tiers. The final fallback of
@@ -87,13 +97,14 @@ TKernel getMathFunc(TOp op, int T)
 {
     if ((op == OP_EXP || op == OP_LOG) && (T == CV_32F || T == CV_64F))
     {
-        // IPP now rides the cv_hal_* hooks too (hal/ipp), so the single probe below picks it up
-        // together with any external vendor HAL - no separate IPP tier needed here.
-        // probe results are process-lifetime stable; cache them (thread-safe magic statics)
-        static const TKernel exp32 = probeHalUnary<float >(cv_hal_exp32f);
-        static const TKernel exp64 = probeHalUnary<double>(cv_hal_exp64f);
-        static const TKernel log32 = probeHalUnary<float >(cv_hal_log32f);
-        static const TKernel log64 = probeHalUnary<double>(cv_hal_log64f);
+        // IPP now rides the cv_hal_* hooks too (hal/ipp), so this picks it up together with any
+        // external vendor HAL - no separate IPP tier needed here. Whether a HAL is compiled in is
+        // fixed at build time, so caching is safe; whether it accepts a given call is not, which
+        // halUnaryKernel handles per call.
+        static const TKernel exp32 = wrapHalUnary<float,  OP_EXP>(cv_hal_exp32f, hal_ni_exp32f);
+        static const TKernel exp64 = wrapHalUnary<double, OP_EXP>(cv_hal_exp64f, hal_ni_exp64f);
+        static const TKernel log32 = wrapHalUnary<float,  OP_LOG>(cv_hal_log32f, hal_ni_log32f);
+        static const TKernel log64 = wrapHalUnary<double, OP_LOG>(cv_hal_log64f, hal_ni_log64f);
         const TKernel* k = op == OP_EXP ? (T == CV_32F ? &exp32 : &exp64)
                                         : (T == CV_32F ? &log32 : &log64);
         if (k->fptr)
