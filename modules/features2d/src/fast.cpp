@@ -53,31 +53,27 @@ namespace cv
 {
 
 template<int patternSize>
-void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool nonmax_suppression)
+static void FAST_t_stripe(const Mat& img, const int* pixel, int rawThreshold, int threshold,
+                          const uchar* shared_threshold_tab, bool nonmax_suppression,
+                          int iBeg, int iEnd, std::vector<KeyPoint>& keypoints)
 {
-    Mat img = _img.getMat();
     const int K = patternSize/2, N = patternSize + K + 1;
-    int i, j, k, pixel[25];
-    makeOffsets(pixel, (int)img.step, patternSize);
+    int i, j, k;
+    CV_UNUSED(rawThreshold);
+
+    uchar threshold_tab[512];
+    memcpy(threshold_tab, shared_threshold_tab, sizeof(threshold_tab));
 
 #if CV_SIMD128
     const int quarterPatternSize = patternSize/4;
-    v_uint8x16 delta = v_setall_u8(0x80), t = v_setall_u8((char)threshold), K16 = v_setall_u8((char)K);
+    v_uint8x16 delta = v_setall_u8(0x80), t = v_setall_u8((char)rawThreshold), K16 = v_setall_u8((char)K);
 #if CV_TRY_AVX2
     Ptr<opt_AVX2::FAST_t_patternSize16_AVX2> fast_t_impl_avx2;
     if(CV_CPU_HAS_SUPPORT_AVX2)
-        fast_t_impl_avx2 = opt_AVX2::FAST_t_patternSize16_AVX2::getImpl(img.cols, threshold, nonmax_suppression, pixel);
+        fast_t_impl_avx2 = opt_AVX2::FAST_t_patternSize16_AVX2::getImpl(img.cols, rawThreshold, nonmax_suppression, pixel);
 #endif
 
 #endif
-
-    keypoints.clear();
-
-    threshold = std::min(std::max(threshold, 0), 255);
-
-    uchar threshold_tab[512];
-    for( i = -255; i <= 255; i++ )
-        threshold_tab[i+255] = (uchar)(i < -threshold ? 1 : i > threshold ? 2 : 0);
 
     uchar* buf[3] = { 0 };
     int* cpbuf[3] = { 0 };
@@ -93,8 +89,7 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
     {
         memset(buf[idx], 0, img.cols);
     }
-
-    for(i = 3; i < img.rows-2; i++)
+    for(i = std::max(3, iBeg - 2); i < iEnd; i++)
     {
         const uchar* ptr = img.ptr<uchar>(i) + 3;
         uchar* curr = buf[(i - 3)%3];
@@ -278,7 +273,7 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
 
         cornerpos[-1] = ncorners;
 
-        if( i == 3 )
+        if( i < iBeg )
             continue;
 
         const uchar* prev = buf[(i - 4 + 3)%3];
@@ -299,6 +294,86 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
             }
         }
     }
+}
+
+template<int patternSize>
+class FAST_t_Invoker CV_FINAL : public ParallelLoopBody
+{
+public:
+    FAST_t_Invoker(const Mat& _img, const int* _pixel, int _rawThreshold, int _threshold,
+                   const uchar* _threshold_tab, bool _nonmax, int _iBeg, int _iEnd, int _nstripes,
+                   std::vector<std::vector<KeyPoint> >& _parts)
+        : img(_img), pixel(_pixel), rawThreshold(_rawThreshold), threshold(_threshold),
+          threshold_tab(_threshold_tab), nonmax(_nonmax), iBeg(_iBeg), iEnd(_iEnd),
+          nstripes(_nstripes), parts(_parts) {}
+
+    void operator()(const Range& range) const CV_OVERRIDE
+    {
+        const int64 n = iEnd - iBeg;
+        for (int s = range.start; s < range.end; s++)
+        {
+            const int b = iBeg + (int)((n * s) / nstripes);
+            const int e = iBeg + (int)((n * (s + 1)) / nstripes);
+            FAST_t_stripe<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab, nonmax, b, e, parts[s]);
+        }
+    }
+
+private:
+    const Mat& img;
+    const int* pixel;
+    int rawThreshold, threshold;
+    const uchar* threshold_tab;
+    bool nonmax;
+    int iBeg, iEnd, nstripes;
+    std::vector<std::vector<KeyPoint> >& parts;
+};
+
+template<int patternSize>
+void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool nonmax_suppression)
+{
+    Mat img = _img.getMat();
+    int i, pixel[25];
+    makeOffsets(pixel, (int)img.step, patternSize);
+
+    keypoints.clear();
+
+    const int rawThreshold = threshold;
+    threshold = std::min(std::max(threshold, 0), 255);
+
+    uchar threshold_tab[512];
+    for( i = -255; i <= 255; i++ )
+        threshold_tab[i+255] = (uchar)(i < -threshold ? 1 : i > threshold ? 2 : 0);
+
+    const int iBeg = 4, iEnd = img.rows - 2;
+    if (iEnd <= iBeg)
+        return;
+
+    const int minStripeRows = 16;
+    const int64 minPixels = 64*64;
+    int nstripes = 1;
+    const int nthreads = getNumThreads();
+    if (nthreads > 1 && (int64)img.rows * img.cols >= minPixels)
+        nstripes = std::max(1, std::min(nthreads, (iEnd - iBeg) / minStripeRows));
+
+    if (nstripes == 1)
+    {
+        FAST_t_stripe<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab, nonmax_suppression,
+                                   iBeg, iEnd, keypoints);
+        return;
+    }
+
+    std::vector<std::vector<KeyPoint> > parts(nstripes);
+    parallel_for_(Range(0, nstripes),
+                  FAST_t_Invoker<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab,
+                                              nonmax_suppression, iBeg, iEnd, nstripes, parts),
+                  nstripes);
+
+    size_t total = 0;
+    for (int s = 0; s < nstripes; s++)
+        total += parts[s].size();
+    keypoints.reserve(total);
+    for (int s = 0; s < nstripes; s++)
+        keypoints.insert(keypoints.end(), parts[s].begin(), parts[s].end());
 }
 
 #ifdef HAVE_OPENCL
