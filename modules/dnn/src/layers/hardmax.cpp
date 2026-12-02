@@ -8,13 +8,17 @@ namespace cv
 namespace dnn
 {
 
+// ONNX Hardmax: https://onnx.ai/onnx/operators/onnx__Hardmax.html
+// Opset 13 and later find the maximum along the selected axis alone.
 class LayerHardmaxImpl CV_FINAL : public HardmaxLayer
 {
 public:
     int axis;
+    bool coerced2d;  // Before opset 13, reduce the flattened tail starting at axis.
     LayerHardmaxImpl(const LayerParams& params)
     {
         axis = params.get<int>("axis", -1);
+        coerced2d = params.get<bool>("coerced_2d", false);
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -97,8 +101,8 @@ public:
         auto *dst_ptr = dst.ptr<T>();
 
         const size_t outer_size = src.total(0, axis);
-        const auto mid_size = static_cast<size_t>(src.size[axis]);
-        const size_t inner_size = src.total(axis + 1);
+        const size_t mid_size = coerced2d ? src.total(axis) : static_cast<size_t>(src.size[axis]);
+        const size_t inner_size = coerced2d ? 1 : src.total(axis + 1);
         const size_t outer_step = src.total(axis);
         double nstripes = (double) outer_size * inner_size / 1024.0;
 

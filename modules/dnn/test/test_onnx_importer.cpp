@@ -1651,6 +1651,14 @@ TEST_P(Test_ONNX_layers, Softmax)
     }
 }
 
+TEST_P(Test_ONNX_layers, Hardmax_opset11)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only the OpenCV CPU backend is supported");
+    testONNXModels("hardmax_11_axis0");
+    testONNXModels("hardmax_11_default");
+}
+
 TEST_P(Test_ONNX_layers, Split_EltwiseMax)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2023000000)
