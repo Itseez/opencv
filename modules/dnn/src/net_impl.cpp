@@ -1670,9 +1670,6 @@ static void markLayerWeightsChanged(const Ptr<LayerInfo>& layer)
 static bool updateGraphLayerParam(const Ptr<LayerInfo>& layer, int numParam,
                                   const Mat& blob, int defaultC0, int accuracy)
 {
-    if (!layer || numParam < 0)
-        return false;
-
     if (numParam < (int)layer->blobs.size()) {
         layer->blobs[numParam] = blob;
         return true;
