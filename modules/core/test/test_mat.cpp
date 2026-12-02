@@ -1703,6 +1703,70 @@ TEST(Core_SVD, orthogonality)
 }
 
 
+TEST(Core_SVD, dispatched_reconstruction)
+{
+    const int sizes[][2] = { {50, 7}, {7, 50}, {33, 5}, {5, 33}, {37, 37}, {17, 3} };
+    const int nsizes = (int)(sizeof(sizes)/sizeof(sizes[0]));
+    RNG& rng = theRNG();
+
+    for( int t = 0; t < 2; t++ )
+    {
+        int type = t == 0 ? CV_32F : CV_64F;
+        double tol = t == 0 ? 1e-4 : 1e-10;
+
+        for( int s = 0; s < nsizes; s++ )
+        {
+            int rows = sizes[s][0], cols = sizes[s][1];
+            int k = std::min(rows, cols);
+            SCOPED_TRACE(cv::format("type=%d rows=%d cols=%d", type, rows, cols));
+
+            Mat A(rows, cols, type);
+            rng.fill(A, RNG::UNIFORM, -1, 1);
+
+            Mat W, U, Vt;
+            SVD::compute(A, W, U, Vt);
+
+            ASSERT_EQ(W.rows, k);
+            ASSERT_EQ(W.cols, 1);
+            ASSERT_EQ(U.rows, rows);
+            ASSERT_EQ(U.cols, k);
+            ASSERT_EQ(Vt.rows, k);
+            ASSERT_EQ(Vt.cols, cols);
+            ASSERT_EQ(W.type(), type);
+
+            // Singular values must be non-negative and sorted in descending order.
+            Mat W64;
+            W.convertTo(W64, CV_64F);
+            for( int i = 0; i < k; i++ )
+            {
+                ASSERT_GE(W64.at<double>(i), 0.);
+                if( i > 0 )
+                {
+                    ASSERT_GE(W64.at<double>(i-1), W64.at<double>(i));
+                }
+            }
+
+            // A == U * diag(W) * Vt
+            Mat recon = U * Mat::diag(W) * Vt;
+            EXPECT_LE(cvtest::norm(A, recon, NORM_INF | NORM_RELATIVE), tol);
+
+            // U and Vt have orthonormal rows/columns.
+            EXPECT_LE(cvtest::norm(U.t() * U, Mat::eye(k, k, type), NORM_INF), tol);
+            EXPECT_LE(cvtest::norm(Vt * Vt.t(), Mat::eye(k, k, type), NORM_INF), tol);
+
+            // Single-precision singular values must agree with a double-precision reference.
+            if( type == CV_32F )
+            {
+                Mat Ad, Wd;
+                A.convertTo(Ad, CV_64F);
+                SVD::compute(Ad, Wd);
+                EXPECT_LE(cvtest::norm(Wd, W64, NORM_INF | NORM_RELATIVE), 1e-4);
+            }
+        }
+    }
+}
+
+
 TEST(Core_SparseMat, footprint)
 {
     int n = 1000000;
