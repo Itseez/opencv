@@ -278,9 +278,10 @@ To detect the printed marker, read the dictionary and use it with the detector o
 
 @snippet samples/python/tutorial_code/objectDetection/aruco_nested_detection.py nested_custom_read_py
 
-The separation distance applies to custom dictionaries too: the number of separating cells
+At the default threshold `T = 0.49`, the number of separating cells
 between entries `i` and `j` at rotation `r` is
 `dictionary.getDistanceToId(dictionary.getMarkerBits(j, r), i, false, 2 * T)`.
+For custom thresholds, rounding can make this count too high when two expected ratios differ by just over `2T`.
 
 Nested markers with a black border, as in this example, are detected with
 `DetectorParameters::detectNestedMarkers` enabled and all other parameters at their defaults.
