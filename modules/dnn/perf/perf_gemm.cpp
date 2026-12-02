@@ -483,6 +483,31 @@ PERF_TEST_P_(MatMul, innerproduct)
     SANITY_CHECK_NOTHING();
 }
 
+// 20 x (Gemm + Relu + Gemm + Gelu) on a [rows, 256] input
+typedef TestBaseWithParam<tuple<int, tuple<Backend, Target> > > Gemm_Activations;
+
+PERF_TEST_P_(Gemm_Activations, chain)
+{
+    const int rows = get<0>(GetParam());
+
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/gemm_activation_chain.onnx", true), ENGINE_OPENCV);
+    net.setPreferableBackend(get<0>(get<1>(GetParam())));
+    net.setPreferableTarget(get<1>(get<1>(GetParam())));
+
+    Mat X(rows, 256, CV_32F);
+    randu(X, -1.0f, 1.0f);
+    net.setInput(X);
+    net.forward();
+    net.forward(); // records the CUDA Graph
+
+    TEST_CYCLE()
+    {
+        Mat res = net.forward();
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Gemm, Combine(
     GemmParamId::all(),
     dnnBackendsAndTargets(false, false)  // defined in ../test/test_common.hpp
@@ -492,5 +517,17 @@ INSTANTIATE_TEST_CASE_P(/**/, MatMul, Combine(
     MatMulParamId::all(),
     dnnBackendsAndTargets(false, false)  // defined in ../test/test_common.hpp
 ));
+
+INSTANTIATE_TEST_CASE_P(/**/, Gemm_Activations, Combine(
+    Values(16, 512),
+    Values(make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU))
+));
+
+#ifdef HAVE_CUDA
+INSTANTIATE_TEST_CASE_P(CUDA, Gemm_Activations, Combine(
+    Values(16, 512),
+    Values(make_tuple(DNN_BACKEND_CUDA, DNN_TARGET_CUDA), make_tuple(DNN_BACKEND_CUDA, DNN_TARGET_CUDA_FP16))
+));
+#endif
 
 } // namespace

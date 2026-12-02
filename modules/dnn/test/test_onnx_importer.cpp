@@ -2600,6 +2600,20 @@ TEST_P(Test_ONNX_layers, Gemm_bias)
     testONNXModels("gemm_vector_bias");
 }
 
+// CUDA runs Relu and the tanh Gelu in the same kernel as the Gemm, but not LeakyRelu
+TEST_P(Test_ONNX_layers, Gemm_activations_repeated_forward)
+{
+    testONNXModelsRepeatedForward("gemm_relu", true);
+    testONNXModelsRepeatedForward("gemm_gelu", true);
+}
+
+TEST_P(Test_ONNX_layers, Gemm_gelu_exact)
+{
+    // the tanh Gelu is up to 5e-4 off; TF32 is exact on this input and these weights
+    const bool tight = target == DNN_TARGET_CUDA;
+    testONNXModels("gemm_gelu_exact", npy, tight ? 1e-5 : 0, tight ? 1e-4 : 0);
+}
+
 // forwardDouble cv::gemm delegation path.
 TEST_P(Test_ONNX_layers, Gemm_double)
 {
