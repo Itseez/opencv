@@ -107,11 +107,12 @@ TEST_P(RGBD_DepthTo3d, noMaskEdgeValues)
 INSTANTIATE_TEST_CASE_P(/*nothing*/, RGBD_DepthTo3d,
     testing::Values(
         testing::make_tuple(127, 61),   // odd tail
-        testing::make_tuple(13, 3),     // smaller than one vector
+        testing::make_tuple(13, 3),     // short row
         testing::make_tuple(64, 1),
         testing::make_tuple(320, 240),
-        testing::make_tuple(1023, 3),   // just below the vector gate
-        testing::make_tuple(1024, 3),   // at the gate, lane-multiple width
+        testing::make_tuple(641, 480),  // multiple stripes with a vector tail
+        testing::make_tuple(1023, 3),   // vector body + scalar tail
+        testing::make_tuple(1024, 3),   // lane-multiple width
         testing::make_tuple(1025, 3)    // vector body + scalar tail
     )
 );
@@ -152,16 +153,16 @@ TEST(RGBD_DepthTo3dMisc, roiInput)
 
 TEST(RGBD_DepthTo3dMisc, wideRoiInput)
 {
-    // Wide non-continuous ROI across the vector gate: body + scalar tail with
+    // Non-continuous ROI spanning multiple stripes: body + scalar tail with
     // special values at both ends (first column = vector start, last = tail).
-    Mat big(7, 1040, CV_32FC1);
+    Mat big(261, 1040, CV_32FC1);
     randu(big, 0.5f, 8.f);
-    Mat roi = big(Rect(7, 2, 1025, 3));
+    Mat roi = big(Rect(7, 2, 1025, 257));
     const float special[3] = { 0.f, -3.5f, std::numeric_limits<float>::quiet_NaN() };
     for (int y = 0; y < roi.rows; ++y)
     {
-        roi.at<float>(y, 0) = special[y];
-        roi.at<float>(y, roi.cols - 1) = special[y];
+        roi.at<float>(y, 0) = special[y % 3];
+        roi.at<float>(y, roi.cols - 1) = special[y % 3];
     }
 
     Matx33f K(400.f, 0.f, 512.f, 0.f, 400.f, 1.f, 0.f, 0.f, 1.f);

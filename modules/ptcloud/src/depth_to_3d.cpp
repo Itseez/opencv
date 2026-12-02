@@ -175,45 +175,37 @@ void depthTo3dNoMask(const cv::Mat& in_depth, const cv::Mat_<T>& K, cv::Mat& poi
 
     // Pre-compute some constants
     cv::Mat_<T> x_cache(1, in_depth.cols), y_cache(in_depth.rows, 1);
-    T* x_cache_ptr = x_cache[0], * y_cache_ptr = y_cache[0];
-    for (int x = 0; x < in_depth.cols; ++x, ++x_cache_ptr)
-        *x_cache_ptr = (x - ox) * inv_fx;
-    for (int y = 0; y < in_depth.rows; ++y, ++y_cache_ptr)
-        *y_cache_ptr = (y - oy) * inv_fy;
+    for (int x = 0; x < in_depth.cols; ++x)
+        x_cache(0, x) = (x - ox) * inv_fx;
+    for (int y = 0; y < in_depth.rows; ++y)
+        y_cache(y, 0) = (y - oy) * inv_fy;
 
-    y_cache_ptr = y_cache[0];
+    parallel_for_(Range(0, in_depth.rows), [&](const Range& range)
+    {
+        for (int y = range.start; y < range.end; ++y)
+        {
+            cv::Vec<T, 4>* point = points3d.ptr<cv::Vec<T, 4> >(y);
+            const T* depth = z_mat[y];
+            const T* x_cache_ptr = x_cache[0];
+            const T* y_cache_ptr = y_cache[y];
 #if (CV_SIMD || CV_SIMD_SCALABLE)
-    // Wide 32-bit rows use the vector kernel in a separate loop so that the
-    // scalar loop below keeps its plain form (and its autovectorization): the
-    // vector call is only profitable there (measured on SpacemiT K1, see PR
-    // discussion); 64-bit and narrow rows are as fast or faster scalar.
-    if constexpr (sizeof(T) == 4)
-    {
-        if (in_depth.cols >= 1024)
-        {
-            for (int y = 0; y < in_depth.rows; ++y, ++y_cache_ptr)
+            if constexpr (sizeof(T) == 4)
             {
-                cv::Vec<T, 4>* point = points3d.ptr<cv::Vec<T, 4> >(y);
-                depthTo3dRowVec(x_cache[0], z_mat[y], *y_cache_ptr, point, in_depth.cols);
+                depthTo3dRowVec(x_cache_ptr, depth, *y_cache_ptr, point, in_depth.cols);
+                continue;
             }
-            return;
-        }
-    }
 #endif
-    for (int y = 0; y < in_depth.rows; ++y, ++y_cache_ptr)
-    {
-        cv::Vec<T, 4>* point = points3d.ptr<cv::Vec<T, 4> >(y);
-        const T* depth = z_mat[y];
-        const T* x_cache_ptr_end = x_cache[0] + in_depth.cols;
-        for (x_cache_ptr = x_cache[0]; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
-        {
-            T z = *depth;
-            (*point)[0] = (*x_cache_ptr) * z;
-            (*point)[1] = (*y_cache_ptr) * z;
-            (*point)[2] = z;
-            (*point)[3] = 0;
+            const T* x_cache_ptr_end = x_cache_ptr + in_depth.cols;
+            for (; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
+            {
+                T z = *depth;
+                (*point)[0] = (*x_cache_ptr) * z;
+                (*point)[1] = (*y_cache_ptr) * z;
+                (*point)[2] = z;
+                (*point)[3] = 0;
+            }
         }
-    }
+    }, in_depth.total() / static_cast<double>(1 << 16));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
