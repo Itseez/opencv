@@ -158,13 +158,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0)
                 count = bytes_remaining / sizeof(T);
 
-            if (count > bytes_remaining / sizeof(T) ||
-                count > (std::numeric_limits<std::size_t>::max() - 255) / sizeof(T))
+            /* bytes_remaining is a multiple of 256, so rounding a fitting request up to 256 bytes cannot exceed it */
+            if (count > bytes_remaining / sizeof(T))
                 CV_Error(Error::StsNoMem, "out of workspace memory");
 
             auto blocks256 = (count * sizeof(T) + 255) / 256;
-            if (bytes_remaining < blocks256 * 256)
-                CV_Error(Error::StsNoMem, "out of workspace memory");
 
             bytes_remaining -= blocks256 * 256;
             current = static_cast<DevicePtr<std::int8_t>>(current) + blocks256 * 256;

@@ -221,6 +221,11 @@ void checkReshapeGuards(TensorLike& obj)
     // Unsigned SIZE_MAX passed to variadic reshape must not convert to -1 and trigger deduction.
     EXPECT_CV_ERROR_CODE(obj.reshape(size_max), cv::Error::StsBadArg);
     EXPECT_CV_ERROR_CODE(obj.reshape(1, 1, 2, size_max), cv::Error::StsBadArg);
+    try {
+        obj.reshape(size_max);
+    } catch (const cv::Exception& e) {
+        EXPECT_NE(e.err.find("exceeds the int64 range"), std::string::npos) << e.what();
+    }
     EXPECT_EQ(obj.shape_as_vector(), orig_shape);
 
     // Valid reshapes (positive, deduced -1, and unsigned iterator) remain accepted.
@@ -233,6 +238,25 @@ void checkReshapeGuards(TensorLike& obj)
     EXPECT_EQ(obj.shape_as_vector(), unsigned_shape);
     obj.reshape(1, 1, 2, 2);
     EXPECT_EQ(obj.shape_as_vector(), orig_shape);
+}
+
+TEST(CUDA_Workspace, TensorSizeAboveIntMax)
+{
+    using namespace cv::dnn::cuda4dnn::csl;
+
+    // size() and size_range() of 2^33 elements; an int accumulator would wrap to 0. No device memory is used.
+    const std::vector<int> shape{2, 65536, 65536};
+    const std::size_t total = std::size_t{1} << 33;
+
+    TensorSpan<std::int8_t> span(DevicePtr<std::int8_t>(nullptr), shape.begin(), shape.end());
+    EXPECT_EQ(span.size(), total);
+    EXPECT_EQ(span.size_range(0, 3), total);
+    EXPECT_EQ(span.size_range(1, 3), total / 2);
+
+    TensorView<std::int8_t> view(DevicePtr<const std::int8_t>(nullptr), shape.begin(), shape.end());
+    EXPECT_EQ(view.size(), total);
+    EXPECT_EQ(view.size_range(0, 3), total);
+    EXPECT_EQ(view.size_range(1, 3), total / 2);
 }
 
 TEST(CUDA_Workspace, TensorReshapeOverflow)

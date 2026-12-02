@@ -98,8 +98,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
         }
 
         template <class T>
-        inline std::int64_t to_int64_extent(T x) noexcept {
-            return exceeds_int64_max(x) ? std::int64_t{ 0 } : static_cast<std::int64_t>(x);
+        inline std::int64_t to_int64_extent(T x) {
+            if (exceeds_int64_max(x)) {
+                CV_Error(Error::StsBadArg, "axis size exceeds the int64 range");
+            }
+            return static_cast<std::int64_t>(x);
         }
 
         template <class ForwardItr>
