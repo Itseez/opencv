@@ -425,6 +425,36 @@ TEST(Layer_Test_GatherElements, RejectsOversizedNonAxisDimension)
     EXPECT_THROW(runGatherElementsLayer(data, indices, 2), cv::Exception);
 }
 
+TEST(Layer_Test_GatherElements, RejectsOutOfRangeIndex)
+{
+    Mat data(3, 4, CV_32S);
+    int32_t* dataPtr = data.ptr<int32_t>();
+    for (size_t i = 0; i < data.total(); ++i)
+        dataPtr[i] = static_cast<int32_t>(i);
+
+    // axis 0 runs the strided branch, axis 1 the innermost-axis branch.
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        const int axis_dim = data.size[axis];
+        std::vector<int> idxShape{3, 4};
+        idxShape[axis] = 1;
+        Mat indices(idxShape, CV_32S);
+
+        // A negative index counts from the end.
+        indices.setTo(-1);
+        Mat output = runGatherElementsLayer(data, indices, axis);
+        Mat ref = axis == 0 ? data.row(axis_dim - 1) : data.col(axis_dim - 1);
+        ASSERT_EQ(ref.total(), output.total());
+        EXPECT_EQ(0, cvtest::norm(output.reshape(1, ref.rows), ref, NORM_INF)) << "axis=" << axis;
+
+        for (int bad : {axis_dim, -axis_dim - 1, -1000000})
+        {
+            indices.setTo(bad);
+            EXPECT_THROW(runGatherElementsLayer(data, indices, axis), cv::Exception) << "axis=" << axis << " index=" << bad;
+        }
+    }
+}
+
 TEST(Layer_Test_GatherElements, keepsNegativeAxisDecreasingRank)
 {
     LayerParams params;
