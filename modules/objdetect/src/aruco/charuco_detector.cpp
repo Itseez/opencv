@@ -563,31 +563,38 @@ void drawDetectedCornersCharuco(InputOutputArray _image, InputArray _charucoCorn
     const int nCorners = charucoCorners.checkVector(2, -1, false);
     CV_Assert(nCorners >= 0);
 
-    Mat ids32s;
+    auto vectorStep = [](const Mat& m) -> size_t {
+        return (m.dims >= 2 && m.size[0] == 1) ? m.step[1] : m.step[0];
+    };
+
+    Mat charucoIds;
+    size_t idsStep = 0;
     if (!_charucoIds.empty()) {
-        const Mat charucoIds = _charucoIds.getMat();
+        charucoIds = _charucoIds.getMat();
         CV_Assert(charucoIds.checkVector(1, CV_32S, false) == nCorners);
-        charucoIds.convertTo(ids32s, CV_32S);
-        if (!ids32s.isContinuous())
-            ids32s = ids32s.clone();
+        idsStep = vectorStep(charucoIds);
     }
 
     Mat corners32s;
-    charucoCorners.convertTo(corners32s, CV_32S);
-    if (!corners32s.isContinuous())
-        corners32s = corners32s.clone();
+    if (charucoCorners.depth() == CV_32S)
+        corners32s = charucoCorners;
+    else
+        charucoCorners.convertTo(corners32s, CV_32S);
+    const size_t cornersStep = vectorStep(corners32s);
 
-    const int* p = corners32s.ptr<int>();
-    const int* idsPtr = ids32s.empty() ? nullptr : ids32s.ptr<int>();
+    const uchar* cornersData = corners32s.ptr();
+    const uchar* idsData = charucoIds.empty() ? nullptr : charucoIds.ptr();
 
     for(int i = 0; i < nCorners; i++) {
-        Point corner(p[2 * i], p[2 * i + 1]);
+        const int* p = reinterpret_cast<const int*>(cornersData + i * cornersStep);
+        Point corner(p[0], p[1]);
         // draw first corner mark
         rectangle(_image, corner - Point(3, 3), corner + Point(3, 3), cornerColor, 1, LINE_AA);
         // draw ID
-        if(idsPtr) {
+        if(idsData) {
+            int id = *reinterpret_cast<const int*>(idsData + i * idsStep);
             stringstream s;
-            s << "id=" << idsPtr[i];
+            s << "id=" << id;
             putText(_image, s.str(), corner + Point(5, -5), FONT_HERSHEY_SIMPLEX, 0.5,
                     cornerColor, 2);
         }

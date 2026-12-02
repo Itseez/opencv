@@ -783,14 +783,19 @@ TEST_P(CharucoDraw, testDrawDetected) {
     }
     checkDrawCharuco(corners3d);
 
-    // check drawDetectedCornersCharuco with ids
+    // check drawDetectedCornersCharuco with ids (including non-continuous ids)
     Mat imgNoIds = Mat::zeros(100, 100, CV_8UC1);
     Mat imgWithIds = Mat::zeros(100, 100, CV_8UC1);
+    Mat imgWithStridedIds = Mat::zeros(100, 100, CV_8UC1);
     vector<int> charucoIds = {0, 1, 2, 3};
+    Mat paddedIds(4, 2, CV_32S);
+    Mat(4, 1, CV_32S, charucoIds.data()).copyTo(paddedIds.col(0));
     ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(imgNoIds, detected[0].reshape(1, 4), noArray(), Scalar(255, 255, 255)));
     ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(imgWithIds, detected[0].reshape(1, 4), charucoIds, Scalar(255, 255, 255)));
+    ASSERT_NO_THROW(aruco::drawDetectedCornersCharuco(imgWithStridedIds, detected[0].reshape(1, 4), paddedIds.col(0), Scalar(255, 255, 255)));
     EXPECT_GT(countNonZero(imgNoIds), 0);
     EXPECT_GT(cvtest::norm(imgNoIds, imgWithIds, NORM_INF), 0.);
+    EXPECT_EQ(cvtest::norm(imgWithIds, imgWithStridedIds, NORM_INF), 0.);
 
     // check empty and invalid inputs for drawDetectedCornersCharuco
     img = Mat::zeros(100, 100, CV_8UC1);
