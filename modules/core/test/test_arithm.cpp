@@ -5543,7 +5543,6 @@ TEST(SanityTest, MinMat) {
 TEST(Core_Add, regression_30942_large_multichannel_no_int_overflow)
 {
     applyTestTag(CV_TEST_TAG_MEMORY_6GB);
-    
     // 2-D multi-channel Mat whose total channel count exceeds INT_MAX (50432 * 25344 * 3 > INT_MAX)
     {
         Mat m(25344, 50432, CV_8UC3, Scalar::all(20));
