@@ -1991,43 +1991,112 @@ static const MatAllocator* umatAllocator(const UMat& m)
     return m.allocator ? m.allocator : UMat::getStdAllocator();
 }
 
-// For a UMat output (the whole output, or element i of a vector of UMats) and a UMat like: when the output's data
-// is not where like's data is, releases it and gives it like's allocator, so the following create() or fit()
-// allocates it there. A region of a larger UMat and a fixed-size output stay where they are. Returns the
-// accelerator to create the output on, or an empty Device.
-static accel::Device moveNextTo(const _OutputArray& out, const _InputArray& like, int i)
+// For a UMat output (the whole output, or element i of a vector of UMats) and a UMat like: allocates or fits
+// the output in the memory that holds like. A fixed-size output and a submatrix ROI that already matches shape
+// and type stay where they are; a resized/retyped submatrix detaches and follows like.
+static void createOrFitLike(const _OutputArray& out, const _InputArray& like,
+                            const MatShape& shape, int mtype, int i, bool isFit)
 {
     const _InputArray::KindFlag k = out.kind();
-    if (!((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)) || !like.isUMat())
-        return accel::Device();
-    const UMat ref = like.getUMat();
+    if (shape.dims < 0 ||
+        !((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)) ||
+        !like.isUMat())
+    {
+        if (isFit) out.fit(shape, mtype, i);
+        else out.create(shape, mtype, i);
+        return;
+    }
+
     UMat& u = out.getUMatRef(i);
+    if (out.fixedSize())
+    {
+        if (isFit) out.fit(shape, mtype, i);
+        else out.create(shape, mtype, i);
+        return;
+    }
+
+    mtype = CV_MAT_TYPE(mtype);
+    if (out.fixedType())
+    {
+        CV_CheckTypeEQ(u.type(), mtype,
+                       "Can't reallocate UMat with locked type (probably due to misused 'const' modifier)");
+    }
+
+    bool hasZero = false;
+    for (int d = 0; d < shape.dims; ++d)
+    {
+        CV_Assert(shape[d] >= 0);
+        if (shape[d] == 0)
+            hasZero = true;
+    }
+
+    if (u.u && u.isSubmatrix())
+    {
+        const int size0 = shape.dims > 0 ? shape[0] : 1;
+        const int size1 = shape.dims > 1 ? shape[1] : 1;
+        const bool sameShape = (u.shape() == shape) ||
+                               ((k == _InputArray::UMAT || isFit) &&
+                                shape.dims <= 2 && u.dims <= 2 && u.rows == size0 && u.cols == size1);
+        if (u.type() == mtype && sameShape)
+        {
+            if (isFit) out.fit(shape, mtype, i);
+            else out.create(shape, mtype, i);
+            return;
+        }
+    }
+
+    const UMat ref = like.getUMat();
     const accel::Device device = accel::getDevice(ref);
-    if (accel::getDevice(u) == device && (!device.empty() || umatAllocator(u) == umatAllocator(ref)))
-        return device;
-    if (u.u && (u.isSubmatrix() || (i < 0 && out.fixedSize())))
-        return accel::Device();
-    u.release();
-    u.allocator = device.empty() ? const_cast<MatAllocator*>(umatAllocator(ref)) : 0;
-    return device;
+    const MatAllocator* refAlloc = device.empty() ? umatAllocator(ref) : 0;
+    const bool sameMemory = (accel::getDevice(u) == device) &&
+                            (!device.empty() || umatAllocator(u) == refAlloc);
+    if (!sameMemory)
+        u.release();
+    u.allocator = (device.empty() && refAlloc != UMat::getStdAllocator())
+                  ? const_cast<MatAllocator*>(refAlloc) : 0;
+
+    if (device.empty())
+    {
+        if (isFit) out.fit(shape, mtype, i);
+        else out.create(shape, mtype, i);
+        return;
+    }
+
+    if (isFit && sameMemory && u.u && !u.isSubmatrix() && u.isContinuous() && u.offset == 0)
+    {
+        const size_t esz = CV_ELEM_SIZE(mtype);
+        bool fits = hasZero;
+        if (!hasZero && esz > 0)
+        {
+            const size_t cap = u.u->size / esz;
+            size_t elems = 1;
+            fits = (cap >= 1);
+            for (int d = 0; d < shape.dims && fits; ++d)
+            {
+                const size_t dim = (size_t)shape[d];
+                if (elems > cap / dim)
+                    fits = false;
+                else
+                    elems *= dim;
+            }
+        }
+        if (fits)
+        {
+            out.fit(shape, mtype, i);
+            return;
+        }
+    }
+    u.createOn(device, shape, mtype);
 }
 
 void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
 {
-    const accel::Device device = moveNextTo(*this, like, i);
-    if (device.empty())
-        create(shape, mtype, i);
-    else
-        getUMatRef(i).createOn(device, shape, mtype);
+    createOrFitLike(*this, like, shape, mtype, i, false);
 }
 
 void _OutputArray::fit(const _InputArray& like, const MatShape& shape, int mtype, int i) const
 {
-    const accel::Device device = moveNextTo(*this, like, i);
-    if (device.empty())
-        fit(shape, mtype, i);
-    else
-        getUMatRef(i).createOn(device, shape, mtype);
+    createOrFitLike(*this, like, shape, mtype, i, true);
 }
 
 void _OutputArray::fit(int d, const int* sizes, int mtype, int i,

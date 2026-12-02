@@ -7741,27 +7741,6 @@ bool cv::oclHasForeignBuffer(InputArray arr)
         const Mat* m = static_cast<const Mat*>(arr.getObj());
         return m && ocl::isForeignMappedMat(m->u);
     }
-    case _InputArray::STD_VECTOR_MAT:
-    {
-        const std::vector<Mat>* v = static_cast<const std::vector<Mat>*>(arr.getObj());
-        if (!v)
-            return false;
-        for (size_t i = 0; i < v->size(); i++)
-            if (ocl::isForeignMappedMat((*v)[i].u))
-                return true;
-        return false;
-    }
-    case _InputArray::STD_ARRAY_MAT:
-    {
-        const Mat* v = static_cast<const Mat*>(arr.getObj());
-        const int n = arr.getSz().height;
-        if (!v)
-            return false;
-        for (int i = 0; i < n; i++)
-            if (ocl::isForeignMappedMat(v[i].u))
-                return true;
-        return false;
-    }
     default:
         return false;
     }

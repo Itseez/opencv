@@ -112,7 +112,11 @@ static bool ocl_convertTo(InputArray src_, OutputArray dst_, int ddepth, bool no
         return false;
 
     UMat src = src_.getUMat();
+    if (cv::oclHasForeignBuffer(src))
+        return false;
     dst_.create(src, src.shape(), dtype);
+    if (cv::oclHasForeignBuffer(dst_))
+        return false;
     UMat dst = dst_.getUMat();
 
     float alphaf = (float)alpha, betaf = (float)beta;

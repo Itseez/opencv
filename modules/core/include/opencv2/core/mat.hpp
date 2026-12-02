@@ -527,8 +527,14 @@ public:
 
     For a UMat output (or element @p i of a vector of UMats) and a UMat @p like: when the output's data is on
     another accelerator or comes from another allocator, it is released and allocated again where @p like's data
-    is, so a result stays where it was computed. A region of a larger UMat and a fixed-size output stay where they
-    are. Any other output is created as create(shape, type, i) creates it.
+    is, so a result stays where it was computed. A region of a larger UMat that already matches @p shape and
+    @p type, and a fixed-size output, stay where they are; a resized or retyped submatrix detaches and follows
+    @p like. Any other output is created as create(shape, type, i) creates it.
+
+    @param like Reference array whose accelerator or allocator the output follows when applicable.
+    @param shape Target shape of the created array.
+    @param type Target element type (e.g. `CV_8UC3`).
+    @param i Optional element index when the output is a vector of arrays (`-1` for a single array).
     */
     void create(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
@@ -537,7 +543,16 @@ public:
     void fit(int dims, const int* size, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fit(const MatShape& shape, int type, int i=-1, bool allowTransposed=false, _OutputArray::DepthMask fixedDepthMask=static_cast<_OutputArray::DepthMask>(0)) const;
     void fitSameSize(const _InputArray& arr, int mtype) const;
-    //! fit(shape, type, i) in the memory that holds @p like, as create(like, shape, type, i) describes
+    /** @brief Fits the output as fit(shape, type, i) does, in the memory that holds @p like.
+
+    Behaves as create(like, shape, type, i) for choosing the target accelerator or allocator, while reusing an
+    existing continuous buffer in the same memory when it is large enough for @p shape and @p type.
+
+    @param like Reference array whose accelerator or allocator the output follows when applicable.
+    @param shape Target shape of the fitted array.
+    @param type Target element type (e.g. `CV_8UC3`).
+    @param i Optional element index when the output is a vector of arrays (`-1` for a single array).
+    */
     void fit(const _InputArray& like, const MatShape& shape, int type, int i=-1) const;
 
     void release() const;

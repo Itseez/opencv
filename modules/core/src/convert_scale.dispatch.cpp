@@ -30,7 +30,7 @@ BinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
 
 static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha, double beta )
 {
-    if (cv::oclHasForeignBuffer(_src))
+    if (_src.empty() || cv::oclHasForeignBuffer(_src))
         return false;
 
     const ocl::Device & d = ocl::Device::getDefault();
@@ -40,18 +40,20 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    _dst.create(_src, _src.shape(), CV_8UC(cn));
+    const bool reuseDst = (_dst.isMat() || _dst.isUMat()) && !_dst.empty() &&
+                          _dst.dims() <= 2 && _dst.size() == _src.size() &&
+                          _dst.type() == CV_8UC(cn) && !cv::oclHasForeignBuffer(_dst);
     int kercn = 1;
     if (d.isIntel())
     {
         static const int vectorWidths[] = {4, 4, 4, 4, 4, 4, 4, -1};
-        kercn = ocl::checkOptimalVectorWidth( vectorWidths, _src, _dst,
+        kercn = ocl::checkOptimalVectorWidth( vectorWidths, _src, reuseDst ? _dst : noArray(),
                                               noArray(), noArray(), noArray(),
                                               noArray(), noArray(), noArray(),
                                               noArray(), ocl::OCL_VECTOR_MAX);
     }
     else
-        kercn = ocl::predictOptimalVectorWidthMax(_src, _dst);
+        kercn = ocl::predictOptimalVectorWidthMax(_src, reuseDst ? _dst : noArray());
 
     int rowsPerWI = d.isIntel() ? 4 : 1;
     char cvt[2][50];
@@ -71,6 +73,11 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
         return false;
 
     UMat src = _src.getUMat();
+    if (cv::oclHasForeignBuffer(src))
+        return false;
+    _dst.create(src, src.shape(), CV_8UC(cn));
+    if (cv::oclHasForeignBuffer(_dst))
+        return false;
     UMat dst = _dst.getUMat();
 
     ocl::KernelArg srcarg = ocl::KernelArg::ReadOnlyNoSize(src),
