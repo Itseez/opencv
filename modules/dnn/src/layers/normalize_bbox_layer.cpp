@@ -100,9 +100,10 @@ public:
         std::vector<Mat> inputs;
         inputs_arr.getMatVector(inputs);
         CV_Assert(inputs.size() == 1);
-        endAxis = endAxis == -1 ? (inputs[0].dims - 1) : endAxis;
-        startAxis = startAxis == -1 ? (inputs[0].dims - 1) : startAxis;
-        acrossSpatial = (startAxis == 1 && endAxis == inputs[0].dims - 1);
+        const int normStartAxis = normalize_axis(startAxis, inputs[0].dims);
+        const int normEndAxis = normalize_axis(endAxis, inputs[0].dims);
+        CV_Assert(normStartAxis <= normEndAxis);
+        acrossSpatial = (normStartAxis == 1 && normEndAxis == inputs[0].dims - 1);
     }
 
 #ifdef HAVE_OPENCL
@@ -124,11 +125,11 @@ public:
 
         const UMat& inp0 = inputs[0];
         UMat& buffer = internals[0];
-        startAxis = normalize_axis(startAxis, inp0.dims);
-        endAxis = normalize_axis(endAxis, inp0.dims);
+        const int normStartAxis = normalize_axis(startAxis, inp0.dims);
+        const int normEndAxis = normalize_axis(endAxis, inp0.dims);
 
-        size_t num = total(shape(inp0.size), 0, startAxis);
-        size_t numPlanes = total(shape(inp0.size), startAxis, endAxis + 1);
+        size_t num = total(shape(inp0.size), 0, normStartAxis);
+        size_t numPlanes = total(shape(inp0.size), normStartAxis, normEndAxis + 1);
         size_t planeSize = inp0.total() / (num * numPlanes);
         MatShape s = shape(1, inputs[0].total());
         UMat inp = inputs[0].reshape(1, s.size(), &s[0]).reshape(1, num);
@@ -209,14 +210,14 @@ public:
 
         const Mat& inp0 = inputs[0];
         Mat& buffer = internals[0];
-        startAxis = normalize_axis(startAxis, inp0.dims);
-        endAxis = normalize_axis(endAxis, inp0.dims);
+        const int normStartAxis = normalize_axis(startAxis, inp0.dims);
+        const int normEndAxis = normalize_axis(endAxis, inp0.dims);
 
         const float* inpData = inp0.ptr<float>();
         float* outData = outputs[0].ptr<float>();
 
-        size_t num = total(inp0, 0, startAxis);
-        size_t numPlanes = total(inp0, startAxis, endAxis + 1);
+        size_t num = total(inp0, 0, normStartAxis);
+        size_t numPlanes = total(inp0, normStartAxis, normEndAxis + 1);
         CV_Assert(num * numPlanes != 0);
         size_t planeSize = inp0.total() / (num * numPlanes);
         for (size_t n = 0; n < num; ++n)

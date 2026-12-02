@@ -49,12 +49,14 @@ CV_EXPORTS InstrNode*   getCurrentNode();
         try{                                                                                            \
             auto instrStatus = ((FUN)(__VA_ARGS__));                                                    \
             if(ERROR_COND){                                                                             \
-                ::cv::instr::getCurrentNode()->m_payload.m_funError = true;                             \
+                if(::cv::instr::InstrNode* instrNode = ::cv::instr::getCurrentNode())                   \
+                    instrNode->m_payload.m_funError = true;                                             \
                 CV_INSTRUMENT_MARK_META(IMPL, #FUN " - BadExit");                                       \
             }                                                                                           \
             return instrStatus;                                                                         \
         }catch(...){                                                                                    \
-            ::cv::instr::getCurrentNode()->m_payload.m_funError = true;                                 \
+            if(::cv::instr::InstrNode* instrNode = ::cv::instr::getCurrentNode())                       \
+                instrNode->m_payload.m_funError = true;                                                 \
             CV_INSTRUMENT_MARK_META(IMPL, #FUN " - BadExit");                                           \
             throw;                                                                                      \
         }                                                                                               \
@@ -70,7 +72,8 @@ CV_EXPORTS InstrNode*   getCurrentNode();
         try{                                                                                            \
             (FUN)(__VA_ARGS__);                                                                         \
         }catch(...){                                                                                    \
-            ::cv::instr::getCurrentNode()->m_payload.m_funError = true;                                 \
+            if(::cv::instr::InstrNode* instrNode = ::cv::instr::getCurrentNode())                       \
+                instrNode->m_payload.m_funError = true;                                                 \
             CV_INSTRUMENT_MARK_META(IMPL, #FUN " - BadExit");                                           \
             throw;                                                                                      \
         }                                                                                               \
