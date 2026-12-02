@@ -189,13 +189,14 @@ static void fastNormImpl(const Mat &input, const Mat &scale, Mat &output, T epsi
 
     size_t loops = static_cast<size_t>(total(input_shape, 0, static_cast<int>(normalized_axis))),
            norm_size = static_cast<size_t>(total(input_shape, static_cast<int>(normalized_axis)));
+    const size_t scaleStride = scale.total() == input.total() ? norm_size : 0;
     T inv_norm_size = (T)1 / (T)norm_size;
 
     auto fn = [&](const Range &r) {
         const T *input_data = input.ptr<const T>();
-        const T *scale_data = scale.ptr<const T>();
         T *output_data = output.ptr<T>();
         for (int i = r.start; i < r.end; i++) {
+            const T *scale_data = scale.ptr<const T>() + i * scaleStride;
             const T *x = input_data + norm_size * i;
             T *y = output_data + norm_size * i;
 

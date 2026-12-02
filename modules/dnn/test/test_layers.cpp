@@ -64,6 +64,33 @@ static String _tf(TString filename)
     return (basetestdir + "dnn/layers/") + filename;
 }
 
+TEST(Layer_RMSNormalization, broadcastScale)
+{
+    LayerParams params;
+    params.set("axis", 1);
+    params.set("epsilon", 0.f);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("RMSNormalization", params);
+    ASSERT_TRUE(layer);
+    Mat x(MatShape({2, 3, 4}), CV_32F, Scalar(2));
+    for (const MatShape& dims : {MatShape::scalar(), MatShape({4}), MatShape({1, 4}),
+                                 MatShape({1, 1, 4}), MatShape({3, 1}),
+                                 MatShape({2, 1, 1}), MatShape({2, 1, 4}), MatShape({3, 4})})
+    {
+        Mat scale(dims, CV_32F);
+        for (size_t i = 0; i < scale.total(); ++i)
+            scale.ptr<float>()[i] = static_cast<float>(i + 1);
+        Mat expected;
+        cv::broadcast(scale, x.shape(), expected);
+        std::vector<Mat> inputs{x, scale}, outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(cvtest::norm(outputs[0], expected, NORM_INF), 0.);
+    }
+    std::vector<MatShape> outputs, internals;
+    EXPECT_THROW(layer->getMemoryShapes({x.shape(), MatShape({2, 4})}, 1, outputs, internals),
+                 cv::Exception);
+}
+
 #if GTEST_HAS_DEATH_TEST
 class NonZeroGroupingBackend CV_FINAL : public cv::parallel::ParallelForAPI
 {
