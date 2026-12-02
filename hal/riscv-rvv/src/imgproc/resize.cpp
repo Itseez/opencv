@@ -1067,6 +1067,10 @@ static inline int resizeArea(int src_type, const uchar *src_data, size_t src_ste
 
     if (dst_width * 2 == src_width && dst_height * 2 == src_height)
     {
+        // Fractional scales can round to the same dimensions as exact halving.
+        if (scale_x != 2.0 || scale_y != 2.0)
+            return CV_HAL_ERROR_NOT_IMPLEMENTED;
+
         switch (src_type)
         {
         case CV_8UC1:

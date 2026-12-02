@@ -892,6 +892,23 @@ TEST(Resize, Area_half)
     }
 }
 
+TEST(Resize, Area_fractional_rounds_to_half)
+{
+    Mat src = Mat::zeros(12, 12, CV_8UC4);
+    src.col(2).setTo(Scalar(0, 255, 0, 0));
+    const double scale = 0.477582;
+    Mat dst;
+
+    // The third column contributes round(255 * (1 - 2 * scale)) = 11.
+    cv::resize(src, dst, Size(), scale, 0.5, INTER_AREA);
+    ASSERT_EQ(Size(6, 6), dst.size());
+    EXPECT_EQ(11, dst.at<Vec4b>(0, 0)[1]);
+
+    cv::resize(src.t(), dst, Size(), 0.5, scale, INTER_AREA);
+    ASSERT_EQ(Size(6, 6), dst.size());
+    EXPECT_EQ(11, dst.at<Vec4b>(0, 0)[1]);
+}
+
 TEST(Resize, lanczos4_regression_16192)
 {
     Size src_size(11, 17);
