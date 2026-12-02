@@ -14,9 +14,6 @@
 #include <opencv2/core/utils/configuration.private.hpp>
 
 #include <cublas_v2.h>
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-#include <cublasLt.h>
-#endif
 
 #include <cstddef>
 #include <memory>
@@ -66,21 +63,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
      */
     class UniqueHandle {
     public:
-        UniqueHandle() noexcept : handle{ nullptr }
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-            , lt_handle{ nullptr }
-#endif
-        { }
+        UniqueHandle() noexcept : handle{ nullptr } { }
         UniqueHandle(UniqueHandle&) = delete;
         UniqueHandle(UniqueHandle&& other) noexcept {
             stream = std::move(other.stream);
             handle = other.handle;
             other.handle = nullptr;
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-            lt_handle = other.lt_handle;
-            other.lt_handle = nullptr;
-#endif
-            tf32 = other.tf32;
         }
 
         /** creates a cuBLAS handle and associates it with the stream specified
@@ -89,17 +77,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
          *
          * Exception Guarantee: Basic
          */
-        UniqueHandle(Stream strm, bool allowTF32) : stream(std::move(strm)), tf32(allowTF32) {
+        UniqueHandle(Stream strm, bool allowTF32) : stream(std::move(strm)) {
             CV_Assert(stream);
             CUDA4DNN_CHECK_CUBLAS(cublasCreate(&handle));
             try {
                 CUDA4DNN_CHECK_CUBLAS(cublasSetStream(handle, stream.get()));
 #if CUDART_VERSION >= 11000
                 CUDA4DNN_CHECK_CUBLAS(cublasSetMathMode(handle, allowTF32 ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));
-#endif
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-                if (cublasLtCreate(&lt_handle) != CUBLAS_STATUS_SUCCESS)
-                    lt_handle = nullptr;
 #endif
             } catch (...) {
                 /* cublasDestroy won't throw if a valid handle is passed */
@@ -109,11 +93,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         }
 
         ~UniqueHandle() noexcept {
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-            if (lt_handle) {
-                cublasLtDestroy(lt_handle);
-            }
-#endif
             if (handle) {
                 /* cublasDestroy won't throw if a valid handle is passed */
                 CUDA4DNN_CHECK_CUBLAS(cublasDestroy(handle));
@@ -128,11 +107,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                 stream = std::move(other.stream);
                 handle = other.handle;
                 other.handle = nullptr;
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-                lt_handle = other.lt_handle;
-                other.lt_handle = nullptr;
-#endif
-                tf32 = other.tf32;
             }
             return *this;
         }
@@ -143,21 +117,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             return handle;
         }
 
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-        cublasLtHandle_t getLt() const noexcept { return lt_handle; }
-#endif
-        bool allowTF32() const noexcept { return tf32; }
-
         /** returns true if the handle is valid */
         explicit operator bool() const noexcept { return static_cast<bool>(handle); }
 
     private:
         Stream stream;
         cublasHandle_t handle;
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-        cublasLtHandle_t lt_handle = nullptr;
-#endif
-        bool tf32 = true;
     };
 
     /** @brief sharable cuBLAS smart handle
@@ -190,15 +155,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         cublasHandle_t get() const noexcept {
             CV_Assert(handle);
             return handle->get();
-        }
-
-#if defined(HAVE_CUBLASLT) && CUDART_VERSION >= 11000
-        cublasLtHandle_t getLt() const noexcept {
-            return handle ? handle->getLt() : nullptr;
-        }
-#endif
-        bool allowTF32() const noexcept {
-            return handle ? handle->allowTF32() : false;
         }
 
     private:

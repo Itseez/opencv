@@ -109,6 +109,18 @@ public:
     {
         return !blobs.empty() && cudaSupportsFusion(fusion, trans_b ? blobs[0].size[0] : blobs[0].size[1]);
     }
+
+    // the fused activation that InnerProductOp runs itself; NONE for any other fused math
+    csl::cublasLt::Activation cudaGemmActivation() const
+    {
+        const ActivationFunc fn = fusion.activationFn;
+        if (fn && fn == getActivationFunc(ACTIV_GELU_APPROX))
+            return csl::cublasLt::Activation::GELU;
+        const bool leaky = !fusion.activationParams.empty() && fusion.activationParams[0] != 0.f;
+        if (fn && fn == getActivationFunc(ACTIV_RELU) && !leaky)
+            return csl::cublasLt::Activation::RELU;
+        return csl::cublasLt::Activation::NONE;
+    }
 #endif
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
@@ -705,34 +717,12 @@ public:
         }
         // flatten_a=false keeps A's leading dims as rows, as forward() does: only the last axis is K
         auto flatten_start_axis = flatten_a ? normalize_axis(1, inputs[0].dims) : inputs[0].dims - 1;
-        std::size_t initial_batch_size = 1;
-        for (int d = 0; d < flatten_start_axis; ++d) {
-            if (inputs[0].size[d] <= 0) {
-                initial_batch_size = 0;
-                break;
-            }
-            initial_batch_size *= static_cast<std::size_t>(inputs[0].size[d]);
-        }
-
-        bool absorbedActivation = false;
-        const auto ltEp = cudaCublasLtEpilogue(fusion, !C.empty(), absorbedActivation);
-
-        // the fused activation runs via cuBLASLt epilogue when supported, otherwise on the same stream after GEMM
+        const auto batch_size = total(shape(inputs[0]), 0, flatten_start_axis);
+        const auto activation = cudaGemmActivation();
+        // any other fused math runs on the same stream, right after the GEMM
         csl::Stream stream = context->stream;
-        Ptr<BackendNode> gemmNode = make_cuda_node<cuda4dnn::InnerProductOp>(
-            preferableTarget, std::move(context->stream), std::move(context->cublas_handle),
-            flatten_start_axis, B, C, initial_batch_size, ltEp);
-        bool ltFused = false;
-        if (absorbedActivation) {
-            if (preferableTarget == DNN_TARGET_CUDA_FP16) {
-                auto n = gemmNode.dynamicCast<cuda4dnn::InnerProductOp<half>>();
-                ltFused = n && n->hasFusedActivation();
-            } else {
-                auto n = gemmNode.dynamicCast<cuda4dnn::InnerProductOp<float>>();
-                ltFused = n && n->hasFusedActivation();
-            }
-        }
-        if (ltFused)
+        Ptr<BackendNode> gemmNode = make_cuda_node<cuda4dnn::InnerProductOp>(preferableTarget, std::move(context->stream), std::move(context->cublas_handle), flatten_start_axis, B, C, batch_size, activation);
+        if (activation != csl::cublasLt::Activation::NONE)
             return gemmNode;
         return makeFusedCudaNode(fusion, gemmNode, preferableTarget, stream, outputs.shape(0));
     }
