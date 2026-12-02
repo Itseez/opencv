@@ -909,6 +909,48 @@ TEST(Resize, Area_fractional_rounds_to_half)
     EXPECT_EQ(11, dst.at<Vec4b>(0, 0)[1]);
 }
 
+// 8U INTER_AREA with integer scales other than 2x2: every output is the cell mean rounded as
+// saturate_cast<uchar>(sum*(1.f/area)). Covers vector bodies and tails, the 16-bit column sums at
+// 257 rows and spans around 1024 elements.
+TEST(Resize, Area_integer_scale_8u)
+{
+    struct Case { int sx, sy, cn, dw, dh; bool saturated; } cases[] = {
+        {4, 4, 1, 257, 3, false}, {4, 4, 3, 131, 3, false}, {4, 4, 4, 130, 3, false}, {4, 4, 2, 70, 2, false},
+        {4, 4, 3, 5, 2, false}, {3, 3, 3, 99, 2, false}, {5, 5, 1, 201, 2, false}, {8, 8, 4, 67, 2, false},
+        {3, 2, 1, 150, 2, false}, {1, 257, 1, 300, 1, true}, {1, 258, 1, 300, 1, true},
+        {256, 1, 4, 3, 2, true}, {257, 1, 4, 3, 2, true}, {341, 1, 3, 3, 2, false}, {342, 1, 3, 3, 2, false},
+        {100, 1, 3, 25, 1, false},
+    };
+    RNG& rng = theRNG();
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(cv::format("%dx%d cn=%d %dx%d", c.sx, c.sy, c.cn, c.dw, c.dh));
+        const int type = CV_8UC(c.cn);
+        Mat storage(c.dh*c.sy + 2, c.dw*c.sx + 5, type);
+        Mat src = storage(Rect(1, 1, c.dw*c.sx, c.dh*c.sy));
+        if (c.saturated)
+            src.setTo(Scalar::all(255));
+        else
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+
+        Mat expected(c.dh, c.dw, type);
+        const float scale = 1.f/(c.sx*c.sy);
+        for (int y = 0; y < c.dh; y++)
+            for (int x = 0; x < c.dw*c.cn; x++)
+            {
+                int sum = 0;
+                for (int ky = 0; ky < c.sy; ky++)
+                    for (int kx = 0; kx < c.sx; kx++)
+                        sum += src.ptr<uchar>(y*c.sy + ky)[(x/c.cn*c.sx + kx)*c.cn + x%c.cn];
+                expected.ptr<uchar>(y)[x] = saturate_cast<uchar>(sum*scale);
+            }
+
+        Mat dst;
+        resize(src, dst, expected.size(), 0, 0, INTER_AREA);
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    }
+}
+
 TEST(Resize, lanczos4_regression_16192)
 {
     Size src_size(11, 17);

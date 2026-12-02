@@ -53,6 +53,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 bool resizeNNVec(const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const Range& range);
 // One dst row of 8U INTER_AREA with integer scales. Returns how many elements it wrote.
 int resizeAreaFastRowU8(const uchar* S, uchar* D, int w, int step, int scale_x, int scale_y, int cn);
+int resizeArea4x4RowU8(const uchar* S, uchar* D, int w, int step, int cn);
 int vresizeLanczos4_32f16u(const float** src, ushort* dst, const float* beta, int width);
 // Tables of resizeNN1_vbmi: the window start of every dst vector (-1 if its source bytes do not
 // fit one window) and the byte index of every dst pixel in its window, in a Mat so that its rows
@@ -168,6 +169,100 @@ bool resizeNNVec(const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const R
     CV_UNUSED(src); CV_UNUSED(dst); CV_UNUSED(x_ofs); CV_UNUSED(y_ofs); CV_UNUSED(range);
 #endif
     return false;
+}
+
+#if CV_SIMD
+// saturate_cast<uchar>(s*(1.f/16)): s/16 rounded half to even
+static inline v_uint32 areaRoundDiv16(const v_uint32& s)
+{
+    return v_shr<4>(v_add(s, v_add(vx_setall_u32(7), v_and(v_shr<4>(s), vx_setall_u32(1)))));
+}
+
+static int resizeArea4x4RowU8C1(const uchar* S, uchar* D, int w, int step)
+{
+    const int VECSZ = VTraits<v_uint8>::vlanes(), HALF = VTraits<v_uint16>::vlanes();
+    const v_uint16 mask8 = vx_setall_u16(0xff);
+    const v_uint32 mask16 = vx_setall_u32(0xffff);
+    int dx = 0;
+    for (; dx <= w - HALF; dx += HALF)
+    {
+        v_uint16 p0 = vx_setzero_u16(), p1 = vx_setzero_u16();
+        const uchar* p = S + dx*4;
+        for (int k = 0; k < 4; k++, p += step)
+        {
+            v_uint16 r0 = v_reinterpret_as_u16(vx_load(p)), r1 = v_reinterpret_as_u16(vx_load(p + VECSZ));
+            p0 = v_add(p0, v_add(v_shr<8>(r0), v_and(r0, mask8)));
+            p1 = v_add(p1, v_add(v_shr<8>(r1), v_and(r1, mask8)));
+        }
+        v_uint32 q0 = v_reinterpret_as_u32(p0), q1 = v_reinterpret_as_u32(p1);
+        q0 = v_add(v_shr<16>(q0), v_and(q0, mask16));
+        q1 = v_add(v_shr<16>(q1), v_and(q1, mask16));
+        v_pack_store(D + dx, v_pack(areaRoundDiv16(q0), areaRoundDiv16(q1)));
+    }
+    return dx;
+}
+
+// one quarter of a dst vector: QUART pixels of every channel from the 4 rows
+template<int CN>
+static inline void resizeArea4x4QuartU8(const uchar* p, int step, v_uint32 (&q)[CN])
+{
+    const v_uint8 ones = vx_setall_u8(1);
+    for (int c = 0; c < CN; c++)
+        q[c] = vx_setzero_u32();
+    for (int k = 0; k < 4; k++, p += step)
+    {
+        v_uint8 s[CN];
+        if constexpr (CN == 3)
+            v_load_deinterleave(p, s[0], s[1], s[2]);
+        else
+            v_load_deinterleave(p, s[0], s[1], s[2], s[3]);
+        for (int c = 0; c < CN; c++)
+            q[c] = v_dotprod_expand(s[c], ones, q[c]);
+    }
+    for (int c = 0; c < CN; c++)
+        q[c] = areaRoundDiv16(q[c]);
+}
+
+template<int CN>
+static int resizeArea4x4RowU8Cn(const uchar* S, uchar* D, int w, int step)
+{
+    const int VECSZ = VTraits<v_uint8>::vlanes(), QUART = VTraits<v_uint32>::vlanes();
+    int dx = 0;
+    for (; dx <= w - VECSZ*CN; dx += VECSZ*CN)
+    {
+        const uchar* p = S + dx*4;
+        v_uint32 q0[CN], q1[CN];
+        v_uint16 h[CN];
+        v_uint8 d[CN];
+        resizeArea4x4QuartU8<CN>(p, step, q0);
+        resizeArea4x4QuartU8<CN>(p + QUART*4*CN, step, q1);
+        for (int c = 0; c < CN; c++)
+            h[c] = v_pack(q0[c], q1[c]);
+        resizeArea4x4QuartU8<CN>(p + QUART*8*CN, step, q0);
+        resizeArea4x4QuartU8<CN>(p + QUART*12*CN, step, q1);
+        for (int c = 0; c < CN; c++)
+            d[c] = v_pack(h[c], v_pack(q0[c], q1[c]));
+        if constexpr (CN == 3)
+            v_store_interleave(D + dx, d[0], d[1], d[2]);
+        else
+            v_store_interleave(D + dx, d[0], d[1], d[2], d[3]);
+    }
+    return dx;
+}
+#endif
+
+int resizeArea4x4RowU8(const uchar* S, uchar* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    const int dx = cn == 1 ? resizeArea4x4RowU8C1(S, D, w, step) :
+                   cn == 3 ? resizeArea4x4RowU8Cn<3>(S, D, w, step) :
+                   cn == 4 ? resizeArea4x4RowU8Cn<4>(S, D, w, step) : 0;
+    vx_cleanup();
+    return dx;
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
+#endif
 }
 
 // Column sums of the scale_y rows in 16 bits, then scale_x neighbours per channel; the sum is

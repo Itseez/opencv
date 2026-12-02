@@ -2623,6 +2623,12 @@ resizeAreaFastRowU8( const uchar* S, uchar* D, int w, int step, int scale_x, int
     CV_CPU_DISPATCH(resizeAreaFastRowU8, (S, D, w, step, scale_x, scale_y, cn), CV_CPU_DISPATCH_MODES_ALL);
 }
 
+static int
+resizeArea4x4RowU8( const uchar* S, uchar* D, int w, int step, int cn )
+{
+    CV_CPU_DISPATCH(resizeArea4x4RowU8, (S, D, w, step, cn), CV_CPU_DISPATCH_MODES_ALL);
+}
+
 // 8U INTER_AREA with integer scales: 2x2 keeps its (sum + 2) >> 2 kernel
 class ResizeAreaFastVec_8u
 {
@@ -2631,20 +2637,24 @@ public:
         scale_x(_scale_x), scale_y(_scale_y), cn(_cn), step(_step), vec2x2(_scale_x, _scale_y, _cn, _step)
     {
         use2x2 = scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 3 || cn == 4);
+        use4x4 = scale_x == 4 && scale_y == 4;
     }
 
     int operator() (const uchar* S, uchar* D, int w) const
     {
         if (use2x2)
             return vec2x2(S, D, w);
-        return resizeAreaFastRowU8(S, D, w, step, scale_x, scale_y, cn);
+        int dx = use4x4 ? resizeArea4x4RowU8(S, D, w, step, cn) : 0;
+        if (dx < w)
+            dx += resizeAreaFastRowU8(S + dx*scale_x, D + dx, w - dx, step, scale_x, scale_y, cn);
+        return dx;
     }
 
 private:
     int scale_x, scale_y;
     int cn;
     int step;
-    bool use2x2;
+    bool use2x2, use4x4;
     ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> vec2x2;
 };
 
