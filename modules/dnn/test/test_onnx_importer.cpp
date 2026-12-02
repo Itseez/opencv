@@ -2600,18 +2600,27 @@ TEST_P(Test_ONNX_layers, Gemm_bias)
     testONNXModels("gemm_vector_bias");
 }
 
-// CUDA runs Relu and the tanh Gelu in the same kernel as the Gemm, but not LeakyRelu
+// CUDA runs Relu and the tanh Gelu in the same kernel as the Gemm, but not LeakyRelu and the exact Gelu
 TEST_P(Test_ONNX_layers, Gemm_activations_repeated_forward)
 {
     testONNXModelsRepeatedForward("gemm_relu", true);
     testONNXModelsRepeatedForward("gemm_gelu", true);
 }
 
-TEST_P(Test_ONNX_layers, Gemm_gelu_exact)
+// the two forms of Gelu differ by up to 5e-4, which only shows without TF32
+TEST_P(Test_ONNX_layers, Gemm_activations_no_TF32)
 {
-    // the tanh Gelu is up to 5e-4 off; TF32 is exact on this input and these weights
-    const bool tight = target == DNN_TARGET_CUDA;
-    testONNXModels("gemm_gelu_exact", npy, tight ? 1e-5 : 0, tight ? 1e-4 : 0);
+    if (target != DNN_TARGET_CUDA)
+        throw SkipTestException("TF32 is only for FP32 on CUDA");
+    for (const char* name : {"gemm_relu", "gemm_gelu"})
+    {
+        Net net = readNetFromONNX(_tf(format("models/%s.onnx", name), required));
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.enableTF32(false);
+        net.setInput(blobFromNPY(_tf(format("data/input_%s.npy", name))));
+        normAssert(blobFromNPY(_tf(format("data/output_%s.npy", name))), net.forward(), name, 1e-5, 1e-4);
+    }
 }
 
 // forwardDouble cv::gemm delegation path.

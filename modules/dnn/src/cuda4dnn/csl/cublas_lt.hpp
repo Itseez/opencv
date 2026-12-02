@@ -62,7 +62,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
             CUDA4DNN_CHECK_CUBLAS(cublasLtMatrixLayoutInit(&layout_b, type, K, N, K));
             CUDA4DNN_CHECK_CUBLAS(cublasLtMatrixLayoutInit(&layout_c, type, N, M, N));
 
-            /* cuBLASLt uses no workspace by default, and its kernels without one can take twice as long as cublasGemm */
+            /* Without a workspace, which is the default, the kernels can take twice as long as those of cublasGemm.
+             * More than 4 MiB made none of the cases in perf_gemm.cpp faster.
+             */
             const std::uint64_t max_workspace_size = 4 * 1024 * 1024;
             cublasLtMatmulPreferenceOpaque_t preference;
             CUDA4DNN_CHECK_CUBLAS(cublasLtMatmulPreferenceInit(&preference));
