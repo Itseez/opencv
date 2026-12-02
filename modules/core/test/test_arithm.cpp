@@ -5538,4 +5538,45 @@ TEST(SanityTest, MinMat) {
   cv::min(cv::Mat(a), cv::Mat(b), roi_dst(cv::Rect(0, 0, 2, 2)));
   EXPECT_EQ(roi_dst.at<uchar>(0, 0), 10);
 }
+
+// https://github.com/opencv/opencv/issues/31309
+// The result of exp/log must not depend on whether the HAL (e.g. IPP) was enabled at the time
+// of the first exp/log call in the process: the HAL may decline any individual call.
+typedef testing::TestWithParam<tuple<int, bool> > Core_ExpLog_toggleIPP;
+TEST_P(Core_ExpLog_toggleIPP, regression_31309)
+{
+    const int depth = get<0>(GetParam());
+    const bool isExp = get<1>(GetParam());
+    const bool useIPP0 = cv::ipp::useIPP();
+
+    Mat src(48, 64, depth);
+    randu(src, 0.1, 10.0);
+    Mat src64, ref64, ref;
+    src.convertTo(src64, CV_64F);
+    ref64.create(src64.size(), CV_64F);
+    for (int y = 0; y < src64.rows; y++)
+        for (int x = 0; x < src64.cols; x++)
+        {
+            const double v = src64.at<double>(y, x);
+            ref64.at<double>(y, x) = isExp ? std::exp(v) : std::log(v);
+        }
+    ref64.convertTo(ref, depth);
+
+    for (int pass = 0; pass < 4; pass++)
+    {
+        cv::ipp::setUseIPP(pass % 2 == 0);
+        Mat dst(src.size(), depth, Scalar::all(-12345.));   // sentinel: catches unwritten output
+        if (isExp)
+            cv::exp(src, dst);
+        else
+            cv::log(src, dst);
+        EXPECT_LE(cv::norm(dst, ref, NORM_INF | NORM_RELATIVE), 1e-5)
+            << "pass=" << pass << " useIPP=" << cv::ipp::useIPP();
+    }
+    cv::ipp::setUseIPP(useIPP0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ExpLog_toggleIPP,
+    testing::Combine(testing::Values(CV_32F, CV_64F),
+                     testing::Bool()));
 }} // namespace
