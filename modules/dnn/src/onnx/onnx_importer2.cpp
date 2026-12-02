@@ -1778,6 +1778,7 @@ void ONNXImporter2::parsePRelu(LayerParams& layerParams, const opencv_onnx::Node
 void ONNXImporter2::parseLpNormalization(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "NormalizeBBox";
+    layerParams.set("eps", 0.f);
     addLayer(layerParams, node_proto);
 }
 

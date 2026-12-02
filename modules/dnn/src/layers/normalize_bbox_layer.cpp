@@ -83,7 +83,7 @@ public:
 #ifdef HAVE_INF_ENGINE
         if (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         {
-            if (pnorm != 2)
+            if (pnorm != 2 || epsilon == 0.f)
                 return false;
 
             return startAxis == 1;
@@ -155,16 +155,18 @@ public:
 
             if (planeSize == 1)
             {
-                // add eps to avoid overflow
                 float absSum = sum(buffer)[0] + epsilon;
                 float norm = std::pow(absSum, 1.0f / pnorm);
-                multiply(src, 1.0f / norm, dst);
+                multiply(src, norm == 0.f ? 0.f : 1.0f / norm, dst);
             }
             else
             {
                 Mat norm;
                 reduce(buffer, norm, 0, REDUCE_SUM);
-                norm += epsilon;
+                if (epsilon == 0.f)
+                    norm.setTo(1, norm == 0);
+                else
+                    norm += epsilon;
 
                 // compute inverted norm to call multiply instead divide
                 cv::pow(norm, -1.0f / pnorm, norm);
@@ -222,8 +224,7 @@ public:
         startAxis = normalize_axis(startAxis, inp0.dims);
         endAxis = normalize_axis(endAxis, inp0.dims);
 
-        const float* inpData = inp0.ptr<float>();
-        float* outData = outputs[0].ptr<float>();
+        const size_t elemSize = inp0.elemSize();
 
         size_t num = total(inp0, 0, startAxis);
         size_t numPlanes = total(inp0, startAxis, endAxis + 1);
@@ -231,28 +232,31 @@ public:
         size_t planeSize = inp0.total() / (num * numPlanes);
         for (size_t n = 0; n < num; ++n)
         {
-            Mat src = Mat(numPlanes, planeSize, CV_32F, (void*)inpData);
-            Mat dst = Mat(numPlanes, planeSize, CV_32F, (void*)outData);
-            cv::pow(abs(src), pnorm, buffer);
+            const size_t offset = n * numPlanes * planeSize * elemSize;
+            Mat src((int)numPlanes, (int)planeSize, inp0.type(), inp0.data + offset);
+            Mat dst((int)numPlanes, (int)planeSize, inp0.type(), outputs[0].data + offset);
+            Mat work = src;
+            // Without epsilon, squaring small or large float inputs can lose the whole norm.
+            if (epsilon == 0.f)
+                src.convertTo(work, CV_64F);
+            cv::pow(abs(work), pnorm, buffer);
 
             if (planeSize == 1)
             {
-                // add eps to avoid overflow
-                float absSum = sum(buffer)[0] + epsilon;
-                float norm = std::pow(absSum, 1.0f / pnorm);
-                multiply(src, 1.0f / norm, dst);
+                double norm = std::pow(sum(buffer)[0] + epsilon, 1.0 / pnorm);
+                multiply(work, norm == 0. ? 0. : 1.0 / norm, dst, 1, dst.type());
             }
             else
             {
                 Mat norm;
                 reduce(buffer, norm, 0, REDUCE_SUM);
-                norm += epsilon;
-
-                // compute inverted norm to call multiply instead divide
-                cv::pow(norm, -1.0f / pnorm, norm);
-
+                if (epsilon == 0.f)
+                    norm.setTo(1, norm == 0);
+                else
+                    norm += epsilon;
+                cv::pow(norm, -1.0 / pnorm, norm);
                 repeat(norm, numPlanes, 1, buffer);
-                multiply(src, buffer, dst);
+                multiply(work, buffer, dst, 1, dst.type());
             }
 
             if (!blobs.empty())
@@ -273,8 +277,6 @@ public:
                     multiply(dst, buffer, dst);
                 }
             }
-            inpData += numPlanes * planeSize;
-            outData += numPlanes * planeSize;
         }
     }
 
