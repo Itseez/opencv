@@ -44,12 +44,15 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const bool is_data_4d = (inputs[0].dims == 4);
             const int batch_size = inputs[0].size[0];
-            const int n_heads = is_data_4d ? inputs[0].size[1] : num_heads;
             const int seq_len = is_data_4d ? inputs[0].size[2] : inputs[0].size[1];
-            if (batch_size == 0 || seq_len == 0)
+            const int dim_head = is_data_4d ? inputs[0].size[3]
+                : (num_heads > 0 ? inputs[0].size[2] / num_heads
+                                 : 2 * inputs[1].size[inputs[1].dims - 1]);
+            const int n_heads = is_data_4d ? inputs[0].size[1]
+                : (num_heads > 0 ? num_heads : inputs[0].size[2] / dim_head);
+            if (batch_size == 0 || seq_len == 0 || n_heads == 0)
                 return;
 
-            const int dim_head = is_data_4d ? inputs[0].size[3] : (inputs[0].size[2] / n_heads);
             const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
 
             auto input = csl::viewOf<T>(inputs[0]);
@@ -59,9 +62,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::int64_t* pos_ids = nullptr;
             int seq_len_max = 0;
+            bool start_pos_only = false;
             if (inputs.size() > 3) {
                 CV_CheckType(inputs[3].depth(), inputs[3].depth() == CV_64S,
                              "RotaryEmbedding/CUDA: position_ids must be int64");
+                const MatShape pos_shape = inputs[3].shape();
+                start_pos_only = (pos_shape.dims <= 1 && pos_shape.total() == 1);
                 pos_ids = csl::viewOf<std::int64_t>(inputs[3]).get().get();
                 seq_len_max = inputs[1].size[0];
             }
@@ -69,7 +75,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             kernels::rotary_embedding<T>(
                 stream, output, input, cos_cache, sin_cache, pos_ids,
                 batch_size, seq_len, seq_len_max, n_heads, dim_head, rotary_dim,
-                is_data_4d, interleaved, error_flag);
+                is_data_4d, interleaved, start_pos_only, error_flag);
         }
 
         std::size_t get_workspace_memory_in_bytes() const noexcept override { return 0; }

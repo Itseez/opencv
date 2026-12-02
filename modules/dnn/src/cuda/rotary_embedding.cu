@@ -58,6 +58,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             int dim_head,
             int rotary_dim,
             int dhalf,
+            bool start_pos_only,
             int* error_flag)
         {
             for (int id : grid_stride_range(total_work))
@@ -66,20 +67,32 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 div_work_per_head.divmod(id, vec_id, d);
                 const int base = vec_id * dim_head;
 
-                int cache_bt;
+                int cache_bt, seq_idx = 0;
                 if (IS_4D) {
-                    int bh, s;
-                    div_seq_len.divmod(vec_id, bh, s);
+                    int bh;
+                    div_seq_len.divmod(vec_id, bh, seq_idx);
                     const int b = div_n_heads.div(bh);
-                    cache_bt = b * seq_len + s;
+                    cache_bt = b * seq_len + seq_idx;
                 } else {
                     cache_bt = div_n_heads.div(vec_id);
                 }
 
                 int cache_row = cache_bt;
                 if (HAS_POS_IDS) {
-                    const std::int64_t pos = pos_ids[cache_bt];
-                    if (pos < 0 || pos >= seq_len_max) {
+                    std::int64_t pos;
+                    bool oob;
+                    if (start_pos_only) {
+                        if (!IS_4D)
+                            seq_idx = div_seq_len.mod(cache_bt);
+                        const std::int64_t start = pos_ids[0];
+                        oob = (start < 0 || seq_idx >= seq_len_max ||
+                               start >= static_cast<std::int64_t>(seq_len_max - seq_idx));
+                        pos = oob ? 0 : (start + seq_idx);
+                    } else {
+                        pos = pos_ids[cache_bt];
+                        oob = (pos < 0 || pos >= seq_len_max);
+                    }
+                    if (oob) {
                         *error_flag = 1;
                         if (d < dhalf) {
                             if (INTERLEAVED) {
@@ -137,6 +150,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         int rotary_dim,
         bool is_data_4d,
         bool interleaved,
+        bool start_pos_only,
         int* error_flag)
     {
         CV_Assert(rotary_dim > 0 && rotary_dim % 2 == 0 && rotary_dim <= dim_head);
@@ -157,7 +171,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         using kernel_t = void(*)(T*, const T*, const T*, const T*, const std::int64_t*,
                                  int, fast_divmod, fast_divmod, fast_divmod,
-                                 int, int, int, int, int, int*);
+                                 int, int, int, int, int, bool, int*);
         static const kernel_t table[8] = {
             rotary_detail::rotary_embedding_kernel<T, false, false, false>,
             rotary_detail::rotary_embedding_kernel<T, false, false, true>,
@@ -176,14 +190,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                       output.data().get(), input.data().get(),
                       cos_cache.data().get(), sin_cache.data().get(), position_ids,
                       total_work, div_wph, div_s, div_h,
-                      seq_len, seq_len_max, dim_head, rotary_dim, dhalf, error_flag);
+                      seq_len, seq_len_max, dim_head, rotary_dim, dhalf, start_pos_only, error_flag);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
     template void rotary_embedding(const Stream&, Span<__half>, View<__half>, View<__half>, View<__half>,
-                                   const std::int64_t*, int, int, int, int, int, int, bool, bool, int*);
+                                   const std::int64_t*, int, int, int, int, int, int, bool, bool, bool, int*);
 #endif
     template void rotary_embedding(const Stream&, Span<float>, View<float>, View<float>, View<float>,
-                                   const std::int64_t*, int, int, int, int, int, int, bool, bool, int*);
+                                   const std::int64_t*, int, int, int, int, int, int, bool, bool, bool, int*);
 
 }}}} // namespace cv::dnn::cuda4dnn::kernels

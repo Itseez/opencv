@@ -28,6 +28,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         int rotary_dim,
         bool is_data_4d,
         bool interleaved,
+        bool start_pos_only,
         int* error_flag);
 
 }}}} // namespace cv::dnn::cuda4dnn::kernels
