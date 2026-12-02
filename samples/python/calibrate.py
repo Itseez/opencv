@@ -130,7 +130,7 @@ def main():
                 frame_obj_points = pattern_points
         elif pattern_type == 'charucoboard':
             corners, charucoIds, _, _ = charuco_detector.detectBoard(img)
-            if (len(corners) > 0):
+            if corners is not None and len(corners) >= 4:
                 frame_obj_points, frame_img_points = board.matchImagePoints(corners, charucoIds)
                 found = True
             else:
@@ -143,8 +143,8 @@ def main():
             vis = cv.cvtColor(img, cv.COLOR_GRAY2BGR)
             if pattern_type == 'chessboard':
                 cv.drawChessboardCorners(vis, pattern_size, corners, found)
-            elif pattern_type == 'charucoboard':
-                cv.aruco.drawDetectedCornersCharuco(vis, corners, charucoIds=charucoIds)
+            elif pattern_type == 'charucoboard' and charucoIds is not None:
+                cv.aruco.drawDetectedCornersCharuco(vis, corners.reshape(-1, 1, 2), charucoIds=charucoIds)
             _path, name, _ext = splitfn(fn)
             outfile = os.path.join(debug_dir, name + '_board.png')
             cv.imwrite(outfile, vis)
@@ -169,6 +169,10 @@ def main():
     for (corners, pattern_points) in chessboards:
         img_points.append(corners)
         obj_points.append(pattern_points)
+
+    if not img_points:
+        print("No calibration patterns found")
+        return
 
     # calculate camera distortion
     rms, camera_matrix, dist_coefs, _rvecs, _tvecs = cv.calibrateCamera(obj_points, img_points, (w, h), None, None)
