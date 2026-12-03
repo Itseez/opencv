@@ -5551,7 +5551,7 @@ TEST(Core_Add, regression_30942_large_multichannel_no_int_overflow)
         EXPECT_EQ(Vec3b(40, 40, 40), m.at<Vec3b>(25343, 50431));
     }
 
-    // 1-D multi-channel Mat exercising tryFast1D() fallback when total * channels > INT_MAX
+    // 1-D multi-channel Mat exercising fastSameShape() fallback when total * channels > INT_MAX
     {
         int n = 800000000;
         Mat m1d(1, &n, CV_8UC3, Scalar::all(20));
