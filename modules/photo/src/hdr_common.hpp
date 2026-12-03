@@ -56,7 +56,7 @@ void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation);
 
 Mat RobertsonWeights(int length = LDR_SIZE);
 
-Mat linearResponse(int channels, int length = LDR_SIZE);
+CV_EXPORTS Mat linearResponse(int channels, int length = LDR_SIZE);
 }
 
 #endif

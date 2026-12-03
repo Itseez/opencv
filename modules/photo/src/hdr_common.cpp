@@ -108,27 +108,19 @@ void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation)
 
 Mat linearResponse(int channels, int length)
 {
-    CV_Assert(length >= 1);
+    CV_Assert(length >= 1 && channels >= 1);
     Mat response = Mat(length, 1, CV_MAKETYPE(CV_32F, channels));
 
-    if (channels == 1)
+    for (int r = 0; r < length; r++)
     {
-        for (int i = 0; i < length; i++)
+        float* row = response.ptr<float>(r);
+        float val = static_cast<float>(r);
+        for (int c = 0; c < channels; c++)
         {
-            response.at<float>(i) = static_cast<float>(i);
+            row[c] = val;
         }
     }
-    else if (channels == 3)
-    {
-        for (int i = 0; i < length; i++)
-        {
-            response.at<Vec3f>(i) = Vec3f::all(static_cast<float>(i));
-        }
-    }
-    else
-    {
-        CV_Error(Error::StsBadArg, "Unsupported number of channels in linearResponse");
-    }
+
     return response;
 }
 

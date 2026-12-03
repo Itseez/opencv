@@ -41,6 +41,10 @@
 
 #include "test_precomp.hpp"
 
+namespace cv {
+CV_EXPORTS Mat linearResponse(int channels, int length = 256);
+}
+
 namespace opencv_test { namespace {
 
 void loadImage(string path, Mat &img)
@@ -512,5 +516,33 @@ TEST(Photo_CalibrateDebevec, bug_24966)
 
     double max_diff = cvtest::norm(response.rowRange(15, 240), response_ext.rowRange(15, 240), NORM_INF);
     EXPECT_LT(max_diff, 0.5);
+}
+
+TEST(Photo_HdrCommon, bug_23526)
+{
+    const int length = 16;
+    const int channelsList[] = {1, 2, 3, 4};
+
+    for (int channels : channelsList)
+    {
+        Mat resp = linearResponse(channels, length);
+        EXPECT_EQ(length, resp.rows);
+        EXPECT_EQ(1, resp.cols);
+        EXPECT_EQ(CV_MAKETYPE(CV_32F, channels), resp.type());
+
+        for (int r = 0; r < length; r++)
+        {
+            const float* row = resp.ptr<float>(r);
+            const float expected = static_cast<float>(r);
+            for (int c = 0; c < channels; c++)
+            {
+                EXPECT_FLOAT_EQ(expected, row[c]);
+            }
+        }
+    }
+
+    EXPECT_THROW(linearResponse(0, length), cv::Exception);
+    EXPECT_THROW(linearResponse(-1, length), cv::Exception);
+    EXPECT_THROW(linearResponse(3, 0), cv::Exception);
 }
 }} // namespace
