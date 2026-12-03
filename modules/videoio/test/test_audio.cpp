@@ -365,4 +365,14 @@ TEST(AudioOpenCheck, bad_arg_invalid_audio_sample_per_second)
     ASSERT_FALSE(cap.isOpened());
 }
 
+TEST(AudioOpenCheck, MSMF_audio_only_video_stream_rejected)
+{
+    if (!videoio_registry::hasBackend(cv::VideoCaptureAPIs(cv::CAP_MSMF)))
+        throw SkipTestException("CAP_MSMF backend was not found");
+
+    VideoCapture cap;
+    cap.open(findDataFile("audio/test_audio.wav"), cv::CAP_MSMF);
+    ASSERT_FALSE(cap.isOpened());
+}
+
 }} //namespace
