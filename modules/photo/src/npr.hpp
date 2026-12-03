@@ -57,8 +57,6 @@ class Domain_Filter
     public:
         Mat ct_H, ct_V, horiz, vert, O, O_t, lower_idx, upper_idx;
         void init(const Mat &img, int flags, float sigma_s, float sigma_r);
-        void getGradientx( const Mat &img, Mat &gx);
-        void getGradienty( const Mat &img, Mat &gy);
         void diffx(const Mat &img, Mat &temp);
         void diffy(const Mat &img, Mat &temp);
         void find_magnitude(Mat &img, Mat &mag);
@@ -101,37 +99,6 @@ void Domain_Filter::diffy(const Mat &img, Mat &temp)
             for(int c = 0; c < channel; c++)
                 dst[j*channel+c] = src1[j*channel+c] - src0[j*channel+c];
     }
-}
-
-void Domain_Filter::getGradientx( const Mat &img, Mat &gx)
-{
-    int w = img.cols;
-    int h = img.rows;
-    int channel = img.channels();
-
-    for(int i=0;i<h;i++)
-        for(int j=0;j<w;j++)
-            for(int c=0;c<channel;++c)
-            {
-                gx.at<float>(i,j*channel+c) =
-                    img.at<float>(i,(j+1)*channel+c) - img.at<float>(i,j*channel+c);
-            }
-}
-
-void Domain_Filter::getGradienty( const Mat &img, Mat &gy)
-{
-    int w = img.cols;
-    int h = img.rows;
-    int channel = img.channels();
-
-    for(int i=0;i<h;i++)
-        for(int j=0;j<w;j++)
-            for(int c=0;c<channel;++c)
-            {
-                gy.at<float>(i,j*channel+c) =
-                    img.at<float>(i+1,j*channel+c) - img.at<float>(i,j*channel+c);
-
-            }
 }
 
 void Domain_Filter::find_magnitude(Mat &img, Mat &mag)
