@@ -1938,6 +1938,8 @@ CASE(test_mean_one_input)
     SKIP;
 CASE(test_mean_two_inputs)
     SKIP;
+CASE(test_melweightmatrix)
+    SKIP;
 CASE(test_min_example)
     SKIP;
 CASE(test_min_float16)
