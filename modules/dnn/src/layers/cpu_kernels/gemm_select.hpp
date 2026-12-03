@@ -16,11 +16,11 @@ namespace cv { namespace dnn {
 enum GemmPath { GEMM_PATH_AUTO, GEMM_PATH_ENGINE, GEMM_PATH_MLAS };
 GemmPath gemmPath();
 
-// True when a product with M rows of A should run on the core GEMM engine (cv::hal::gemm32f*).
-// constB: B is a constant packed once. Always false off AArch64, so other platforms keep their paths.
-bool gemmUseEngine(int M, bool constB);
+// True when a product with M rows of A and a non-constant B should run on the core GEMM engine
+// instead of MLAS. Always false off AArch64, so other platforms keep their paths.
+bool gemmUseEngine(int M);
 
-// True when the engine should replace the dnn kernels (no MLAS involved): AArch64 unless the path is "mlas".
+// True when the engine takes constant-B products and replaces the dnn kernels: AArch64 unless the path is "mlas".
 bool gemmEngineEnabled();
 
 // Constant B packed once for the core GEMM engine: `count` slices of the same n x k shape.

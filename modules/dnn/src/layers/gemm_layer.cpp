@@ -357,17 +357,14 @@ public:
             thin_packed_B.shrink_to_fit();
 
             engine_B.release();
-            if (blobs[0].type() == CV_32F) {
+            if (blobs[0].type() == CV_32F && gemmEngineEnabled()) {
                 std::vector<Mat> outputs;
                 outputs_arr.getMatVector(outputs);
                 const auto shape_A = shape(inputs[0]), shape_Y = shape(outputs[0]);
                 const int na = shape_A.back(), N = shape_Y.back();
                 const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
                 const int K = trans_a ? ma : na;
-                const int rows = flatten_a ? (shape_Y.size() >= 2 ? shape_Y[shape_Y.size() - 2] : 1)
-                                           : (int)(outputs[0].total() / (size_t)N);
-                if (gemmUseEngine(rows, true))
-                    engine_B.pack(blobs[0].ptr<const float>(), blobs[0].step[0], N, K, trans_b);
+                engine_B.pack(blobs[0].ptr<const float>(), blobs[0].step[0], N, K, trans_b);
             }
 
             bool mlas_packed = !engine_B.empty();

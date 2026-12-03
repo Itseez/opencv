@@ -530,13 +530,21 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
             }
 #endif
             if (!projected && !engine_weight[0].empty()) {
-                // One single-threaded engine GEMM per (batch, head, Q/K/V) task.
+                // One task per (batch, head, Q/K/V) and block of rows, about four tasks per thread.
+                const int M = (int)seq_len;
+                const int chunks = std::max(1, std::min((4 * getNumThreads() + (int)loops - 1) / (int)loops, (M + 31) / 32));
+                const int rows = (M + chunks - 1) / chunks;
                 double nstripes = loops * seq_len * qkv_head_sizes[0] * input_hidden_size * (1 / 1024.0);
-                parallel_for_(Range(0, (int)loops), [&](const Range &r) {
-                    for (int i = r.start; i < r.end; i++)
-                        engine_weight[i % 3].gemm((int)((i / 3) % num_heads), taskInput(i), input_hidden_size * sizeof(float),
-                                                  false, taskOutput(i), qkv_head_sizes[i % 3] * sizeof(float), (int)seq_len,
-                                                  1.f, 1.f, false);
+                parallel_for_(Range(0, (int)loops * chunks), [&](const Range &r) {
+                    for (int t = r.start; t < r.end; t++) {
+                        const int i = t / chunks, r0 = t % chunks * rows, mr = std::min(rows, M - r0);
+                        if (mr <= 0)
+                            continue;
+                        const size_t N = qkv_head_sizes[i % 3];
+                        engine_weight[i % 3].gemm((int)((i / 3) % num_heads), taskInput(i) + (size_t)r0 * input_hidden_size,
+                                                  input_hidden_size * sizeof(float), false, taskOutput(i) + (size_t)r0 * N,
+                                                  N * sizeof(float), mr, 1.f, 1.f, false);
+                    }
                 }, nstripes);
                 projected = true;
             }

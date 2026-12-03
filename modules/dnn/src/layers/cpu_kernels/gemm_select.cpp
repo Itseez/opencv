@@ -30,7 +30,7 @@ GemmPath gemmPath()
     return path;
 }
 
-bool gemmUseEngine(int M, bool constB)
+bool gemmUseEngine(int M)
 {
 #if CV_NEON && CV_NEON_AARCH64
     const GemmPath path = gemmPath();
@@ -38,13 +38,13 @@ bool gemmUseEngine(int M, bool constB)
         return path == GEMM_PATH_ENGINE;
     // Defaults measured on Apple M5 against MLAS, with SME on and with SME masked.
     if (!mlasAvailable())
-        return true;                        // the engine beats the dnn kernels everywhere
+        return true;                // the engine beats the dnn kernels everywhere
     static const bool sme = hal::gemm32fUsesSME();
     if (sme)
-        return constB || M > 1;             // MLAS keeps only the unpacked GEMV
-    return constB || (M >= 2 && M <= 32);   // MLAS keeps the unpacked GEMV and large unpacked products
+        return M > 1;               // MLAS keeps only the GEMV
+    return M >= 2 && M <= 32;       // MLAS keeps the GEMV and large products
 #else
-    CV_UNUSED(M); CV_UNUSED(constB);
+    CV_UNUSED(M);
     return false;
 #endif
 }
@@ -62,8 +62,10 @@ void EngineGemmB::pack(const float* B, size_t B_step, int n_, int k_, bool trans
 {
     const int flags = transB ? CV_HAL_GEMM_2_T : 0;
     stride = alignSize(hal::gemm32fPackBSize(n_, k_, flags), 64);
-    CV_Assert(stride * count_ <= (size_t)INT_MAX);
-    buf.create(1, (int)(stride * count_), CV_8U);
+    // Rows of 64 bytes: one Mat row is capped at INT_MAX bytes, the whole buffer is not.
+    const size_t total = stride * count_;
+    CV_Assert(total / 64 <= (size_t)INT_MAX);
+    buf.create((int)(total / 64), 64, CV_8U);
     for (int i = 0; i < count_; i++)
         hal::gemm32fPackB(B + i * sliceElems, B_step, n_, k_, flags, buf.data + i * stride);
     n = n_;
