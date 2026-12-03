@@ -521,8 +521,12 @@ static void injectHistBoundaryValues(RNG& rng, Mat& img, const std::vector<int>&
 {
     double vlo, vhi;
     histAccuracyValueRange(img.depth(), vlo, vhi);
-    int cn = img.channels();
+    const int cn = img.channels();
+    Mat img32f;
+    img.convertTo(img32f, CV_32F);
     for (int y = 0; y < img.rows; y++)
+    {
+        float* row = img32f.ptr<float>(y);
         for (int x = 0; x < img.cols; x++)
         {
             if (rng.uniform(0, 10) != 0)
@@ -536,25 +540,11 @@ static void injectHistBoundaryValues(RNG& rng, Mat& img, const std::vector<int>&
                 double v = p.uniform ? e[0] + ((double)e[1] - e[0]) * k / n : e[k];
                 if (img.depth() != CV_32F && (v < vlo || v >= vhi))
                     continue; // not representable
-                int c = channels[i];
-                switch (img.depth())
-                {
-                case CV_8U:  img.ptr<uchar>(y)[x * cn + c]  = (uchar)v; break;
-                case CV_16U: img.ptr<ushort>(y)[x * cn + c] = (ushort)v; break;
-                default:     img.ptr<float>(y)[x * cn + c]  = (float)v; break;
-                }
+                row[x * cn + channels[i]] = (float)v;
             }
         }
-}
-
-static float histAccuracyPixelValue(const Mat& img, int y, int x, int c)
-{
-    switch (img.depth())
-    {
-    case CV_8U:  return img.ptr<uchar>(y)[x * img.channels() + c];
-    case CV_16U: return img.ptr<ushort>(y)[x * img.channels() + c];
-    default:     return img.ptr<float>(y)[x * img.channels() + c];
     }
+    img32f.convertTo(img, img.depth()); // in place, keeps the ROI; injected values are exact integers for 8U/16U
 }
 
 // Returns the index of the bin that contains v, or -1 if v is out of the histogram range.
@@ -576,13 +566,13 @@ static int refHistBinIndex(const HistAccuracyParams& p, int i, float v)
     return (int)(std::upper_bound(e.begin(), e.end(), v) - e.begin()) - 1;
 }
 
-// Linear (row-major) offset of the bin that contains pixel (x, y), or -1 if the pixel is out of range
-static int refHistBinOffset(const HistAccuracyParams& p, const Mat& img, const std::vector<int>& channels, int y, int x)
+// Linear (row-major) offset of the bin that contains the pixel, or -1 if the pixel is out of range
+static int refHistBinOffset(const HistAccuracyParams& p, const float* pixel, const std::vector<int>& channels)
 {
     int ofs = 0;
     for (int i = 0; i < p.dims; i++)
     {
-        int idx = refHistBinIndex(p, i, histAccuracyPixelValue(img, y, x, channels[i]));
+        int idx = refHistBinIndex(p, i, pixel[channels[i]]);
         if (idx < 0)
             return -1;
         ofs = ofs * p.histSize[i] + idx;
@@ -594,15 +584,21 @@ static Mat refCalcHist(const Mat& img, const std::vector<int>& channels, const M
 {
     Mat hist(p.dims, &p.histSize[0], CV_32F, Scalar(0));
     float* h = hist.ptr<float>();
+    Mat img32f; // 8U and 16U values are exactly representable as float
+    img.convertTo(img32f, CV_32F);
+    const int cn = img.channels();
     for (int y = 0; y < img.rows; y++)
+    {
+        const float* row = img32f.ptr<float>(y);
         for (int x = 0; x < img.cols; x++)
         {
             if (!mask.empty() && !mask.at<uchar>(y, x))
                 continue;
-            int ofs = refHistBinOffset(p, img, channels, y, x);
+            int ofs = refHistBinOffset(p, row + x * cn, channels);
             if (ofs >= 0)
                 h[ofs]++;
         }
+    }
     return hist;
 }
 
