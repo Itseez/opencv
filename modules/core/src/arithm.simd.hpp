@@ -1008,13 +1008,15 @@ static int vecBinaryKernel(const void* src0_, size_t s0y, size_t s0x,
             }
         }
     }
+    // Wider rows run faster on the per-row loop below when it has narrower native Wvec1 lanes.
     else if (int ewidth = 0, dy = 0;
-             width > 4 && s0x == 1 && s1x == 1 &&
+             width > 4 && (std::is_same_v<Wvec, Wvec1> || width < 4*VTraits<Wvec1>::vlanes()) &&
+             s0x == 1 && s1x == 1 &&
              ((s0y == 0 && s1y == (size_t)width && src0_ != dst_) ||
               (s1y == 0 && s0y == (size_t)width && src1_ != dst_)) &&
              dsty == (size_t)width &&
              width <= SCBUF_SIZE && 2*VECSZ <= SCBUF_SIZE &&
-             (ewidth = width * (2*VECSZ / std::gcd(width, 2*VECSZ))) <= SCBUF_SIZE &&
+             (ewidth = std::lcm(width, 2*VECSZ)) <= SCBUF_SIZE &&
              height >= (dy = ewidth / width)) {
         Wlane scbuf[SCBUF_SIZE];
         expandScalar(s0y == 0 ? src0 : src1, 1, width, scbuf, ewidth);

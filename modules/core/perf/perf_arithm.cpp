@@ -394,7 +394,7 @@ PERF_TEST_P_(RowMultiply, multiply)
 
 INSTANTIATE_TEST_CASE_P(/**/, RowMultiply,
     testing::Combine(testing::Values(Size(320, 240), Size(1024, 768), Size(1920, 1080)),
-                     testing::Values(5, 9, 16), testing::Values(CV_8U, CV_16F), testing::Bool()));
+                     testing::Values(1, 2, 3, 4, 5, 9, 16), testing::Values(CV_8U, CV_16F), testing::Bool()));
 
 PERF_TEST_P_(BinaryOpTest, multiplyScale)
 {
