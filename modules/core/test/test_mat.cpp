@@ -1338,6 +1338,32 @@ TEST(Core_Reduce, min_max_keep_64bit_extremes)
     }
 }
 
+TEST(Core_Reduce, bool_output_only_for_min_max)
+{
+    const double vals[6] = { 1, 1, 0, 1, 0, 0 };
+    Mat src;
+    Mat(2, 3, CV_64F, (void*)vals).convertTo(src, CV_Bool);
+
+    for (int dim = 0; dim <= 1; dim++)
+    {
+        SCOPED_TRACE(cv::format("dim=%d", dim));
+        Mat dst;
+        for (int op : { REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2 })
+        {
+            SCOPED_TRACE(cv::format("op=%d", op));
+            EXPECT_THROW(cv::reduce(src, dst, dim, op, CV_Bool), cv::Exception);
+            // the default dtype is the source type
+            EXPECT_THROW(cv::reduce(src, dst, dim, op), cv::Exception);
+        }
+
+        ASSERT_NO_THROW(cv::reduce(src, dst, dim, REDUCE_SUM, CV_32S));
+        int sums[2][3] = { { 2, 1, 0 }, { 2, 1, 0 } };
+        const Mat expected(dim == 0 ? 1 : 2, dim == 0 ? 3 : 1, CV_32S, sums[dim]);
+        ASSERT_EQ(CV_32SC1, dst.type());
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+    }
+}
+
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }
 
 TEST(Core_Merge, shape_operations) { Core_MergeTest test; test.safe_run(); }

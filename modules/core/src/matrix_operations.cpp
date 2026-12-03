@@ -828,6 +828,9 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     if (sdepth == CV_16F || sdepth == CV_16BF || sdepth == CV_Bool ||
         sdepth == CV_32U || sdepth == CV_64U || sdepth == CV_64S)
     {
+        if (ddepth == CV_Bool && op != REDUCE_MIN && op != REDUCE_MAX)
+            CV_Error(Error::StsUnsupportedFormat, "reduce: SUM, AVG and SUM2 do not support CV_Bool output");
+
         if (src.dims <= 1)
         {
             CV_CheckEQ(dim, 0, "1D input can only be reduced along dim 0");
