@@ -1107,6 +1107,143 @@ struct Integral_SIMD<uchar, double, double>
 };
 #endif
 
+static inline v_float32 integral_f32_ladder(const v_float32& x)
+{
+    v_float32 l = x;
+    l = v_add(l, v_rotate_left<1>(l));
+    l = v_add(l, v_rotate_left<2>(l));
+#if CV_SIMD_WIDTH >= 32
+    l = v_add(l, v_rotate_left<4>(l));
+#if CV_SIMD_WIDTH == 64
+    l = v_add(l, v_rotate_left<8>(l));
+#endif
+#endif
+    return l;
+}
+
+template <bool SQ>
+static inline void integral_row_f32(const float* src_row,
+                                    const float* prev_sum_row, float* sum_row,
+                                    const float* prev_sq_row, float* sq_row, int width)
+{
+    v_float32 carry = vx_setzero_f32(), qcarry = vx_setzero_f32();
+    const int N = VTraits<v_float32>::vlanes();
+    int j = 0;
+
+    for (; j + 2 * N <= width; j += 2 * N)
+    {
+        v_float32 xa = vx_load(src_row + j);
+        v_float32 xb = vx_load(src_row + j + N);
+        v_float32 la = integral_f32_ladder(xa);
+        v_float32 lb = integral_f32_ladder(xb);
+        v_float32 carry_b = v_add(carry, v_broadcast_highest(la));
+        v_store(sum_row + j,     v_add(v_add(la, carry),   vx_load(prev_sum_row + j)));
+        v_store(sum_row + j + N, v_add(v_add(lb, carry_b), vx_load(prev_sum_row + j + N)));
+        carry = v_add(carry_b, v_broadcast_highest(lb));
+        if (SQ)
+        {
+            v_float32 qa = integral_f32_ladder(v_mul(xa, xa));
+            v_float32 qb = integral_f32_ladder(v_mul(xb, xb));
+            v_float32 qcarry_b = v_add(qcarry, v_broadcast_highest(qa));
+            v_store(sq_row + j,     v_add(v_add(qa, qcarry),   vx_load(prev_sq_row + j)));
+            v_store(sq_row + j + N, v_add(v_add(qb, qcarry_b), vx_load(prev_sq_row + j + N)));
+            qcarry = v_add(qcarry_b, v_broadcast_highest(qb));
+        }
+    }
+    for (; j + N <= width; j += N)
+    {
+        v_float32 x = vx_load(src_row + j);
+        v_float32 l = integral_f32_ladder(x);
+        v_store(sum_row + j, v_add(v_add(l, carry), vx_load(prev_sum_row + j)));
+        carry = v_add(carry, v_broadcast_highest(l));
+        if (SQ)
+        {
+            v_float32 q = integral_f32_ladder(v_mul(x, x));
+            v_store(sq_row + j, v_add(v_add(q, qcarry), vx_load(prev_sq_row + j)));
+            qcarry = v_add(qcarry, v_broadcast_highest(q));
+        }
+    }
+
+    float s = v_get0(carry);
+    float sq = SQ ? v_get0(qcarry) : 0.f;
+    for (; j < width; ++j)
+    {
+        float it = src_row[j];
+        s += it;
+        sum_row[j] = s + prev_sum_row[j];
+        if (SQ)
+        {
+            sq += it * it;
+            sq_row[j] = sq + prev_sq_row[j];
+        }
+    }
+}
+
+template <bool SQ, typename QT>
+static inline bool integral_f32_c1(const float* src, size_t srcstep,
+                                   float* sum, size_t sumstep,
+                                   QT* sqsum, size_t sqsumstep,
+                                   int width, int height)
+{
+    memset(sum, 0, (width + 1) * sizeof(float));
+    if (SQ)
+        memset(sqsum, 0, (width + 1) * sizeof(QT));
+
+    for (int i = 0; i < height; ++i)
+    {
+        const float* src_row = (const float*)((const uchar*)src + srcstep * i);
+        const float* prev_sum_row = (const float*)((const uchar*)sum + sumstep * i) + 1;
+        float* sum_row = (float*)((uchar*)sum + sumstep * (i + 1)) + 1;
+        sum_row[-1] = 0.f;
+
+        const float* prev_sq_row = 0;
+        float* sq_row = 0;
+        if (SQ)
+        {
+            prev_sq_row = (const float*)((const uchar*)sqsum + sqsumstep * i) + 1;
+            sq_row = (float*)((uchar*)sqsum + sqsumstep * (i + 1)) + 1;
+            sq_row[-1] = 0.f;
+        }
+        integral_row_f32<SQ>(src_row, prev_sum_row, sum_row, prev_sq_row, sq_row, width);
+    }
+    vx_cleanup();
+    return true;
+}
+
+template <>
+struct Integral_SIMD<float, float, float>
+{
+    Integral_SIMD() {}
+
+    bool operator()(const float * src, size_t srcstep, float * sum, size_t sumstep,
+                    float * sqsum, size_t sqsumstep, float * tilted, size_t,
+                    int width, int height, int cn) const
+    {
+        if (tilted || cn != 1)
+            return false;
+        if (sqsum)
+            return integral_f32_c1<true>(src, srcstep, sum, sumstep, sqsum, sqsumstep, width, height);
+        return integral_f32_c1<false, float>(src, srcstep, sum, sumstep, 0, 0, width, height);
+    }
+};
+
+template <>
+struct Integral_SIMD<float, float, double>
+{
+    Integral_SIMD() {}
+
+    bool operator()(const float * src, size_t srcstep,
+                    float * sum, size_t sumstep,
+                    double * sqsum, size_t,
+                    float * tilted, size_t,
+                    int width, int height, int cn) const
+    {
+        if (sqsum || tilted || cn != 1)
+            return false;
+        return integral_f32_c1<false, double>(src, srcstep, sum, sumstep, 0, 0, width, height);
+    }
+};
+
 #endif
 
 } // namespace anon

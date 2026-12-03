@@ -83,6 +83,64 @@ PERF_TEST_P(Size_MatType_OutMatDepth, integral_sqsum,
     SANITY_CHECK(sqsum, 1e-6);
 }
 
+typedef tuple<Size, MatType> Size_MatType_t;
+typedef perf::TestBaseWithParam<Size_MatType_t> Size_MatType_Src32F;
+
+PERF_TEST_P(Size_MatType_Src32F, integral_32f,
+            testing::Combine(
+                testing::Values(TYPICAL_MAT_SIZES),
+                testing::Values(CV_32FC1)
+                )
+            )
+{
+    Size sz = get<0>(GetParam());
+    int matType = get<1>(GetParam());
+
+    Mat src(sz, matType);
+    Mat sum(sz, CV_32F);
+
+    declare.in(src, WARMUP_RNG).out(sum);
+    src *= 1.0 / sz.area();
+
+    TEST_CYCLE() integral(src, sum, CV_32F);
+
+    Mat ref;
+    integral(src, ref, CV_64F);
+    Mat ref32; ref.convertTo(ref32, CV_32F);
+    EXPECT_LE(cvtest::norm(sum, ref32, NORM_INF), 1e-3 * (1.0 + cvtest::norm(ref32, NORM_INF)));
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P(Size_MatType_Src32F, integral_sqsum_32f,
+            testing::Combine(
+                testing::Values(TYPICAL_MAT_SIZES),
+                testing::Values(CV_32FC1)
+                )
+            )
+{
+    Size sz = get<0>(GetParam());
+    int matType = get<1>(GetParam());
+
+    Mat src(sz, matType);
+    Mat sum(sz, CV_32F);
+    Mat sqsum(sz, CV_32F);
+
+    declare.in(src, WARMUP_RNG).out(sum, sqsum);
+    declare.time(100);
+    src *= 1.0 / sz.area();
+
+    TEST_CYCLE() integral(src, sum, sqsum, CV_32F, CV_32F);
+
+    Mat ref, refsq;
+    integral(src, ref, refsq, CV_64F, CV_64F);
+    Mat ref32, refsq32; ref.convertTo(ref32, CV_32F); refsq.convertTo(refsq32, CV_32F);
+    EXPECT_LE(cvtest::norm(sum, ref32, NORM_INF), 1e-3 * (1.0 + cvtest::norm(ref32, NORM_INF)));
+    EXPECT_LE(cvtest::norm(sqsum, refsq32, NORM_INF), 1e-3 * (1.0 + cvtest::norm(refsq32, NORM_INF)));
+
+    SANITY_CHECK_NOTHING();
+}
+
 static std::vector<std::tuple<MatType, IntegralOutputDepths>> GetFullSqsumDepthPairs() {
     static int extraDepths[12][2] = {
         {CV_8U, DEPTH_32S_64F},
