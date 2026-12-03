@@ -144,8 +144,8 @@ iterations, polyN, polySigma, flags)**
 @param flow        computed flow image that has the same size as prev and type CV_32FC2.
 @param pyrScale    parameter, specifying the image scale (<1) to build pyramids for each image;
 pyrScale=0.5 means a classical pyramid, where each next layer is twice smaller than the previous one.
-@param levels      number of pyramid layers including the initial image; levels=1 means that no extra
-layers are created and only the original images are used.
+@param levels      maximum number of pyramid layers in addition to the original images. With levels=0,
+only the original images are used. Downsampling stops if either scaled image dimension falls below 32 pixels.
 @param winsize     averaging window size; larger values increase the algorithm robustness to image noise
 and give more chances for fast motion detection, but yield more blurred motion field.
 @param iterations  number of iterations the algorithm does at each pyramid level.
