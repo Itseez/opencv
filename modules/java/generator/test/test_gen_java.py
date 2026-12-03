@@ -41,7 +41,6 @@ class GenJavaTest(unittest.TestCase):
             f.write(header_code)
 
         gen_java.module = module
-        gen_java.Module = module.capitalize()
         generator = gen_java.JavaWrapperGenerator()
         generator.gen([hdr_path], module, self.out_dir, self.jni_dir, self.java_dir, [])
 
@@ -156,6 +155,28 @@ class GenJavaTest(unittest.TestCase):
 
         self.assertIn("public static void runAllDefault(int opt_arg)", java_code)
         self.assertIn("public static void runAllDefault()", java_code)
+
+    def test_inner_enum_shadows_outer_enum(self):
+        header = """
+        namespace cv {
+        enum Mode { OUTER_A = 1 };
+        class CV_EXPORTS_W OuterUser {
+        public:
+            CV_WRAP static void run(int x, Mode m = OUTER_A);
+        };
+        class CV_EXPORTS_W InnerOwner {
+        public:
+            enum Mode { INNER_A = 2 };
+            CV_WRAP static void run(int x, Mode m = INNER_A);
+        };
+        }
+        """
+        java_files, jni_code = self._generate(header, module="shadow_test")
+
+        self.assertIn("public static void run(int x, int m)", java_files["OuterUser.java"])
+        self.assertIn("public static void run(int x, int m)", java_files["InnerOwner.java"])
+        self.assertIn("(cv::Mode)m", jni_code)
+        self.assertIn("(cv::InnerOwner::Mode)m", jni_code)
 
 
 if __name__ == "__main__":

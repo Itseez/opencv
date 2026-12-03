@@ -671,18 +671,11 @@ class JavaWrapperGenerator(object):
             return cast_from(t)
 
     def resolveType(self, ctype, fi):
-        if not ctype or ctype in type_dict:
+        if not ctype:
             return ctype
-        ns_parts = [p for p in fi.namespace.split(".") if p and p != "cv"]
-        cls_parts = [p for p in fi.classpath.split(".") if p]
-        for i in range(len(cls_parts), 0, -1):
-            scope = "_".join(ns_parts + cls_parts[:i])
-            candidate = "%s_%s" % (scope, ctype)
-            if candidate in type_dict:
-                return candidate
-        for i in range(len(ns_parts), 0, -1):
-            scope = "_".join(ns_parts[:i])
-            candidate = "%s_%s" % (scope, ctype)
+        scope_parts = [p for p in fi.namespace.split(".") if p and p != "cv"] + [p for p in fi.classpath.split(".") if p]
+        for i in range(len(scope_parts), 0, -1):
+            candidate = "%s_%s" % ("_".join(scope_parts[:i]), ctype)
             if candidate in type_dict:
                 return candidate
         return ctype
