@@ -238,13 +238,14 @@ public:
         // overruns them for one- and two-channel images.
         Mat card = Mat::zeros(LDR_SIZE, 1, CV_32FCC);
         float* card_ptr = card.ptr<float>();
-        const int width = images[0].cols * channels;
         // Walk each row: an image may be a region of a larger one.
         for(size_t i = 0; i < images.size(); i++) {
             for(int y = 0; y < images[i].rows; y++) {
                 const uchar* ptr = images[i].ptr<uchar>(y);
-                for(int x = 0; x < width; x++) {
-                    card_ptr[ptr[x] * channels + x % channels] += 1;
+                for(int x = 0; x < images[i].cols; x++) {
+                    for(int c = 0; c < channels; c++, ptr++) {
+                        card_ptr[*ptr * channels + c] += 1;
+                    }
                 }
             }
         }
@@ -271,8 +272,10 @@ public:
                 for(int y = 0; y < images[i].rows; y++) {
                     const uchar* ptr = images[i].ptr<uchar>(y);
                     const float* rad_ptr = radiance.ptr<float>(y);
-                    for(int x = 0; x < width; x++) {
-                        new_ptr[ptr[x] * channels + x % channels] += t * rad_ptr[x];
+                    for(int x = 0; x < images[i].cols; x++) {
+                        for(int c = 0; c < channels; c++, ptr++, rad_ptr++) {
+                            new_ptr[*ptr * channels + c] += t * *rad_ptr;
+                        }
                     }
                 }
             }
