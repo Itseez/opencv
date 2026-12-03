@@ -993,6 +993,53 @@ TEST(Layer_Trilu, TallMatrix)
     normAssert(tril0, runTrilu(false, 0));
 }
 
+TEST(Layer_Trilu, LargeInt64DiagonalOffset)
+{
+    Mat input = Mat_<float>({3, 4}, {1, 2, 3, 4,
+                                     5, 6, 7, 8,
+                                     9, 10, 11, 12});
+    Mat zeros = Mat::zeros(3, 4, CV_32F);
+
+    auto runTrilu = [&](bool upper, int64_t k) {
+        LayerParams lp;
+        lp.type = "Trilu";
+        lp.name = "trilu_int64_k";
+        lp.set("upper", upper);
+        Ptr<Layer> layer = TriluLayer::create(lp);
+
+        Mat kMat(MatShape{1}, CV_64S);
+        kMat.at<int64_t>(0) = k;
+        std::vector<Mat> inputs{input, kMat}, outputs;
+        runLayer(layer, inputs, outputs);
+        return outputs[0];
+    };
+
+    const int64_t largePos[] = {
+        std::numeric_limits<int32_t>::max(),
+        (int64_t)1 << 32,
+        std::numeric_limits<int64_t>::max()
+    };
+    const int64_t largeNeg[] = {
+        std::numeric_limits<int32_t>::min(),
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::min()
+    };
+
+    for (int64_t k : largePos)
+    {
+        SCOPED_TRACE(cv::format("largePos k=%lld", (long long)k));
+        normAssert(zeros, runTrilu(true, k));
+        normAssert(input, runTrilu(false, k));
+    }
+
+    for (int64_t k : largeNeg)
+    {
+        SCOPED_TRACE(cv::format("largeNeg k=%lld", (long long)k));
+        normAssert(input, runTrilu(true, k));
+        normAssert(zeros, runTrilu(false, k));
+    }
+}
+
 typedef testing::TestWithParam<tuple<std::vector<int>>> Layer_Split_Test;
 TEST_P(Layer_Split_Test, Accuracy_01D)
 {
