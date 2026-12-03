@@ -963,9 +963,37 @@ void ONNXImporter2::popRenames(const std::vector<RenameUndo>& undos)
     }
 }
 
+// Initializer names must be unique, but some exports repeat them (Qwen3-VL's vision encoder from
+// Optimum). onnxruntime warns and keeps the last definition. Remove the earlier ones from the graph
+// before anything reads it: the simplifier and findGraphTensorOnnxType() look initializers up by
+// name and would otherwise see the first definition while the net used the last.
+static void dropRepeatedInitializers(opencv_onnx::GraphProto& g)
+{
+    const int n = g.initializer_size();
+    std::map<std::string, int> last;
+    for (int i = 0; i < n; i++)
+        last[g.initializer(i).name()] = i;
+    if ((int)last.size() == n)
+        return;
+    auto* inits = g.mutable_initializer();
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        if (last[g.initializer(i).name()] != i) {
+            CV_LOG_WARNING(NULL, "DNN/ONNX: initializer '" << g.initializer(i).name()
+                           << "' is defined more than once, the last definition is used");
+            continue;
+        }
+        if (kept != i)
+            inits->SwapElements(kept, i);  // slots before 'kept' are final, so order is kept
+        kept++;
+    }
+    inits->DeleteSubrange(kept, n - kept);
+}
+
 Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph_)
 {
     CV_LOG_DEBUG(NULL, "DNN/ONNX: parsing graph '" << graph_proto->name() << "' of " << graph_proto->node_size() << " nodes");
+    dropRepeatedInitializers(*graph_proto);
     simplifySubgraphs(*graph_proto, onnxBasePath);
     int n_nodes = graph_proto->node_size();
     CV_LOG_DEBUG(NULL, "DNN/ONNX: simplified the graph to " << n_nodes << " nodes");
