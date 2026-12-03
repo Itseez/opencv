@@ -101,8 +101,12 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         {
             CV_UNUSED(workspace);
             CV_Assert(inputs.size() >= 1 && outputs.size() == 1);
-            auto input = csl::viewOf<T>(inputs[0]);
-            auto output = csl::spanOf<T>(outputs[0]);
+            // rank-3 (N,C,W) runs as (N,C,1,W), the shape the tables were built for
+            auto fold = [](const UMat& u) {
+                return u.dims == 3 ? u.reshape(1, MatShape({u.size[0], u.size[1], 1, u.size[2]})) : u;
+            };
+            auto input = csl::viewOf<T>(fold(inputs[0]));
+            auto output = csl::spanOf<T>(fold(outputs[0]));
             kernels::resize_separable<T>(stream, output, input,
                                          view<int>(idx_y), view<float>(w_y), view<int>(oob_y), taps_y,
                                          view<int>(idx_x), view<float>(w_x), view<int>(oob_x), taps_x, extrapolation);

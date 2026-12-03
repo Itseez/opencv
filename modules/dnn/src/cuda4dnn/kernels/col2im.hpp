@@ -13,13 +13,13 @@
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     struct Col2ImParams {
-        int batch, channels, total_channels, channel_offset;
+        int batch, channels;
         int in_h, in_w, out_h, out_w;
         int kernel_h, kernel_w, stride_h, stride_w, pad_h, pad_w, dil_h, dil_w;
     };
 
     // cols is [batch][channels * kernel_h * kernel_w][in_h * in_w]; each output pixel gathers the
-    // column entries that land on it, plus bias[channel_offset + c] when bias is not empty
+    // column entries that land on it, plus bias[c] when bias is not empty
     template <class T>
     void col2im_2d(const csl::Stream& stream, csl::Span<T> output, csl::View<T> cols, csl::View<T> bias,
                    const Col2ImParams& params);

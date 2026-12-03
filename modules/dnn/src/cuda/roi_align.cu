@@ -10,6 +10,7 @@
 #include "grid_stride_range.hpp"
 #include "math.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -41,14 +42,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         template <class T>
         __global__ void roi_align(Span<T> output, View<T> input, View<float> rois,
                                   const void* batch_indices, std::size_t batch_index_element_size,
-                                  RoiAlignParams p)
+                                  RoiAlignParams p, fast_divmod out_w, fast_divmod out_h, fast_divmod channels)
         {
             for (auto id : grid_stride_range(output.size())) {
-                int rem = id;
-                const int pw = rem % p.output_width;  rem /= p.output_width;
-                const int ph = rem % p.output_height; rem /= p.output_height;
-                const int c  = rem % p.channels;      rem /= p.channels;
-                const int r  = rem;
+                int rem, pw, ph, c, r;
+                out_w.divmod(id, rem, pw);
+                out_h.divmod(rem, rem, ph);
+                channels.divmod(rem, r, c);
 
                 const float* roi = rois.data().get() + static_cast<std::int64_t>(r) * 4;
                 const float x1 = roi[0] * p.spatial_scale - p.offset;
@@ -75,6 +75,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 const float step_x = bin_size_w / gw;
 
                 const std::int64_t b = read_batch_index(batch_indices, batch_index_element_size, r);
+                // a kernel can't raise the CPU path's error for an index outside the batch,
+                // so it writes 0 instead of reading outside the input
+                if (b < 0 || b >= p.batch_size) {
+                    output[id] = static_cast<T>(0.f);
+                    continue;
+                }
                 const T* img = input.data().get() +
                                ((b * p.channels) + c) * static_cast<std::int64_t>(p.height) * p.width;
 
@@ -133,14 +139,15 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(batch_index_element_size == sizeof(std::int32_t) ||
                   batch_index_element_size == sizeof(std::int64_t));
         CV_Assert(params.output_height > 0 && params.output_width > 0);
-        CV_Assert(params.height > 0 && params.width > 0 && params.channels > 0);
+        CV_Assert(params.batch_size > 0 && params.height > 0 && params.width > 0 && params.channels > 0);
 
         if (output.size() == 0)
             return;
 
         auto kernel = raw::roi_align<T>;
         auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, output, input, rois, batch_indices, batch_index_element_size, params);
+        launch_kernel(kernel, policy, output, input, rois, batch_indices, batch_index_element_size, params,
+                      fast_divmod(params.output_width), fast_divmod(params.output_height), fast_divmod(params.channels));
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

@@ -42,7 +42,6 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #include "../op_inf_engine.hpp"
 #include "../ie_ngraph.hpp"
@@ -91,17 +90,8 @@ public:
         }
 #endif
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            if (pnorm != 1 && pnorm != 2)
-                return false;
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // classic-engine nets carry no graph args to inspect
-            if (!netimpl_ || inputs.empty())
-                return true;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(inputs[0]).type;
-            return inputs.size() == 1 && (t < 0 || t == CV_32F || t == CV_16F);
-        }
+        if (backendId == DNN_BACKEND_CUDA)
+            return (pnorm == 1 || pnorm == 2) && inputs.size() <= 1;
 #endif
         return backendId == DNN_BACKEND_OPENCV ||
                (backendId == DNN_BACKEND_CUDA && (pnorm == 1 || pnorm == 2));

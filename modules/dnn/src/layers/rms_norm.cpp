@@ -5,7 +5,6 @@
 #include "../precomp.hpp"
 #include "layers_common.hpp"
 #include "cpu_kernels/fast_norm.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/rms_norm.hpp"
@@ -35,14 +34,8 @@ public:
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || this->inputs.size() != 2)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(this->inputs[0]).type;
-            return t < 0 || t == CV_32F || t == CV_16F;
-        }
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 2;
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }

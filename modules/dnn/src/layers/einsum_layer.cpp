@@ -8,16 +8,14 @@
 #include "../ie_ngraph.hpp"
 #include "layers_common.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/einsum.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
 #include <set>
-
-#ifdef HAVE_CUDA
-#include "../cuda4dnn/primitives/einsum.hpp"
 #endif
 
 namespace cv
@@ -47,9 +45,8 @@ static bool expandEinsumTerm(const std::string& term, int rank, std::string& lab
     return true;
 }
 
-// Plans a two-operand einsum as permute -> strided batched GEMM -> permute. False for what that
-// cannot express: a label repeated within a term, a label summed out of one operand only, or
-// a shared label whose sizes differ (broadcasting).
+// Plans a two-operand einsum as permute -> strided batched GEMM -> permute; false for a label repeated
+// in a term, a label summed out of one operand only, or a shared label whose sizes differ (broadcasting).
 static bool planEinsumCUDA(const std::vector<String>& terms, const String& rhs,
                            const MatShape& shapeA, const MatShape& shapeB, cuda4dnn::EinsumPlan& plan)
 {
@@ -592,18 +589,17 @@ public:
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || inputs.size() != 2 || !explicitEquation)
+            if (inputs.size() != 2 || !explicitEquation || lhs_eq_tokens.size() != 2)
                 return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            for (const Arg& a : inputs) {
-                const int t = netimpl_->argData(a).type;
-                if (t >= 0 && t != CV_32F)
-                    return false;
-            }
+            // an ellipsis needs the input ranks, so only explicit labels are planned here
+            const String& termA = lhs_eq_tokens[0];
+            const String& termB = lhs_eq_tokens[1];
+            if (termA.find("...") != String::npos || termB.find("...") != String::npos ||
+                rhs_eq.find("...") != String::npos)
+                return false;
             cuda4dnn::EinsumPlan plan;
-            return planEinsumCUDA(lhs_eq_tokens, rhs_eq, netimpl_->argData(inputs[0]).shape,
-                                  netimpl_->argData(inputs[1]).shape, plan);
+            return planEinsumCUDA(lhs_eq_tokens, rhs_eq, MatShape((int)termA.size(), 0),
+                                  MatShape((int)termB.size(), 0), plan);
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV ||

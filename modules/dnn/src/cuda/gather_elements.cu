@@ -47,9 +47,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             for (auto id : grid_stride_range(output.size())) {
                 int outer_index, axis_inner_offset;
                 axis_inner_size.divmod(id, outer_index, axis_inner_offset);
-                int axis_index, inner_index;
-                inner_size_divmod.divmod(axis_inner_offset, axis_index, inner_index);
-                (void)axis_index;
+                const int inner_index = inner_size_divmod.mod(axis_inner_offset);
 
                 std::int64_t idx = get_element_index_value(indices, index_element_size, id);
                 idx = idx < 0 ? idx + axis_size_data : idx;

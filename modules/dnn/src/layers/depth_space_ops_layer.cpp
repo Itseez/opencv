@@ -18,7 +18,6 @@
 
 // CUDA backend
 #ifdef HAVE_CUDA
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #include "../cuda4dnn/primitives/depth_space_ops.hpp"
 #endif
@@ -58,21 +57,6 @@ struct DepthSpaceOps {
         umat_transposed_internal_strides.release();
 #endif
     }
-
-#ifdef HAVE_CUDA
-    static bool cudaSupported(const LayerInfo* op) {
-        Net::Impl* netimpl_ = getNetImpl(op);
-        // classic-engine nets carry no graph args to inspect
-        if (!netimpl_ || op->inputs.empty())
-            return true;
-        // an intermediate arg has no type or shape until the first forward; refuse only a known unsupported one
-        const ArgData& inp = netimpl_->argData(op->inputs[0]);
-        if (inp.shape.dims >= 0 && inp.shape.dims != 4)
-            return false;
-        const int t = inp.type;
-        return t < 0 || isCudaNodeType(t, false);
-    }
-#endif
 
     void cpuCompute(const Mat &input, Mat &output) {
         const auto output_shape = shape(output);
@@ -152,10 +136,6 @@ public:
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
-#ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA)
-            return cudaSupported(this);
-#endif
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH ||
                backendId == DNN_BACKEND_CUDA   ||
@@ -351,10 +331,6 @@ public:
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
-#ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA)
-            return cudaSupported(this);
-#endif
         // The CANN and TimVX nodes take no mode and always lay the output out as DCR.
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH ||

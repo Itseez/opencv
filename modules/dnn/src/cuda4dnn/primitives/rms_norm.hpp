@@ -43,9 +43,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int a = normalize_axis(axis, inShape.dims);
             CV_Assert(a >= 0 && a < inShape.dims);
 
-            std::size_t loops = 1, norm_size = 1;
-            for (int i = 0; i < a; i++) loops *= static_cast<std::size_t>(inShape[i]);
-            for (int i = a; i < inShape.dims; i++) norm_size *= static_cast<std::size_t>(inShape[i]);
+            const std::size_t loops = total(inShape, 0, a), norm_size = total(inShape, a);
 
             kernels::rms_norm<T>(stream, output, input, scale, loops, norm_size, epsilon);
         }

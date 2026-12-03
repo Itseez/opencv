@@ -44,9 +44,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int dataDims = dataShape.dims;
             const int axis_ = normalize_axis(axis, dataDims);
 
-            std::int64_t inner_size = 1;
-            for (int i = axis_ + 1; i < dataDims; i++)
-                inner_size *= dataShape[i];
+            const std::int64_t inner_size = (std::int64_t)total(dataShape, axis_ + 1);
 
             const std::int64_t axis_size_data = dataShape[axis_];
             const std::int64_t axis_size_indices = indicesShape[axis_];

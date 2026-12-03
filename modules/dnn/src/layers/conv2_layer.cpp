@@ -559,7 +559,7 @@ public:
     static bool cudaPostKernel(ActivationFunc fn)
     {
         return fn == getActivationFunc(ACTIV_HARDSWISH) || fn == getActivationFunc(ACTIV_GELU) ||
-               fn == getActivationFunc(ACTIV_GELU_APPROX);
+               fn == getActivationFunc(ACTIV_GELU_APPROX) || fn == getActivationFunc(ACTIV_EXP);
     }
 
     //! Takes an expression the layer has a kernel for. Only a one-layer chain carries
@@ -1210,7 +1210,8 @@ public:
 #ifdef HAVE_CUDA
     bool cudaSupported() const
     {
-        if (origWeights.empty() || wshape0.dims != 4)  // [Cout, Cin/group, kh, kw] (2D conv)
+        // [Cout, Cin/group, kh, kw] (2D conv) or [Cout, Cin/group, k] (1D conv, run as 2D over a height of 1)
+        if (origWeights.empty() || (wshape0.dims != 4 && wshape0.dims != 3))
             return false;
         if (!activ.empty())
             return false;
@@ -1229,8 +1230,17 @@ public:
     {
         csl::CSLContext context = *reinterpret_cast<csl::CSLContext*>(context_);
         const int nspatial = wshape0.dims - 2;
+        // cuDNN takes 4-D and 5-D tensors only, so a 1-D convolution runs as 2-D over a height of 1;
+        // forwardCUDA() hands in the tensors with that height already added
+        const int lift = nspatial == 1 ? 1 : 0;
+        CV_CheckEQ(inpShape.dims, nspatial + 2 + lift, "Conv2: unexpected input rank on the CUDA path");
 
         ConvolutionConfiguration config;
+        if (lift) {
+            config.kernel_size.push_back(1);
+            config.strides.push_back(1);
+            config.dilations.push_back(1);
+        }
         for (int i = 0; i < nspatial; i++) {
             config.kernel_size.push_back((size_t)wshape0[2 + i]);
             config.strides.push_back(strides.empty() ? 1 : (size_t)strides[i]);
@@ -1240,10 +1250,14 @@ public:
             config.padMode = ConvolutionConfiguration::PaddingMode::VALID;
         } else {
             config.padMode = ConvolutionConfiguration::PaddingMode::MANUAL;
+            if (lift) {
+                config.pads_begin.push_back(0);
+                config.pads_end.push_back(0);
+            }
             for (int i = 0; i < nspatial; i++) {
                 int pad0, pad1;
                 getPadding(pads, i, nspatial, auto_pad,
-                           {(int)wshape0[2 + i], inpShape[i + 2],
+                           {(int)wshape0[2 + i], inpShape[i + 2 + lift],
                             strides.empty() ? 1 : strides[i],
                             dilations.empty() ? 1 : dilations[i]},
                            pad0, pad1);
@@ -1269,6 +1283,8 @@ public:
             }
             biasMat = fusedBias;  // already b*scale + bn_bias
         }
+        if (lift)
+            filters = filters.reshape(1, std::vector<int>{wshape0[0], wshape0[1], 1, wshape0[2]});
 
         // activations ConvolutionOp lacks run as their own op on the convolution's output
         Ptr<BackendNode> post;
@@ -1281,6 +1297,10 @@ public:
             post = make_cuda_node<cuda4dnn::GeluOp>(targetId, context.stream);
         } else if (activationFunc == getActivationFunc(ACTIV_GELU_APPROX)) {
             post = make_cuda_node<cuda4dnn::GeluApproximationOp>(targetId, context.stream);
+        } else if (activationFunc == getActivationFunc(ACTIV_EXP)) {
+            const float scale = activParams.size() > 0 ? activParams[0] : 1.f;
+            const float shift = activParams.size() > 1 ? activParams[1] : 0.f;
+            post = make_cuda_node<cuda4dnn::ExpOp>(targetId, context.stream, scale, shift);
         }
 
         config.activation_type = ConvolutionConfiguration::ActivationType::IDENTITY;
@@ -1388,6 +1408,15 @@ public:
         inputs_.getUMatVector(inputs);
         outputs_.getUMatVector(outputs);
         CV_Assert(!inputs.empty() && !outputs.empty());
+        // a 1-D convolution runs as 2-D over a height of 1: add that height to the tensor headers
+        if (conv->wshape0.dims == 3) {
+            for (std::vector<UMat>* v : {&inputs, &outputs})
+                for (UMat& u : *v)
+                    if (u.dims == 3) {
+                        const int sz[4] = {u.size[0], u.size[1], 1, u.size[2]};
+                        u = u.reshape(1, 4, sz);
+                    }
+        }
 
         auto& ws = *reinterpret_cast<cuda4dnn::csl::Workspace*>(workspace);
         if (!node) {

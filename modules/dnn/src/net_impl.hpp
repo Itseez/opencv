@@ -328,9 +328,12 @@ struct Net::Impl : public detail::NetImplBase
     std::vector<uchar> cudaArgDeviceDirty;  // 1: device copy is authoritative -> needs D2H before host read
     std::vector<UMat> cudaTempBuffers;
     bool cudaPoolTemps = false;
+    bool cudaFailed = false;  // a CUDA forward threw; finalize() keeps the graph on CPU
     // the main graph's forward recorded as one CUDA Graph, and the input shapes it was recorded for
     cudaGraphExec_t cudaGraphExec = nullptr;
     std::vector<MatShape> cudaGraphInputShapes;
+    bool cudaGraphRecordable = false;  // every dynamic op is sized from shapes and constants only
+    std::vector<Mat> cudaGraphHostValues;  // host sources the recorded copies read on every replay
     void cudaGraphReset();
 
     // Device element type for a host tensor (half for float tensors under the FP16 target).

@@ -4,7 +4,6 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/trilu.hpp"
@@ -18,22 +17,15 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
         TriluLayerImpl(const LayerParams &params) {
             setParamsFrom(params);
             upperTri = params.get<bool>("upper", true);
+            kAttr = params.get<int>("k", 0);
         }
 
         virtual bool supportBackend(int backendId) CV_OVERRIDE
         {
 #ifdef HAVE_CUDA
-            if (backendId == DNN_BACKEND_CUDA) {
-                Net::Impl* netimpl_ = getNetImpl(this);
-                if (!netimpl_ || this->inputs.empty())
-                    return false;
-                // k is baked into the node, so it must be a constant
-                if (this->inputs.size() > 1 && !netimpl_->isConstArg(this->inputs[1]))
-                    return false;
-                // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-                const int t = netimpl_->argData(this->inputs[0]).type;
-                return t < 0 || isCudaNodeType(t, false);
-            }
+            // the importer folds a constant k into kAttr; a second input is a runtime k
+            if (backendId == DNN_BACKEND_CUDA)
+                return this->inputs.size() == 1;
 #endif
             return backendId == DNN_BACKEND_OPENCV;
         }
@@ -44,17 +36,8 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
                                   InputArrayOfArrays) CV_OVERRIDE
         {
             auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
-            int k = 0;
-            if (this->inputs.size() > 1) {
-                Net::Impl* netimpl_ = getNetImpl(this);
-                CV_Assert(netimpl_ && netimpl_->isConstArg(this->inputs[1]));
-                std::vector<int> kv;
-                tensorToIntVec(netimpl_->argTensor(this->inputs[1]), kv);
-                CV_Assert(kv.size() == 1);
-                k = kv[0];
-            }
             return make_cuda_node_with_type<cuda4dnn::TriluOp>(preferableTarget, inputs_arr.type(0),
-                                                              std::move(context->stream), k, upperTri);
+                                                              std::move(context->stream), kAttr, upperTri);
         }
 #endif
 
@@ -79,7 +62,7 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
             const int w = inputs[0].size[shape_input.size() - 1];
             const int h = shape_input.size() >= 2 ? inputs[0].size[shape_input.size() - 2] : 1;
 
-            int64_t kRaw = 0;
+            int64_t kRaw = kAttr;
             if (inputs.size() > 1)
             {
                 CV_CheckTypeEQ(inputs[1].type(), CV_64S, "Trilu: k must be int64");
@@ -124,6 +107,7 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
 
     private:
         bool upperTri;
+        int kAttr;  // constant k folded by the importer
 };
 
 Ptr<TriluLayer> TriluLayer::create(const LayerParams& params)

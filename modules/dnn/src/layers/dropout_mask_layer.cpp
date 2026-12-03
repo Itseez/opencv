@@ -6,7 +6,6 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 
 #ifdef HAVE_CUDA
@@ -27,14 +26,8 @@ public:
     bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || inputs.empty())
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(inputs[0]).type;
-            return t < 0 || isCudaNodeType(t);
-        }
+        if (backendId == DNN_BACKEND_CUDA)
+            return !inputs.empty();
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }

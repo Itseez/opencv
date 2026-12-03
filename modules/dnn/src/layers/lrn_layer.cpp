@@ -42,7 +42,6 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #include "../op_inf_engine.hpp"
 #include "../ie_ngraph.hpp"
@@ -103,14 +102,7 @@ public:
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA && useHandKernelCUDA()) {
             // the hand kernel covers across-channel LRN (ONNX); within-channel needs legacy cuDNN
-            if (type != CHANNEL_NRM)
-                return false;
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || inputs.empty())
-                return true;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(inputs[0]).type;
-            return t < 0 || t == CV_32F || t == CV_16F;
+            return type == CHANNEL_NRM;
         }
 #endif
 #ifdef HAVE_INF_ENGINE
@@ -340,7 +332,7 @@ public:
 #if defined(HAVE_CUDNNJIT) && !defined(HAVE_CUDNN)
         return true;
 #else
-        return getNetImpl(this) != nullptr && !inputs.empty();
+        return !inputs.empty();
 #endif
     }
 

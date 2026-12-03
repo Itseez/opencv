@@ -521,27 +521,15 @@ public:
     {
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
             const size_t ninputs = this->inputs.size();
-            if (!netimpl_ || ninputs < 2 || ninputs > 3 || block_size != 0)
-                return false;
             // the kernel reads x and the scale as float32, which the FP16 target stores as half
-            if (netimpl_->preferableTarget == DNN_TARGET_CUDA_FP16)
+            if (ninputs < 2 || ninputs > 3 || block_size != 0 || preferableTarget == DNN_TARGET_CUDA_FP16)
                 return false;
             // FP8, FP4 and INT4/UINT4 share 8-bit or float storage but quantize differently
             if (onnx_dtype::isExoticFloat(output_onnx_dtype) || onnx_dtype::isInt4(output_onnx_dtype) ||
                 onnx_dtype::isUint4(output_onnx_dtype))
                 return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int xt = netimpl_->argData(this->inputs[0]).type;
-            const int st = netimpl_->argData(this->inputs[1]).type;
-            if ((xt >= 0 && xt != CV_32F) || (st >= 0 && st != CV_32F))
-                return false;
-            const int zt = ninputs == 3 ? netimpl_->argData(this->inputs[2]).type : CV_8U;
-            const int ot = output_dtype >= 0 ? output_dtype : zt;
-            if (ninputs == 3 && zt >= 0 && ot >= 0 && zt != ot)
-                return false;
-            return ot < 0 || ot == CV_8S || ot == CV_8U;
+            return output_dtype < 0 || output_dtype == CV_8S || output_dtype == CV_8U;
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV || backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH;
@@ -579,6 +567,8 @@ public:
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
         CV_CheckDepthEQ(inputs_arr.depth(0), CV_32F, "QuantizeLinear: CUDA reads x as float");
         CV_CheckDepthEQ(inputs_arr.depth(1), CV_32F, "QuantizeLinear: CUDA reads the scale as float");
+        if (inputs_arr.total() == 3)
+            CV_CheckDepthEQ(inputs_arr.depth(2), outputs_arr.depth(0), "QuantizeLinear: CUDA reads the zero point as the output type");
         // the kernel is only instantiated for the two 8-bit outputs
         if (outputs_arr.depth(0) == CV_8S)
             return Ptr<BackendNode>(new cuda4dnn::QuantizeLinearOp<int8_t>(std::move(context->stream), axis));
@@ -688,17 +678,9 @@ public:
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || this->inputs.size() != 1)
-                return false;
-            // the kernel reads x as float32, which the FP16 target stores as half
-            if (netimpl_->preferableTarget == DNN_TARGET_CUDA_FP16)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int xt = netimpl_->argData(this->inputs[0]).type;
-            return xt < 0 || xt == CV_32F;
-        }
+        // the kernel reads x as float32, which the FP16 target stores as half
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 1 && preferableTarget != DNN_TARGET_CUDA_FP16;
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }

@@ -1,6 +1,8 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, BigVision LLC, all rights reserved.
+// Third party copyrights are property of their respective owners.
 
 #include <cuda_runtime.h>
 
@@ -8,6 +10,7 @@
 
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -29,10 +32,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <class T>
         __global__ void dequantize_linear(const T* input, const float* scale, const T* zero_point,
-                                           float* output, std::size_t sz_a, std::size_t slice_size, std::size_t n)
+                                           float* output, fast_divmod sz_a, fast_divmod slice_size, size_type n)
         {
             for (auto i : grid_stride_range(n)) {
-                std::size_t a_idx = (i / slice_size) % sz_a;
+                const int a_idx = sz_a.mod(slice_size.div(i));
                 T zp = zero_point ? zero_point[a_idx] : T(0);
                 output[i] = (static_cast<float>(input[i]) - static_cast<float>(zp)) * scale[a_idx];
             }
@@ -48,12 +51,16 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <class T>
         __global__ void quantize_linear(const float* input, const float* scale, const T* zero_point,
-                                         T* output, std::size_t sz_a, std::size_t slice_size, std::size_t n)
+                                         T* output, fast_divmod sz_a, fast_divmod slice_size, size_type n)
         {
             for (auto i : grid_stride_range(n)) {
-                std::size_t a_idx = (i / slice_size) % sz_a;
+                const int a_idx = sz_a.mod(slice_size.div(i));
                 int zp = zero_point ? static_cast<int>(zero_point[a_idx]) : 0;
-                int rounded = __float2int_rn(input[i] / scale[a_idx]);
+                // clamp before converting: __float2int_rn turns +Inf or a huge value into
+                // INT_MIN, which would saturate to qmin instead of qmax
+                float scaled = input[i] / scale[a_idx];
+                scaled = (scaled != scaled) ? 0.f : fminf(fmaxf(scaled, -1024.f), 1024.f);
+                int rounded = __float2int_rn(scaled);
                 output[i] = saturate_quantized<T>(rounded + zp);
             }
         }
@@ -124,7 +131,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         auto policy = make_policy(kernel, output.size(), 0, stream);
         launch_kernel(kernel, policy, input.data().get(), scale.data().get(),
                       zero_point.empty() ? nullptr : zero_point.data().get(),
-                      output.data().get(), sz_a, slice_size, output.size());
+                      output.data().get(), fast_divmod((int)sz_a), fast_divmod((int)slice_size), output.size());
     }
 
     template <class T>
@@ -139,7 +146,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         auto policy = make_policy(kernel, output.size(), 0, stream);
         launch_kernel(kernel, policy, input.data().get(), scale.data().get(),
                       zero_point.empty() ? nullptr : zero_point.data().get(),
-                      output.data().get(), sz_a, slice_size, output.size());
+                      output.data().get(), fast_divmod((int)sz_a), fast_divmod((int)slice_size), output.size());
     }
 
     std::size_t dynamic_quantize_partials(std::size_t n)

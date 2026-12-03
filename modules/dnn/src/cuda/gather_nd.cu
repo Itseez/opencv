@@ -10,6 +10,7 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -35,13 +36,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             std::int64_t last_index_dimension,
             array<std::int64_t, CSL_MAX_TENSOR_RANK> element_counts,
             array<std::int64_t, CSL_MAX_TENSOR_RANK> input_dims,
-            std::int64_t inner_size,
+            fast_divmod inner_size,
             std::int64_t batch_stride,
-            std::int64_t num_slices_per_batch)
+            fast_divmod num_slices_per_batch)
         {
             for (auto id : grid_stride_range(output.size())) {
-                const std::int64_t slice = static_cast<std::int64_t>(id) / inner_size;
-                const std::int64_t inner = static_cast<std::int64_t>(id) - slice * inner_size;
+                int slice, inner;
+                inner_size.divmod(id, slice, inner);
 
                 std::int64_t data_offset = 0;
                 const std::int64_t indices_start = last_index_dimension * slice;
@@ -63,7 +64,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 }
 
                 if (batch_stride > 0)
-                    data_offset += (slice / num_slices_per_batch) * batch_stride;
+                    data_offset += static_cast<std::int64_t>(num_slices_per_batch.div(slice)) * batch_stride;
 
                 output[id] = input.data().get()[data_offset + inner];
             }
@@ -97,7 +98,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         auto policy = make_policy(kernel, output.size(), 0, stream);
         launch_kernel(kernel, policy, output, indices, input,
                       last_index_dimension, element_counts_k, input_dims_k,
-                      inner_size, batch_stride, num_slices_per_batch);
+                      fast_divmod((int)inner_size), batch_stride, fast_divmod((int)num_slices_per_batch));
     }
 
 #define CV_GATHER_ND_INST(T) \

@@ -30,8 +30,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         {
             const int a = normalize_axis(axis_, inShape.dims);
             CV_Assert(a >= 0 && a < inShape.dims);
-            for (int i = 0; i < a; i++) outer *= inShape[i];
-            for (int i = a + 1; i < inShape.dims; i++) inner *= inShape[i];
+            outer = (int)total(inShape, 0, a);
+            inner = (int)total(inShape, a + 1);
             dim_axis = inShape[a];
             // the sort path's scratch comes from the shared workspace, sized once per shape
             if (inner == 1 && static_cast<std::int64_t>(k) * dim_axis > sort_threshold)

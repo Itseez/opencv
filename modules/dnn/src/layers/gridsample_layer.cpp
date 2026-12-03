@@ -14,7 +14,6 @@
 #undef CV_CPU_DISPATCH_MODES_ALL
 
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/grid_sample.hpp"
@@ -467,22 +466,9 @@ public:
 
     bool supportBackend(int backendId) CV_OVERRIDE {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // the kernel reads the grid as float32, which the FP16 target stores as half
-            if (!netimpl_ || this->inputs.size() != 2 || netimpl_->preferableTarget == DNN_TARGET_CUDA_FP16)
-                return false;
-            // the CUDA kernel is 2-D only; a 5-D volumetric sample stays on CPU
-            const int dims = netimpl_->argData(this->inputs[0]).shape.dims;
-            if (dims >= 0 && dims != 4)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int gt = netimpl_->argData(this->inputs[1]).type;
-            if (gt >= 0 && gt != CV_32F)
-                return false;
-            const int t = netimpl_->argData(this->inputs[0]).type;
-            return t < 0 || t == CV_32F || t == CV_16F;
-        }
+        // the kernel reads the grid as float32, which the FP16 target stores as half
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 2 && preferableTarget != DNN_TARGET_CUDA_FP16;
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }

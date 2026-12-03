@@ -41,15 +41,6 @@ public:
             Net::Impl* netimpl_ = getNetImpl(this);
             if (!netimpl_ || inputs.empty() || outputs.empty() || outputs.size() > 3)
                 return false;
-            if (outputs.size() > 1) {
-                if (netimpl_->preferableTarget == DNN_TARGET_CUDA_FP16)
-                    return false;
-                for (size_t k = 1; k < outputs.size(); k++) {
-                    const int ot = outputs[k].empty() ? -1 : netimpl_->argData(outputs[k]).type;
-                    if (ot >= 0 && ot != CV_32F)
-                        return false;
-                }
-            }
             // weights are either all constant blobs or all runtime inputs
             const bool constWeights = inputs.size() == 1 && (blobs.size() == 1 || blobs.size() == 2);
             const bool inputWeights = blobs.empty() && (inputs.size() == 2 || inputs.size() == 3);
@@ -73,9 +64,13 @@ public:
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void* context_,
                               InputArrayOfArrays inputs_arr,
-                              InputArrayOfArrays) CV_OVERRIDE
+                              InputArrayOfArrays outputs_arr) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        // the float Mean/InvStdDev scratch is copied to the optional outputs as is
+        for (size_t k = 1; k < outputs_arr.total(); k++)
+            if (!outputs_arr.empty((int)k))
+                CV_CheckDepthEQ(outputs_arr.depth((int)k), CV_32F, "LayerNormalization: CUDA writes Mean/InvStdDev as float");
         const MatShape inpShape = inputs_arr.shape(0);
         const int axis_ = normalize_axis(axis0, inpShape.dims);
         const size_t loops = static_cast<size_t>(total(inpShape, 0, axis_));

@@ -9,6 +9,7 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -27,19 +28,17 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
         template <class T, class TIdx>
-        __global__ void one_hot(Span<T> output, View<TIdx> indices, std::int64_t depth, std::int64_t inner,
+        __global__ void one_hot(Span<T> output, View<TIdx> indices, fast_divmod depth, fast_divmod inner,
                                 T off_value, T on_value)
         {
             for (auto id : grid_stride_range(output.size())) {
-                const std::int64_t i = id;
-                const std::int64_t lo = i % inner;
-                const std::int64_t outer = i / inner;
-                const std::int64_t d = outer % depth;
-                const std::int64_t hi = outer / depth;
+                int outer, lo, hi, d;
+                inner.divmod(id, outer, lo);
+                depth.divmod(outer, hi, d);
                 // only [-depth, depth-1] is valid; anything else matches no d and stays all off_value
-                std::int64_t v = static_cast<std::int64_t>(indices.data().get()[hi * inner + lo]);
+                std::int64_t v = static_cast<std::int64_t>(indices.data().get()[hi * static_cast<int>(inner.d_) + lo]);
                 if (v < 0)
-                    v += depth;
+                    v += depth.d_;
                 output[id] = (v == d) ? on_value : off_value;
             }
         }
@@ -56,23 +55,24 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         auto kernel = raw::one_hot<T, TIdx>;
         auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, output, indices, static_cast<std::int64_t>(depth),
-                      static_cast<std::int64_t>(inner), off_value, on_value);
+        launch_kernel(kernel, policy, output, indices, fast_divmod((int)depth), fast_divmod((int)inner),
+                      off_value, on_value);
     }
 
+#define CV_ONE_HOT_INST(T) \
+    template void one_hot(const Stream&, Span<T>, View<int32_t>, std::size_t, std::size_t, T, T); \
+    template void one_hot(const Stream&, Span<T>, View<int64_t>, std::size_t, std::size_t, T, T);
+
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-    template void one_hot(const Stream&, Span<__half>, View<int32_t>, std::size_t, std::size_t, __half, __half);
-    template void one_hot(const Stream&, Span<__half>, View<int64_t>, std::size_t, std::size_t, __half, __half);
+    CV_ONE_HOT_INST(__half)
 #endif
-    template void one_hot(const Stream&, Span<float>, View<int32_t>, std::size_t, std::size_t, float, float);
-    template void one_hot(const Stream&, Span<float>, View<int64_t>, std::size_t, std::size_t, float, float);
-    template void one_hot(const Stream&, Span<int8_t>, View<int32_t>, std::size_t, std::size_t, int8_t, int8_t);
-    template void one_hot(const Stream&, Span<int8_t>, View<int64_t>, std::size_t, std::size_t, int8_t, int8_t);
-    template void one_hot(const Stream&, Span<uint8_t>, View<int32_t>, std::size_t, std::size_t, uint8_t, uint8_t);
-    template void one_hot(const Stream&, Span<uint8_t>, View<int64_t>, std::size_t, std::size_t, uint8_t, uint8_t);
-    template void one_hot(const Stream&, Span<int32_t>, View<int32_t>, std::size_t, std::size_t, int32_t, int32_t);
-    template void one_hot(const Stream&, Span<int32_t>, View<int64_t>, std::size_t, std::size_t, int32_t, int32_t);
-    template void one_hot(const Stream&, Span<int64_t>, View<int32_t>, std::size_t, std::size_t, int64_t, int64_t);
-    template void one_hot(const Stream&, Span<int64_t>, View<int64_t>, std::size_t, std::size_t, int64_t, int64_t);
+    CV_ONE_HOT_INST(float)
+    CV_ONE_HOT_INST(int8_t)
+    CV_ONE_HOT_INST(uint8_t)
+    CV_ONE_HOT_INST(int32_t)
+    CV_ONE_HOT_INST(int64_t)
+    CV_ONE_HOT_INST(bool)
+
+#undef CV_ONE_HOT_INST
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */

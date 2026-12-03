@@ -10,6 +10,7 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -32,18 +33,17 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         __global__ void scatter_elements(
             Span<T> output, View<TIdx> indices, View<T> updates,
             int rank, int axis,
-            array<std::int64_t, CSL_MAX_TENSOR_RANK> indices_dims,
+            array<fast_divmod, CSL_MAX_TENSOR_RANK> indices_dims,
             array<std::int64_t, CSL_MAX_TENSOR_RANK> output_strides,
             std::int64_t axis_dim_size)
         {
             for (auto id : grid_stride_range(updates.size())) {
-                std::int64_t rem = static_cast<std::int64_t>(id);
+                int rem = id;
                 std::int64_t offset = 0;
 
                 for (int d = rank - 1; d >= 0; --d) {
-                    const std::int64_t dim = indices_dims[d];
-                    const std::int64_t coord = rem % dim;
-                    rem /= dim;
+                    int coord;
+                    indices_dims[d].divmod(rem, rem, coord);
 
                     std::int64_t use = coord;
                     if (d == axis) {
@@ -79,8 +79,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         if (updates.size() == 0)
             return;
 
-        array<std::int64_t, CSL_MAX_TENSOR_RANK> dims_k, strides_k;
-        dims_k.assign(std::begin(indices_dims), std::end(indices_dims));
+        array<fast_divmod, CSL_MAX_TENSOR_RANK> dims_k;
+        for (int d = 0; d < rank; d++)
+            dims_k[d] = fast_divmod((int)indices_dims[d]);
+        array<std::int64_t, CSL_MAX_TENSOR_RANK> strides_k;
         strides_k.assign(std::begin(output_strides), std::end(output_strides));
 
         auto kernel = raw::scatter_elements<T, TIdx>;

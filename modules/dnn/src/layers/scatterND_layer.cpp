@@ -6,7 +6,6 @@
 #include "../op_inf_engine.hpp"
 #include "../ie_ngraph.hpp"
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/scatter_nd.hpp"
@@ -51,18 +50,9 @@ public:
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // the CUDA kernel only overwrites, it has no reduction
-            if (!netimpl_ || this->inputs.size() != 3 || reduction != REDUCTION::NONE)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(this->inputs[0]).type;
-            const int it = netimpl_->argData(this->inputs[1]).type;
-            if (it >= 0 && it != CV_32S && it != CV_64S)
-                return false;
-            return t < 0 || isCudaNodeType(t, false);
-        }
+        // the CUDA kernel only overwrites, it has no reduction
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 3 && reduction == REDUCTION::NONE;
 #endif
         return backendId == DNN_BACKEND_OPENCV ||
                (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && reduction == REDUCTION::NONE);
@@ -74,11 +64,13 @@ public:
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        // without a reduction the scatter only moves bytes, so bool runs on the uint8 kernel
+        const int dataType = inputs_arr.type(0) == CV_Bool ? CV_8U : inputs_arr.type(0);
         if (inputs_arr.depth(1) == CV_32S)
-            return make_cuda_node_with_indices<cuda4dnn::ScatterNDOp, int32_t>(preferableTarget, inputs_arr.type(0),
+            return make_cuda_node_with_indices<cuda4dnn::ScatterNDOp, int32_t>(preferableTarget, dataType,
                                                                                 std::move(context->stream));
         CV_CheckDepthEQ(inputs_arr.depth(1), CV_64S, "ScatterND: indices must be int32 or int64");
-        return make_cuda_node_with_indices<cuda4dnn::ScatterNDOp, int64_t>(preferableTarget, inputs_arr.type(0),
+        return make_cuda_node_with_indices<cuda4dnn::ScatterNDOp, int64_t>(preferableTarget, dataType,
                                                                             std::move(context->stream));
     }
 #endif

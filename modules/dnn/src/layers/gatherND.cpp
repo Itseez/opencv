@@ -1,5 +1,4 @@
 #include "../precomp.hpp"
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/gather_nd.hpp"
@@ -23,17 +22,8 @@ public:
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || this->inputs.size() != 2)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(this->inputs[0]).type;
-            const int it = netimpl_->argData(this->inputs[1]).type;
-            if (it >= 0 && it != CV_32S && it != CV_64S)
-                return false;
-            return t < 0 || isCudaNodeType(t, false);
-        }
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 2;
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }
@@ -44,7 +34,9 @@ public:
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
-        return make_cuda_node_with_type<cuda4dnn::GatherNDOp>(preferableTarget, inputs_arr.type(0),
+        // a gather only moves bytes, so bool runs on the uint8 kernel
+        const int dataType = inputs_arr.type(0) == CV_Bool ? CV_8U : inputs_arr.type(0);
+        return make_cuda_node_with_type<cuda4dnn::GatherNDOp>(preferableTarget, dataType,
                                                               std::move(context->stream), batch_dims);
     }
 #endif

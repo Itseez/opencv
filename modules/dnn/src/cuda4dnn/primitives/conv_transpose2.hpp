@@ -58,7 +58,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             dilations = config.dilations;
             pads_begin = config.pads_begin;
 
-            // one group's columns for the whole batch; groups reuse it in stream order
+            // every group's columns for the whole batch, so one col2im covers all output channels
             csl::WorkspaceBuilder builder;
             builder.require<T>(colsSize());
             scratch_mem_in_bytes = builder.required_workspace_size();
@@ -97,31 +97,40 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::size_t hw = (std::size_t)in_h * in_w;
             const std::size_t m = (std::size_t)cout_g * kernel_h * kernel_w;
-            for (int g = 0; g < groups; g++) {
-                // row-major cols(m x hw) = W_g^T(m x cin_g) * X_g(cin_g x hw); in column-major terms cols^T = X_g^T * W_g
+            // row-major cols_g(m x hw) = W_g^T(m x cin_g) * X_g(cin_g x hw); in column-major terms cols_g^T = X_g^T * W_g.
+            // Group g's block follows group g-1's, so an image's columns are (cout*kh*kw x hw) for every group count
+            if (groups == 1) {
                 csl::cublas::gemmStridedBatched<T>(cublasHandle,
-                    false, true, hw, m, cin_g,
-                    T(1), x.get() + (std::ptrdiff_t)(g * cin_g * hw), hw, (std::size_t)cin * hw,
-                    w.get() + (std::ptrdiff_t)(g * cin_g * m), m, 0,
-                    T(0), cols.data(), hw, m * hw,
+                    false, true, hw, m, cin,
+                    T(1.0f), x.get(), hw, (std::size_t)cin * hw,
+                    w.get(), m, 0,
+                    T(0.0f), cols.data(), hw, m * hw,
                     batch);
-
-                kernels::Col2ImParams p;
-                p.batch = batch; p.channels = cout_g; p.total_channels = cout; p.channel_offset = g * cout_g;
-                p.in_h = in_h; p.in_w = in_w; p.out_h = out_h; p.out_w = out_w;
-                p.kernel_h = kernel_h; p.kernel_w = kernel_w;
-                p.stride_h = strides[0]; p.stride_w = strides[1];
-                p.pad_h = pads_begin[0]; p.pad_w = pads_begin[1];
-                p.dil_h = dilations[0]; p.dil_w = dilations[1];
-                kernels::col2im_2d<T>(stream, csl::Span<T>(y.get(), y.size()),
-                                      csl::View<T>(cols.data(), cols.size()), bias, p);
+            } else {
+                for (int n = 0; n < batch; n++)
+                    csl::cublas::gemmStridedBatched<T>(cublasHandle,
+                        false, true, hw, m, cin_g,
+                        T(1.0f), x.get() + (std::ptrdiff_t)(n * cin * hw), hw, (std::size_t)cin_g * hw,
+                        w.get(), m, (std::size_t)cin_g * m,
+                        T(0.0f), cols.data() + (std::ptrdiff_t)(n * groups * m * hw), hw, m * hw,
+                        groups);
             }
+
+            kernels::Col2ImParams p;
+            p.batch = batch; p.channels = cout;
+            p.in_h = in_h; p.in_w = in_w; p.out_h = out_h; p.out_w = out_w;
+            p.kernel_h = kernel_h; p.kernel_w = kernel_w;
+            p.stride_h = strides[0]; p.stride_w = strides[1];
+            p.pad_h = pads_begin[0]; p.pad_w = pads_begin[1];
+            p.dil_h = dilations[0]; p.dil_w = dilations[1];
+            kernels::col2im_2d<T>(stream, csl::Span<T>(y.get(), y.size()),
+                                  csl::View<T>(cols.data(), cols.size()), bias, p);
         }
 
         std::size_t get_workspace_memory_in_bytes() const noexcept override { return scratch_mem_in_bytes; }
 
     private:
-        std::size_t colsSize() const { return (std::size_t)batch * cout_g * kernel_h * kernel_w * in_h * in_w; }
+        std::size_t colsSize() const { return (std::size_t)batch * cout * kernel_h * kernel_w * in_h * in_w; }
 
         // FP32 host data -> device buffer in the node's element type
         static UMat upload(const Mat& host32)

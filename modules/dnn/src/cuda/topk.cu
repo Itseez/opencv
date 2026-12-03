@@ -8,7 +8,10 @@
 
 #include <cub/block/block_reduce.cuh>
 #include <cub/device/device_radix_sort.cuh>
+// DeviceSegmentedSort arrived in CUB 1.15 (CUDA 11.6); older toolkits sort single rows only
+#if CUB_VERSION >= 101500
 #include <cub/device/device_segmented_sort.cuh>
+#endif
 
 #include "types.hpp"
 #include "execution.hpp"
@@ -32,37 +35,62 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
 
+        /* float is exact for __half, float, int8 and uint8; int32/int64 compare in
+         * their own type, since float holds integers exactly only up to 2^24. */
+        template <class T> struct TopKCompare { using type = float; };
+        template <> struct TopKCompare<std::int32_t> { using type = std::int32_t; };
+        template <> struct TopKCompare<std::int64_t> { using type = std::int64_t; };
+
+        /* Starting value that any real element beats: infinity for float types,
+         * and the lowest or highest integer for int32/int64. */
+        template <class C>
+        __device__ inline C topk_worst(bool largest) {
+            using limits = ::cuda::std::numeric_limits<C>;
+            if (limits::has_infinity)
+                return largest ? -limits::infinity() : limits::infinity();
+            return largest ? limits::lowest() : limits::max();
+        }
+
+        template <class C>
         struct Candidate {
-            float value;
+            C value;
             int index;
         };
 
         /* Strict weak ordering matching topk2_layer.cpp's comparators: better value
          * first, and on an exact tie the smaller index. */
-        __device__ __forceinline__ bool better_than(const Candidate& a, const Candidate& b, bool largest) {
+        template <class C>
+        __device__ inline bool better_than(const Candidate<C>& a, const Candidate<C>& b, bool largest) {
             if (a.value == b.value)
                 return a.index < b.index;
             return largest ? (a.value > b.value) : (a.value < b.value);
         }
 
+        template <class C>
         struct MergeCandidate {
             bool largest;
-            __device__ __forceinline__ Candidate operator()(const Candidate& a, const Candidate& b) const {
+            __device__ inline Candidate<C> operator()(const Candidate<C>& a, const Candidate<C>& b) const {
                 return better_than(a, b, largest) ? a : b;
             }
         };
 
+        constexpr std::size_t TOPK_ROW_CACHE_BYTES = 32 * 1024;
+
         template <class T, int BlockSize>
         __global__ void topk(Span<T> values, Span<std::int64_t> indices, View<T> input,
-                             int outer, int dim_axis, int inner, int k, bool largest)
+                             int outer, int dim_axis, int inner, int k, bool largest, bool cache_row)
         {
-            using BlockReduce = cub::BlockReduce<Candidate, BlockSize>;
+            using C = typename TopKCompare<T>::type;
+            using Cand = Candidate<C>;
+            using BlockReduce = cub::BlockReduce<Cand, BlockSize>;
             __shared__ typename BlockReduce::TempStorage reduce_storage;
-            __shared__ Candidate selected;
+            __shared__ Cand selected;
+            // a row that fits is read from global memory once, not once per rank
+            extern __shared__ __align__(sizeof(std::int64_t)) unsigned char topk_row_cache[];
+            C* row = reinterpret_cast<C*>(topk_row_cache);
 
             const int nslices = outer * inner;
-            const float worst = largest ? -::cuda::std::numeric_limits<float>::infinity()
-                                        :  ::cuda::std::numeric_limits<float>::infinity();
+            const C worst = topk_worst<C>(largest);
 
             for (int slice = blockIdx.x; slice < nslices; slice += gridDim.x) {
                 const int b = slice / inner;
@@ -70,13 +98,20 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
                 const std::int64_t in_base  = static_cast<std::int64_t>(b) * dim_axis * inner + j;
                 const std::int64_t out_base = static_cast<std::int64_t>(b) * k * inner + j;
+                const T* src = input.data().get() + in_base;
+
+                if (cache_row) {
+                    for (int u = threadIdx.x; u < dim_axis; u += BlockSize)
+                        row[u] = static_cast<C>(src[static_cast<std::int64_t>(u) * inner]);
+                    __syncthreads();
+                }
 
                 for (int rank = 0; rank < k; ++rank) {
-                    Candidate best{worst, ::cuda::std::numeric_limits<int>::max()};
+                    Cand best{worst, ::cuda::std::numeric_limits<int>::max()};
 
                     for (int u = threadIdx.x; u < dim_axis; u += BlockSize) {
-                        const float v = static_cast<float>(input.data().get()[in_base + static_cast<std::int64_t>(u) * inner]);
-                        const Candidate cand{v, u};
+                        const C v = cache_row ? row[u] : static_cast<C>(src[static_cast<std::int64_t>(u) * inner]);
+                        const Cand cand{v, u};
 
                         /* Everything at or before the previous pick is spent. Ordering
                          * strictly means no element can be chosen twice, and duplicates
@@ -88,7 +123,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                             best = cand;
                     }
 
-                    const Candidate winner = BlockReduce(reduce_storage).Reduce(best, MergeCandidate{largest});
+                    const Cand winner = BlockReduce(reduce_storage).Reduce(best, MergeCandidate<C>{largest});
 
                     if (threadIdx.x == 0) {
                         selected = winner;
@@ -150,6 +185,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                     nullptr, temp_bytes, static_cast<const T*>(nullptr), static_cast<T*>(nullptr),
                     static_cast<const int*>(nullptr), static_cast<int*>(nullptr), n, 0,
                     static_cast<int>(sizeof(T) * 8), stream));
+#if CUB_VERSION >= 101500
             else if (largest)
                 CUDA4DNN_CHECK_CUDA(cub::DeviceSegmentedSort::StableSortPairsDescending(
                     nullptr, temp_bytes, static_cast<const T*>(nullptr), static_cast<T*>(nullptr),
@@ -160,6 +196,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                     nullptr, temp_bytes, static_cast<const T*>(nullptr), static_cast<T*>(nullptr),
                     static_cast<const int*>(nullptr), static_cast<int*>(nullptr), n, outer,
                     static_cast<const int*>(nullptr), static_cast<const int*>(nullptr), stream));
+#endif
 
             TopKSortLayout layout;
             layout.keys = 0;
@@ -185,13 +222,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         const int nslices = outer * inner;
         const int grid_size = std::min(max_blocks, nslices);
 
-        raw::topk<T, block_size><<<grid_size, block_size, 0, stream.get()>>>(
-            values, indices, input, outer, dim_axis, inner, k, largest);
+        const std::size_t row_bytes = static_cast<std::size_t>(dim_axis) * sizeof(typename raw::TopKCompare<T>::type);
+        const bool cache_row = row_bytes <= raw::TOPK_ROW_CACHE_BYTES;
+        raw::topk<T, block_size><<<grid_size, block_size, cache_row ? row_bytes : 0, stream.get()>>>(
+            values, indices, input, outer, dim_axis, inner, k, largest, cache_row);
     }
 
     template <class T>
     std::size_t topk_sort_workspace(const Stream& stream, int outer, int dim_axis, bool largest)
     {
+#if CUB_VERSION < 101500
+        if (outer > 1)
+            return 0;  // no segmented sort, so TopKOp keeps the block kernel
+#endif
         return detail::topkSortLayout<T>(outer, dim_axis, largest, stream.get()).total;
     }
 
@@ -229,12 +272,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         else if (outer == 1)
             CUDA4DNN_CHECK_CUDA(cub::DeviceRadixSort::SortPairs(
                 temp, temp_bytes, keys_in, keys, ids_in, ids_out, n, 0, static_cast<int>(sizeof(T) * 8), stream.get()));
+#if CUB_VERSION >= 101500
         else if (largest)
             CUDA4DNN_CHECK_CUDA(cub::DeviceSegmentedSort::StableSortPairsDescending(
                 temp, temp_bytes, keys_in, keys, ids_in, ids_out, n, outer, offsets, offsets + 1, stream.get()));
         else
             CUDA4DNN_CHECK_CUDA(cub::DeviceSegmentedSort::StableSortPairs(
                 temp, temp_bytes, keys_in, keys, ids_in, ids_out, n, outer, offsets, offsets + 1, stream.get()));
+#endif
 
         const int m = outer * k;
         const int gather_grid = std::min(max_blocks, (m + block_size - 1) / block_size);

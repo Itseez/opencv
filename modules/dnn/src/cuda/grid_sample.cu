@@ -9,6 +9,7 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -50,9 +51,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             c[3] = 1.0f - c[0] - c[1] - c[2];
         }
 
-        /* The padding mode is decided per layer, so this branch is warp-uniform. */
-        template <class T>
-        __device__ inline float fetch(const T* baseNC, int yy, int xx, const GridSampleParams& p) {
+        /* Offset of the pixel a tap reads after padding, or -1 when zero padding leaves it outside.
+         * The padding mode is decided per layer, so this branch is warp-uniform. */
+        __device__ inline int tap_offset(int yy, int xx, const GridSampleParams& p) {
             int px = xx, py = yy;
             if (p.padding == P_BORDER) {
                 px = static_cast<int>(fminf(float(p.width - 1),  fmaxf(0.f, float(px))));
@@ -61,75 +62,104 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 px = static_cast<int>(floorf(reflect_coord(float(px), p.width,  p.align_corners) + 0.5f));
                 py = static_cast<int>(floorf(reflect_coord(float(py), p.height, p.align_corners) + 0.5f));
             }
-            if (px < 0 || py < 0 || px >= p.width || py >= p.height) return 0.f;
-            return static_cast<float>(baseNC[static_cast<std::int64_t>(py) * p.width + px]);
+            if (px < 0 || py < 0 || px >= p.width || py >= p.height) return -1;
+            return py * p.width + px;
         }
 
         template <class T>
-        __global__ void grid_sample(Span<T> output, View<T> input, View<float> grid, GridSampleParams p)
+        __device__ inline float tap(const T* plane, int offset) {
+            return offset < 0 ? 0.f : static_cast<float>(plane[offset]);
+        }
+
+        /* One thread per output pixel: the grid point, its padded taps and their weights are
+         * worked out once and reused for every channel. */
+        template <class T, int Mode>
+        __global__ void grid_sample(Span<T> output, View<T> input, View<float> grid, GridSampleParams p,
+                                    size_type pixels, fast_divmod out_w, fast_divmod out_h)
         {
             const float delta = p.align_corners ? 1.f : 0.f;
             const float xscale = 0.5f * (p.width - delta);
             const float yscale = 0.5f * (p.height - delta);
             const float xdelta = 0.5f * (p.width - delta)  + 0.5f * (delta - 1.f);
             const float ydelta = 0.5f * (p.height - delta) + 0.5f * (delta - 1.f);
+            const std::int64_t in_plane = static_cast<std::int64_t>(p.height) * p.width;
+            const std::int64_t out_plane = static_cast<std::int64_t>(p.output_height) * p.output_width;
 
-            for (auto id : grid_stride_range(output.size())) {
-                int rem = id;
-                const int w = rem % p.output_width;  rem /= p.output_width;
-                const int h = rem % p.output_height; rem /= p.output_height;
-                const int c = rem % p.channels;      rem /= p.channels;
-                const int n = rem;
+            for (auto id : grid_stride_range(pixels)) {
+                int rest, w, h, n;
+                out_w.divmod(id, rest, w);
+                out_h.divmod(rest, n, h);
 
-                const T* baseNC = input.data().get() +
-                                  (static_cast<std::int64_t>(n) * p.channels + c) *
-                                  static_cast<std::int64_t>(p.height) * p.width;
-
-                const std::int64_t g = ((static_cast<std::int64_t>(n) * p.output_height + h) *
-                                        p.output_width + w) * 2;
-                const float nx = grid.data().get()[g + 0];
-                const float ny = grid.data().get()[g + 1];
+                // the grid is [N, OH, OW, 2], so the pixel index is its row
+                const float nx = grid.data().get()[2 * static_cast<std::int64_t>(id) + 0];
+                const float ny = grid.data().get()[2 * static_cast<std::int64_t>(id) + 1];
 
                 const float xf = nx * xscale + xdelta;
                 const float yf = ny * yscale + ydelta;
 
-                float outv = 0.f;
-                if (p.mode == M_NEAREST) {
-                    outv = fetch<T>(baseNC, __float2int_rn(yf), __float2int_rn(xf), p);
-                } else if (p.mode == M_BILINEAR) {
+                int off[16];
+                float wx[4], wy[4];
+                if (Mode == M_NEAREST) {
+                    off[0] = tap_offset(__float2int_rn(yf), __float2int_rn(xf), p);
+                } else if (Mode == M_BILINEAR) {
                     const int x0 = static_cast<int>(floorf(xf));
                     const int y0 = static_cast<int>(floorf(yf));
                     const float dx = xf - x0, dy = yf - y0;
-
-                    const float v00 = fetch<T>(baseNC, y0,     x0,     p);
-                    const float v01 = fetch<T>(baseNC, y0,     x0 + 1, p);
-                    const float v10 = fetch<T>(baseNC, y0 + 1, x0,     p);
-                    const float v11 = fetch<T>(baseNC, y0 + 1, x0 + 1, p);
-
-                    const float vx0 = v00 * (1.f - dx) + v01 * dx;
-                    const float vx1 = v10 * (1.f - dx) + v11 * dx;
-                    outv = vx0 * (1.f - dy) + vx1 * dy;
+                    off[0] = tap_offset(y0,     x0,     p);
+                    off[1] = tap_offset(y0,     x0 + 1, p);
+                    off[2] = tap_offset(y0 + 1, x0,     p);
+                    off[3] = tap_offset(y0 + 1, x0 + 1, p);
+                    wx[0] = 1.f - dx; wx[1] = dx;
+                    wy[0] = 1.f - dy; wy[1] = dy;
                 } else {
                     const int x1 = static_cast<int>(floorf(xf));
                     const int y1 = static_cast<int>(floorf(yf));
-                    const float tx = xf - x1, ty = yf - y1;
-
-                    float wx[4], wy[4];
-                    cubic_coeffs(tx, p.cubic_alpha, wx);
-                    cubic_coeffs(ty, p.cubic_alpha, wy);
-
-                    outv = 0.f;
-                    for (int j = 0; j < 4; ++j) {
-                        float rowv = 0.f;
+                    cubic_coeffs(xf - x1, p.cubic_alpha, wx);
+                    cubic_coeffs(yf - y1, p.cubic_alpha, wy);
+#pragma unroll
+                    for (int j = 0; j < 4; ++j)
+#pragma unroll
                         for (int i = 0; i < 4; ++i)
-                            rowv += fetch<T>(baseNC, y1 - 1 + j, x1 - 1 + i, p) * wx[i];
-                        outv += rowv * wy[j];
-                    }
+                            off[j * 4 + i] = tap_offset(y1 - 1 + j, x1 - 1 + i, p);
                 }
 
-                output[id] = static_cast<T>(outv);
+                const T* in = input.data().get() + n * p.channels * in_plane;
+                T* out = output.data().get() + n * p.channels * out_plane + (id - n * out_plane);
+                for (int c = 0; c < p.channels; c++, in += in_plane, out += out_plane) {
+
+                    float outv;
+                    if (Mode == M_NEAREST) {
+                        outv = tap(in, off[0]);
+                    } else if (Mode == M_BILINEAR) {
+                        const float vx0 = tap(in, off[0]) * wx[0] + tap(in, off[1]) * wx[1];
+                        const float vx1 = tap(in, off[2]) * wx[0] + tap(in, off[3]) * wx[1];
+                        outv = vx0 * wy[0] + vx1 * wy[1];
+                    } else {
+                        outv = 0.f;
+#pragma unroll
+                        for (int j = 0; j < 4; ++j) {
+                            float rowv = 0.f;
+#pragma unroll
+                            for (int i = 0; i < 4; ++i)
+                                rowv += tap(in, off[j * 4 + i]) * wx[i];
+                            outv += rowv * wy[j];
+                        }
+                    }
+                    *out = static_cast<T>(outv);
+                }
             }
         }
+    }
+
+    template <class T, int Mode>
+    static void launch_grid_sample(const Stream& stream, Span<T> output, View<T> input, View<float> grid,
+                                   const GridSampleParams& params)
+    {
+        const size_type pixels = output.size() / params.channels;
+        auto kernel = raw::grid_sample<T, Mode>;
+        auto policy = make_policy(kernel, pixels, 0, stream);
+        launch_kernel(kernel, policy, output, input, grid, params, pixels,
+                      fast_divmod(params.output_width), fast_divmod(params.output_height));
     }
 
     template <class T>
@@ -145,9 +175,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         if (output.size() == 0)
             return;
 
-        auto kernel = raw::grid_sample<T>;
-        auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, output, input, grid, params);
+        if (params.mode == raw::M_NEAREST)
+            launch_grid_sample<T, raw::M_NEAREST>(stream, output, input, grid, params);
+        else if (params.mode == raw::M_BILINEAR)
+            launch_grid_sample<T, raw::M_BILINEAR>(stream, output, input, grid, params);
+        else
+            launch_grid_sample<T, raw::M_BICUBIC>(stream, output, input, grid, params);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

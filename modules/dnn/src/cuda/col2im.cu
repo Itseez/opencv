@@ -10,6 +10,8 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
+#include "math.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -24,38 +26,41 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
         template <class T>
-        __global__ void col2im_2d(Span<T> output, View<T> cols, View<T> bias, Col2ImParams p, size_type count)
+        __global__ void col2im_2d(Span<T> output, View<T> cols, View<T> bias, Col2ImParams p,
+                                  fast_divmod out_w, fast_divmod out_h, fast_divmod channels)
         {
             const index_type in_plane = p.in_h * p.in_w;
-            const index_type out_plane = p.out_h * p.out_w;
-            for (auto i : grid_stride_range(count)) {
-                const index_type ox = i % p.out_w;
-                const index_type oy = (i / p.out_w) % p.out_h;
-                const index_type c = (i / out_plane) % p.channels;
-                const index_type n = i / (out_plane * p.channels);
+            const index_type extent_h = (p.kernel_h - 1) * p.dil_h + 1;
+            const index_type extent_w = (p.kernel_w - 1) * p.dil_w + 1;
+            for (auto i : grid_stride_range(output.size())) {
+                int rest, ox, oy, c, n;
+                out_w.divmod(i, rest, ox);
+                out_h.divmod(rest, rest, oy);
+                channels.divmod(rest, n, c);
 
-                float acc = bias.size() ? static_cast<float>(bias[p.channel_offset + c]) : 0.f;
-                const index_type batch_base = n * p.channels * p.kernel_h * p.kernel_w * in_plane;
-                for (index_type ky = 0; ky < p.kernel_h; ky++) {
-                    // input row iy feeds oy when iy * stride == oy + pad - ky * dilation
-                    const index_type ty = oy + p.pad_h - ky * p.dil_h;
-                    if (ty < 0 || ty % p.stride_h != 0)
+                // input pixel iy feeds oy through tap ky when iy * stride + ky * dilation == oy + pad
+                const index_type ty = oy + p.pad_h, tx = ox + p.pad_w;
+                const index_type iy_begin = ty < extent_h ? 0 : (ty - extent_h) / p.stride_h + 1;
+                const index_type ix_begin = tx < extent_w ? 0 : (tx - extent_w) / p.stride_w + 1;
+                const index_type iy_end = device::min<index_type>(ty / p.stride_h + 1, p.in_h);
+                const index_type ix_end = device::min<index_type>(tx / p.stride_w + 1, p.in_w);
+
+                const T* col = cols.data().get() + (n * p.channels + c) * p.kernel_h * p.kernel_w * in_plane;
+                float acc = bias.size() ? static_cast<float>(bias[c]) : 0.f;
+                for (index_type iy = iy_begin; iy < iy_end; iy++) {
+                    const index_type dy = ty - iy * p.stride_h;
+                    if (dy % p.dil_h != 0)
                         continue;
-                    const index_type iy = ty / p.stride_h;
-                    if (iy >= p.in_h)
-                        continue;
-                    for (index_type kx = 0; kx < p.kernel_w; kx++) {
-                        const index_type tx = ox + p.pad_w - kx * p.dil_w;
-                        if (tx < 0 || tx % p.stride_w != 0)
+                    const index_type ky = dy / p.dil_h;
+                    for (index_type ix = ix_begin; ix < ix_end; ix++) {
+                        const index_type dx = tx - ix * p.stride_w;
+                        if (dx % p.dil_w != 0)
                             continue;
-                        const index_type ix = tx / p.stride_w;
-                        if (ix >= p.in_w)
-                            continue;
-                        const index_type row = (c * p.kernel_h + ky) * p.kernel_w + kx;
-                        acc += static_cast<float>(cols[batch_base + row * in_plane + iy * p.in_w + ix]);
+                        const index_type kx = dx / p.dil_w;
+                        acc += static_cast<float>(col[(ky * p.kernel_w + kx) * in_plane + iy * p.in_w + ix]);
                     }
                 }
-                output[(n * p.total_channels + p.channel_offset + c) * out_plane + oy * p.out_w + ox] = static_cast<T>(acc);
+                output[i] = static_cast<T>(acc);
             }
         }
     }
@@ -63,12 +68,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template <class T>
     void col2im_2d(const Stream& stream, Span<T> output, View<T> cols, View<T> bias, const Col2ImParams& params)
     {
-        const size_type count = params.batch * params.channels * params.out_h * params.out_w;
-        if (count == 0)
+        CV_Assert(output.size() == (std::size_t)params.batch * params.channels * params.out_h * params.out_w);
+        if (output.size() == 0)
             return;
         auto kernel = raw::col2im_2d<T>;
-        auto policy = make_policy(kernel, count, 0, stream);
-        launch_kernel(kernel, policy, output, cols, bias, params, count);
+        auto policy = make_policy(kernel, output.size(), 0, stream);
+        launch_kernel(kernel, policy, output, cols, bias, params,
+                      fast_divmod(params.out_w), fast_divmod(params.out_h), fast_divmod(params.channels));
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

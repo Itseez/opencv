@@ -43,10 +43,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int width = inShape[rank - 1];
             const int height = (rank >= 2) ? inShape[rank - 2] : 1;
 
-            int loops = 1;
-            for (int i = 0; i < rank - 2; i++) loops *= inShape[i];
-
-            kernels::trilu<T>(stream, output, input, loops, height, width, k, upper);
+            kernels::trilu<T>(stream, output, input, height, width, k, upper);
         }
 
     private:

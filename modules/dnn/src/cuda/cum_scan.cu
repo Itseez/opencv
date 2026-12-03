@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
+#include <cub/block/block_scan.cuh>
+
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
@@ -17,6 +19,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -73,6 +76,46 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 }
             }
         }
+
+        template <class W>
+        struct ScanOp {
+            bool is_prod;
+            __device__ W operator()(const W& a, const W& b) const { return static_cast<W>(is_prod ? a * b : a + b); }
+        };
+
+        constexpr int SCAN_ROW_BLOCK_SIZE = 256;
+
+        // inner_size == 1: one block per row scans it in block-sized chunks, carrying the running value
+        template <class T>
+        __global__ void cum_scan_rows(Span<T> output, View<T> input, size_type rows, size_type length,
+                                      bool is_prod, bool exclusive, bool reverse)
+        {
+            using W = typename work_type<T>::type;
+            using BlockScan = cub::BlockScan<W, SCAN_ROW_BLOCK_SIZE>;
+            __shared__ typename BlockScan::TempStorage storage;
+            const ScanOp<W> op{is_prod};
+            const W identity = is_prod ? W(1) : W(0);
+
+            for (size_type row = blockIdx.x; row < rows; row += gridDim.x) {
+                const T* src = input.data().get() + static_cast<std::int64_t>(row) * length;
+                T* dst = output.data().get() + static_cast<std::int64_t>(row) * length;
+                W carry = identity;
+                for (size_type start = 0; start < length; start += SCAN_ROW_BLOCK_SIZE) {
+                    const size_type k = start + threadIdx.x;
+                    const size_type pos = reverse ? length - 1 - k : k;
+                    const W x = k < length ? static_cast<W>(src[pos]) : identity;
+                    W y, total;
+                    if (exclusive)
+                        BlockScan(storage).ExclusiveScan(x, y, identity, op, total);
+                    else
+                        BlockScan(storage).InclusiveScan(x, y, op, total);
+                    if (k < length)
+                        dst[pos] = static_cast<T>(op(carry, y));
+                    carry = op(carry, total);
+                    __syncthreads();  // frees storage for the next chunk
+                }
+            }
+        }
     }
 
     template <class T>
@@ -83,10 +126,16 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     {
         CV_Assert(outer_size > 0 && target_size > 0 && inner_size > 0);
 
-        const std::size_t nrows = outer_size * inner_size;
-        if (nrows == 0)
+        if (inner_size == 1 && target_size >= raw::SCAN_ROW_BLOCK_SIZE) {
+            auto kernel = raw::cum_scan_rows<T>;
+            const unsigned int grid = static_cast<unsigned int>(std::min<std::size_t>(outer_size, 65535));
+            launch_kernel(kernel, execution_policy(dim3(grid), dim3(raw::SCAN_ROW_BLOCK_SIZE), 0, stream),
+                          output, input, static_cast<size_type>(outer_size), static_cast<size_type>(target_size),
+                          is_prod, exclusive, reverse);
             return;
+        }
 
+        const std::size_t nrows = outer_size * inner_size;
         auto kernel = raw::cum_scan<T>;
         auto policy = make_policy(kernel, nrows, 0, stream);
         launch_kernel(kernel, policy, output, input,

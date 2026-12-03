@@ -15,7 +15,6 @@
 #include "../ie_ngraph.hpp"
 
 // CUDA backend
-#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #ifdef HAVE_CUDA
 #include "../cuda4dnn/primitives/instance_norm.hpp"
@@ -45,22 +44,9 @@ public:
             return true;
 #endif
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // classic-engine nets carry no graph args to inspect
-            if (!netimpl_ || this->inputs.empty())
-                return true;
-            if (this->inputs.size() != 3)
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(this->inputs[0]).type;
-            for (const Arg& a : this->inputs) {
-                const int ta = netimpl_->argData(a).type;
-                if ((ta >= 0 && ta != CV_32F && ta != CV_16F) || (ta >= 0 && t >= 0 && ta != t))
-                    return false;
-            }
-            return true;
-        }
+        // classic-engine nets carry no graph args; the new engine passes X, scale and bias
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.empty() || this->inputs.size() == 3;
 #endif
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_CUDA;

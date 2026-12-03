@@ -54,26 +54,17 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             MatShape dataShape = cv::dnn::shape(inputs[0]);
             MatShape indShape = cv::dnn::shape(inputs[1]);
-            const int r = dataShape.dims;
             const int q = indShape.dims;
             const std::int64_t last_index_dimension = indShape[q - 1];
 
             std::vector<std::int64_t> element_counts(last_index_dimension), input_dims(last_index_dimension);
             for (std::int64_t j = 0; j < last_index_dimension; j++) {
-                std::int64_t stride = 1;
-                for (int i = static_cast<int>(j) + 1; i < r; i++)
-                    stride *= dataShape[i];
-                element_counts[j] = stride;
+                element_counts[j] = (std::int64_t)total(dataShape, static_cast<int>(j) + 1);
                 input_dims[j] = dataShape[static_cast<int>(j)];
             }
 
-            std::size_t num_indices = 1;
-            for (int i = 0; i < q - 1; i++)
-                num_indices *= static_cast<std::size_t>(indShape[i]);
-
-            std::size_t num_updates_elements = 1;
-            for (int i = static_cast<int>(last_index_dimension); i < r; i++)
-                num_updates_elements *= static_cast<std::size_t>(dataShape[i]);
+            const std::size_t num_indices = total(indShape, 0, q - 1);
+            const std::size_t num_updates_elements = total(dataShape, static_cast<int>(last_index_dimension));
 
             kernels::scatter_nd<T, TIdx>(stream, output, indices, updates,
                                    num_indices, last_index_dimension, element_counts, input_dims, num_updates_elements);

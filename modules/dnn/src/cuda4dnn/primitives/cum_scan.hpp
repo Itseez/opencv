@@ -46,9 +46,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int a = normalize_axis(axis, inShape.dims);
             CV_Assert(a >= 0 && a < inShape.dims);
 
-            std::size_t outer_size = 1, inner_size = 1;
-            for (int i = 0; i < a; i++) outer_size *= static_cast<std::size_t>(inShape[i]);
-            for (int i = a + 1; i < inShape.dims; i++) inner_size *= static_cast<std::size_t>(inShape[i]);
+            const std::size_t outer_size = total(inShape, 0, a), inner_size = total(inShape, a + 1);
             const std::size_t target_size = static_cast<std::size_t>(inShape[a]);
 
             kernels::cum_scan<T>(stream, output, input,

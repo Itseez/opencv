@@ -1030,6 +1030,7 @@ public:
         // 3 inputs is ONNX (X, roi, scales); the scales branch below reads index 2
         CV_Assert(ninputs >= 1);
         outputs.resize(1, inputs[0]);
+        resolvedScales.clear();
 
         // Rank-3 (N,C,W): 1-D resize of the W axis; width baked into params, stays rank-3.
         if (inputs[0].dims == 3) {
@@ -1073,6 +1074,7 @@ public:
             Mat scalesTensor = netimpl_->argTensor(this->inputs[(ninputs == 2) ? 1 : 2]);
             tensorToFloatVec(scalesTensor, scales);
             outputs[0] = getOutShape(inputs[0], sizes, scales);
+            resolvedScales = scales;
         }
         // We can work in-place (do nothing) if input shape == output shape.
         return (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
@@ -1098,28 +1100,13 @@ public:
     {
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // classic-engine nets carry no graph args to inspect
-            if (!netimpl_ || inputs.empty())
+            // classic-engine nets carry no graph args
+            if (inputs.empty())
                 return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
-            // ResizeTablesOp runs every mode through the CPU's own per-axis tap builders
-            if (outputs.size() != 1)
-                return false;
-            // an intermediate arg has no type or shape until the first forward; refuse only a known unsupported one
-            const ArgData& inp = netimpl_->argData(inputs[0]);
-            const ArgData& out = netimpl_->argData(outputs[0]);
-            // the CPU rounds interpolated integers with saturate_cast, so integers stay nearest-only
-            const bool intOk = interpolation == "nearest" &&
-                               (inp.type == CV_8S || inp.type == CV_8U || inp.type == CV_32S);
-            if (inp.type >= 0 && inp.type != CV_32F && inp.type != CV_16F && !intOk)
-                return false;
-            if (inp.shape.dims >= 0 && inp.shape.dims != 4)
-                return false;
-            // the kernel resizes H and W only; N and C must pass through
-            if (inp.shape.dims == 4 && out.shape.dims == 4 &&
-                (inp.shape[0] != out.shape[0] || inp.shape[1] != out.shape[1]))
-                return false;
-            return true;
+            // ResizeTablesOp runs every mode through the CPU's own per-axis tap builders; tensor
+            // scales and sizes reach initCUDA() through getMemoryShapes(), a tensor roi stays on CPU
+            return outputs.size() == 1 && !dynamicROI &&
+                   (inputs.size() == 1 || !cropAndResize);
         }
 #endif
 
@@ -1150,45 +1137,6 @@ public:
             scaleWidth = float(inpShape[3] - 1) / (outWidth - 1);
         else
             scaleWidth = float(inpShape[3]) / outWidth;
-    }
-
-    // tf_crop_and_resize ROI from the runtime roi input
-    void updateRoi(const Mat& roiTensor)
-    {
-        std::vector<float> roi;
-        tensorToFloatVec(roiTensor, roi);
-        if (axesAttr.size() == 2 && roi.size() == 4)
-        {
-            // ROI given per "axes": [start_axes[0], start_axes[1], end_axes[0], end_axes[1]]
-            float start[4] = {0.f, 0.f, 0.f, 0.f};
-            float end[4]   = {1.f, 1.f, 1.f, 1.f};
-            for (int k = 0; k < 2; k++) {
-                int ax = axesAttr[k] < 0 ? axesAttr[k] + 4 : axesAttr[k];
-                start[ax] = roi[k];
-                end[ax]   = roi[2 + k];
-            }
-            roi_start_y = start[2]; roi_start_x = start[3];
-            roi_end_y   = end[2];   roi_end_x   = end[3];
-        }
-        else if (roi.size() >= 4)
-        {
-            if (roi.size() == 4) {
-                roi_start_y = roi[0];
-                roi_start_x = roi[1];
-                roi_end_y = roi[2];
-                roi_end_x = roi[3];
-            } else if (roi.size() == 6) {
-                roi_start_y = roi[1];
-                roi_start_x = roi[2];
-                roi_end_y = roi[4];
-                roi_end_x = roi[5];
-            } else if (roi.size() == 8) {
-                roi_start_y = roi[2];
-                roi_start_x = roi[3];
-                roi_end_y = roi[6];
-                roi_end_x = roi[7];
-            }
-        }
     }
 
 #ifdef HAVE_CUDA
@@ -1301,38 +1249,6 @@ public:
     }
 #endif
 
-    // given scales (not sizes) define the source step, not the rounded output size
-    void updateScaleFromScales(const std::vector<int>& sizes, const std::vector<float>& scales,
-                               float& onnxScaleH, float& onnxScaleW)
-    {
-        // Constant "scales" are folded into zoom_factor_* by the importer; resolve either
-        // source once so the step and the antialias filter use the same value.
-        onnxScaleH = 0.f;
-        onnxScaleW = 0.f;
-        if (!scales.empty())
-        {
-            int hIdx, wIdx;
-            spatialIndices(scales.size(), hIdx, wIdx);
-            onnxScaleH = scales[hIdx];
-            onnxScaleW = scales[wIdx];
-        }
-        else if (zoomFactorHeight > 0 && zoomFactorWidth > 0)
-        {
-            onnxScaleH = zoomFactorHeight;
-            onnxScaleW = zoomFactorWidth;
-        }
-
-        // The step is 1/scale, not in/out: they differ whenever in*scale is not integral.
-        // align_corners maps the output corners onto the input corners, so it keeps the
-        // shape-derived (in - 1) / (out - 1) set by updateOutSizeAndScale(); "sizes" and
-        // tf_crop_and_resize do not use the scale either.
-        if (sizes.empty() && !alignCorners && onnxScaleH > 0 && onnxScaleW > 0 && !cropAndResize)
-        {
-            scaleHeight = 1.f / onnxScaleH;
-            scaleWidth  = 1.f / onnxScaleW;
-        }
-    }
-
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr,
                  OutputArrayOfArrays internals_arr) CV_OVERRIDE
     {
@@ -1387,10 +1303,69 @@ public:
 
         // Read ROI if dynamicROI is enabled
         if (dynamicROI && cropAndResize && ninputs >= 2)
-            updateRoi(inputs[1]);
+        {
+            Mat roiTensor = inputs[1];
+            std::vector<float> roi;
+            tensorToFloatVec(roiTensor, roi);
+            if (axesAttr.size() == 2 && roi.size() == 4)
+            {
+                // ROI given per "axes": [start_axes[0], start_axes[1], end_axes[0], end_axes[1]]
+                float start[4] = {0.f, 0.f, 0.f, 0.f};
+                float end[4]   = {1.f, 1.f, 1.f, 1.f};
+                for (int k = 0; k < 2; k++) {
+                    int ax = axesAttr[k] < 0 ? axesAttr[k] + 4 : axesAttr[k];
+                    start[ax] = roi[k];
+                    end[ax]   = roi[2 + k];
+                }
+                roi_start_y = start[2]; roi_start_x = start[3];
+                roi_end_y   = end[2];   roi_end_x   = end[3];
+            }
+            else if (roi.size() >= 4)
+            {
+                if (roi.size() == 4) {
+                    roi_start_y = roi[0];
+                    roi_start_x = roi[1];
+                    roi_end_y = roi[2];
+                    roi_end_x = roi[3];
+                } else if (roi.size() == 6) {
+                    roi_start_y = roi[1];
+                    roi_start_x = roi[2];
+                    roi_end_y = roi[4];
+                    roi_end_x = roi[5];
+                } else if (roi.size() == 8) {
+                    roi_start_y = roi[2];
+                    roi_start_x = roi[3];
+                    roi_end_y = roi[6];
+                    roi_end_x = roi[7];
+                }
+            }
+        }
 
-        float onnxScaleH, onnxScaleW;
-        updateScaleFromScales(sizes, scales, onnxScaleH, onnxScaleW);
+        // Constant "scales" are folded into zoom_factor_* by the importer; resolve either
+        // source once so the step and the antialias filter use the same value.
+        float onnxScaleH = 0.f, onnxScaleW = 0.f;
+        if (!scales.empty())
+        {
+            int hIdx, wIdx;
+            spatialIndices(scales.size(), hIdx, wIdx);
+            onnxScaleH = scales[hIdx];
+            onnxScaleW = scales[wIdx];
+        }
+        else if (zoomFactorHeight > 0 && zoomFactorWidth > 0)
+        {
+            onnxScaleH = zoomFactorHeight;
+            onnxScaleW = zoomFactorWidth;
+        }
+
+        // The step is 1/scale, not in/out: they differ whenever in*scale is not integral.
+        // align_corners maps the output corners onto the input corners, so it keeps the
+        // shape-derived (in - 1) / (out - 1) set by updateOutSizeAndScale(); "sizes" and
+        // tf_crop_and_resize do not use the scale either.
+        if (sizes.empty() && !alignCorners && onnxScaleH > 0 && onnxScaleW > 0 && !cropAndResize)
+        {
+            scaleHeight = 1.f / onnxScaleH;
+            scaleWidth  = 1.f / onnxScaleW;
+        }
 
         auto kind = outputs_arr.kind();
         Mat out_;
@@ -1674,24 +1649,37 @@ public:
     {
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
 
-        Net::Impl* netimpl_ = getNetImpl(this);
-        if (netimpl_ && !inputs.empty()) {
-            // replay forward(): scales/sizes/roi values are on the host (const or downloaded for a dynamic op)
-            const MatShape inpShape = inputs_arr.shape(0), outShape = outputs_arr.shape(0);
-            const size_t ninputs = inputs.size();
-            std::vector<int> sizes;
-            std::vector<float> scales;
-            if (ninputs >= 3 || (ninputs == 2 && netimpl_->argData(inputs[1]).shape.dims < 4)) {
-                if (ninputs >= 4)
-                    tensorToIntVec(netimpl_->argTensor(inputs[3]), sizes);
-                tensorToFloatVec(netimpl_->argTensor(inputs[(ninputs == 2) ? 1 : 2]), scales);
+        if (!inputs.empty()) {
+            // the importer folded scales, sizes and roi into attributes, so X is the only input
+            const int depth = inputs_arr.depth(0);
+            // the CUDA kernel truncates where the CPU rounds with saturate_cast, so integers stay nearest-only
+            CV_Check(depth, depth == CV_32F || depth == CV_16F || interpolation == "nearest",
+                     "Resize2: CUDA interpolates integer tensors with nearest only");
+            MatShape inpShape = inputs_arr.shape(0), outShape = outputs_arr.shape(0);
+            // rank-3 (N,C,W) folds a unit H axis, as forward() does
+            if (inpShape.dims == 3) {
+                inpShape = MatShape({inpShape[0], inpShape[1], 1, inpShape[2]});
+                outShape = MatShape({outShape[0], outShape[1], 1, outShape[2]});
             }
             updateOutSizeAndScale(inpShape, outShape);
-            if (dynamicROI && cropAndResize && ninputs >= 2)
-                updateRoi(netimpl_->argTensor(inputs[1]));
-            float onnxScaleH, onnxScaleW;
-            updateScaleFromScales(sizes, scales, onnxScaleH, onnxScaleW);
-            return make_cuda_node_with_type<cuda4dnn::ResizeTablesOp>(preferableTarget, inputs_arr.depth(0),
+            // tensor scales as getMemoryShapes() resolved them, else the attribute ones, as forward() picks them
+            float zoomH = zoomFactorHeight, zoomW = zoomFactorWidth;
+            if (!resolvedScales.empty()) {
+                int hIdx, wIdx;
+                spatialIndices(resolvedScales.size(), hIdx, wIdx);
+                zoomH = resolvedScales[hIdx];
+                zoomW = resolvedScales[wIdx];
+            }
+            float onnxScaleH = 0.f, onnxScaleW = 0.f;
+            if (zoomH > 0 && zoomW > 0) {
+                onnxScaleH = zoomH;
+                onnxScaleW = zoomW;
+                if (!alignCorners && !cropAndResize) {
+                    scaleHeight = 1.f / onnxScaleH;
+                    scaleWidth  = 1.f / onnxScaleW;
+                }
+            }
+            return make_cuda_node_with_type<cuda4dnn::ResizeTablesOp>(preferableTarget, depth,
                                                                       std::move(context->stream),
                                                                       buildCudaTables(inpShape, outShape, onnxScaleH, onnxScaleW));
         }
@@ -1724,6 +1712,7 @@ public:
 protected:
     int outWidth, outHeight;
     const float zoomFactorWidth, zoomFactorHeight;
+    mutable std::vector<float> resolvedScales;  // tensor scales as getMemoryShapes() last resolved them, for initCUDA()
     String interpolation;
     float scaleWidth, scaleHeight;
     bool alignCorners;

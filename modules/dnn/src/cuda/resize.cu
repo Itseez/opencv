@@ -10,6 +10,7 @@
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "memory.hpp"
+#include "fast_divmod.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/tensor.hpp"
@@ -243,28 +244,39 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void resize_bilinear<float>(const Stream&, TensorSpan<float>, TensorView<float>, float, float, bool);
 
     namespace raw {
-        template <class T>
+        // Taps > 0 fixes the tap count at compile time (nearest 1, linear 2, cubic 4); 0 reads it at run time (antialias)
+        template <class T, int Taps>
         __global__ void resize_separable(Span<T> output, View<T> input, size_type in_h, size_type in_w,
-                                         size_type out_h, size_type out_w,
-                                         View<int> idx_y, View<float> w_y, View<int> oob_y, int taps_y,
-                                         View<int> idx_x, View<float> w_x, View<int> oob_x, int taps_x,
+                                         fast_divmod out_w, fast_divmod out_h,
+                                         View<int> idx_y, View<float> w_y, View<int> oob_y, int taps_y_,
+                                         View<int> idx_x, View<float> w_x, View<int> oob_x, int taps_x_,
                                          float extrapolation_value)
         {
+            const int taps_y = Taps > 0 ? Taps : taps_y_;
+            const int taps_x = Taps > 0 ? Taps : taps_x_;
             for (auto i : grid_stride_range(output.size())) {
-                const index_type ox = i % out_w;
-                const index_type oy = (i / out_w) % out_h;
-                const index_type plane = i / (out_w * out_h);
+                int rest, ox, oy, plane;
+                out_w.divmod(i, rest, ox);
+                out_h.divmod(rest, plane, oy);
                 if (oob_y[oy] || oob_x[ox]) {
                     output[i] = static_cast<T>(extrapolation_value);
                     continue;
                 }
                 const index_type in_plane = plane * in_h * in_w;
+                // a single unit-weight tap is a copy; skipping float keeps int32 above 2^24 exact
+                if (taps_y == 1 && taps_x == 1 && w_y[oy] == 1.f && w_x[ox] == 1.f) {
+                    const int iy = idx_y[oy], ix = idx_x[ox];
+                    output[i] = (iy < 0 || ix < 0) ? static_cast<T>(0.f) : input[in_plane + iy * in_w + ix];
+                    continue;
+                }
                 float acc = 0.f;
+#pragma unroll
                 for (int ky = 0; ky < taps_y; ky++) {
                     const int iy = idx_y[oy * taps_y + ky];
                     if (iy < 0)
                         continue;
                     float row = 0.f;
+#pragma unroll
                     for (int kx = 0; kx < taps_x; kx++) {
                         const int ix = idx_x[ox * taps_x + kx];
                         if (ix < 0)
@@ -292,11 +304,21 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         if (output.size() == 0)
             return;
 
-        auto kernel = raw::resize_separable<T>;
-        auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, Span<T>(output.get(), output.size()), View<T>(input.get(), input.size()),
-                      in_h, in_w, out_h, out_w, idx_y, w_y, oob_y, taps_y, idx_x, w_x, oob_x, taps_x,
-                      extrapolation_value);
+        auto launch = [&](decltype(&raw::resize_separable<T, 0>) kernel) {
+            auto policy = make_policy(kernel, output.size(), 0, stream);
+            launch_kernel(kernel, policy, Span<T>(output.get(), output.size()), View<T>(input.get(), input.size()),
+                          in_h, in_w, fast_divmod(out_w), fast_divmod(out_h),
+                          idx_y, w_y, oob_y, taps_y, idx_x, w_x, oob_x, taps_x, extrapolation_value);
+        };
+        const int taps = taps_y == taps_x ? taps_y : 0;
+        if (taps == 1)
+            launch(raw::resize_separable<T, 1>);
+        else if (taps == 2)
+            launch(raw::resize_separable<T, 2>);
+        else if (taps == 4)
+            launch(raw::resize_separable<T, 4>);
+        else
+            launch(raw::resize_separable<T, 0>);
     }
 
 #if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)

@@ -1,6 +1,8 @@
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
+// Copyright (C) 2026, BigVision LLC, all rights reserved.
+// Third party copyrights are property of their respective owners.
 
 #ifndef OPENCV_DNN_SRC_CUDA4DNN_PRIMITIVES_QUANTIZE_DEQUANTIZE_HPP
 #define OPENCV_DNN_SRC_CUDA4DNN_PRIMITIVES_QUANTIZE_DEQUANTIZE_HPP
@@ -44,10 +46,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             int ax = ndims > 0 ? normalize_axis(axis, ndims) : 0;
             std::size_t sz_a = scale.size() > 1 ? (std::size_t)inpshape[ax] : 1;
             CV_Assert(scale.size() == 1 || scale.size() == sz_a);
-            std::size_t slice_size = 1;
-            if (sz_a > 1)
-                for (int i = ax + 1; i < ndims; i++)
-                    slice_size *= inpshape[i];
+            const std::size_t slice_size = sz_a > 1 ? total(inpshape, ax + 1) : 1;
 
             kernels::dequantize_linear<T>(stream, output, input, scale, zero_point, sz_a, slice_size);
         }
@@ -82,10 +81,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             int ax = ndims > 0 ? normalize_axis(axis, ndims) : 0;
             std::size_t sz_a = scale.size() > 1 ? (std::size_t)inpshape[ax] : 1;
             CV_Assert(scale.size() == 1 || scale.size() == sz_a);
-            std::size_t slice_size = 1;
-            if (sz_a > 1)
-                for (int i = ax + 1; i < ndims; i++)
-                    slice_size *= inpshape[i];
+            const std::size_t slice_size = sz_a > 1 ? total(inpshape, ax + 1) : 1;
 
             kernels::quantize_linear<T>(stream, output, input, scale, zero_point, sz_a, slice_size);
         }

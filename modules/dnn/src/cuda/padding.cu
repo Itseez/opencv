@@ -10,6 +10,7 @@
 #include "types.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "fast_divmod.hpp"
 #include "kernel_dispatcher.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
@@ -70,16 +71,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <class T, std::size_t Rank>
         __global__ void pad_nd(
-            Span<T> output, array<size_type, Rank> out_strides,
+            Span<T> output, array<fast_divmod, Rank> out_strides,
             View<T> input, array<size_type, Rank> in_strides, array<index_type, Rank> in_shape,
             array<index_type, Rank> pads_begin, int mode, T value)
         {
             for (auto i : grid_stride_range(output.size())) {
                 index_type iidx = 0;
                 bool outside = false;
+                int rem = i;
+                #pragma unroll
                 for (int j = 0; j < Rank; j++) {
                     const index_type n = in_shape[j];
-                    const index_type out_j = j == 0 ? i / out_strides[0] : (i % out_strides[j - 1]) / out_strides[j];
+                    int out_j;
+                    out_strides[j].divmod(rem, out_j, rem);
                     index_type p = out_j - pads_begin[j];
                     if (p < 0 || p >= n) {
                         if (mode == static_cast<int>(kernels::PadMode::CONSTANT)) {
@@ -114,8 +118,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(outStride.size() == Rank && inStride.size() == Rank);
         CV_Assert(inShape.size() == Rank && padsBegin.size() == Rank);
 
-        array<size_type, Rank> outStride_k, inStride_k;
-        outStride_k.assign(std::begin(outStride), std::end(outStride));
+        array<fast_divmod, Rank> outStride_k;
+        for (int i = 0; i < Rank; i++)
+            outStride_k[i] = fast_divmod((int)outStride[i]);
+        array<size_type, Rank> inStride_k;
         inStride_k.assign(std::begin(inStride), std::end(inStride));
 
         array<index_type, Rank> inShape_k, padsBegin_k;

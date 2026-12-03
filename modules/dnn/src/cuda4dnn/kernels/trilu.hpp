@@ -11,11 +11,11 @@
 
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
-// ONNX Trilu over the trailing [height, width] of each of `loops` matrices
+// ONNX Trilu over the trailing [height, width] of every matrix in the batch
 template <class T>
 void trilu(const csl::Stream& stream,
     csl::Span<T> output, csl::View<T> input,
-    int loops, int height, int width, int k, bool upper);
+    int height, int width, int k, bool upper);
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
 

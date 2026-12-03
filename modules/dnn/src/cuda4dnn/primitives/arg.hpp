@@ -43,12 +43,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const int ax = normalize_axis(axis, rank);
 
             const int axis_size = inShape[ax];
-            int outer_size = 1;
-            for (int i = 0; i < ax; i++)
-                outer_size *= inShape[i];
-            int inner_size = 1;
-            for (int i = ax + 1; i < rank; i++)
-                inner_size *= inShape[i];
+            const int outer_size = (int)total(inShape, 0, ax);
+            const int inner_size = (int)total(inShape, ax + 1);
 
             kernels::arg_min_max<T>(stream, output, input, outer_size, axis_size, inner_size, is_argmax, select_last_index);
         }

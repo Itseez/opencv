@@ -38,19 +38,10 @@ public:
     bool supportBackend(int backendId) CV_OVERRIDE
     {
 #ifdef HAVE_CUDA
-        if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            // depth sizes the output and off/on are baked into the node; a runtime read would break graph capture
-            if (!netimpl_ || this->inputs.size() != 3 ||
-                !netimpl_->isConstArg(this->inputs[1]) || !netimpl_->isConstArg(this->inputs[2]))
-                return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int it = netimpl_->argData(this->inputs[0]).type;
-            if (it >= 0 && it != CV_32S && it != CV_64S)
-                return false;
-            const int t = netimpl_->argData(this->inputs[2]).type;
-            return t < 0 || isCudaNodeType(t, false);
-        }
+        // the importer folds constant values into a blob; the depth reaches the node as the output shape
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 3 && blobs.size() == 1 &&
+                   isCudaNodeType(blobs[0].type());  // the output takes the values' type
 #endif
         return backendId == DNN_BACKEND_OPENCV;
     }
@@ -61,33 +52,28 @@ public:
                               InputArrayOfArrays outputs_arr) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
-        Net::Impl* netimpl_ = getNetImpl(this);
-        CV_Assert(netimpl_ && netimpl_->isConstArg(this->inputs[2]));
-        double offVal = 0., onVal = 1.;
-        Mat values = netimpl_->argTensor(this->inputs[2]);
-        if (!values.empty()) {
-            CV_Assert(values.total() == 2);
-            Mat values64;
-            values.convertTo(values64, CV_64F);
-            offVal = values64.ptr<double>()[0];
-            onVal = values64.ptr<double>()[1];
+        const int idxDepth = inputs_arr.depth(0);
+        CV_Check(idxDepth, idxDepth == CV_32S || idxDepth == CV_64S, "OneHot: CUDA reads int32 or int64 indices only");
+        const Mat& values = blobs[0];
+        if (outputs_arr.depth(0) == CV_Bool) {
+            if (idxDepth == CV_32S)
+                return Ptr<BackendNode>(new cuda4dnn::OneHotOp<bool, int32_t>(std::move(context->stream), axis, values));
+            return Ptr<BackendNode>(new cuda4dnn::OneHotOp<bool, int64_t>(std::move(context->stream), axis, values));
         }
-        if (inputs_arr.depth(0) == CV_32S)
+        if (idxDepth == CV_32S)
             return make_cuda_node_with_indices<cuda4dnn::OneHotOp, int32_t>(preferableTarget, outputs_arr.type(0),
-                                                                             std::move(context->stream), axis,
-                                                                             offVal, onVal, false);
-        CV_CheckDepthEQ(inputs_arr.depth(0), CV_64S, "OneHot: CUDA reads int32 or int64 indices only");
+                                                                             std::move(context->stream), axis, values);
         return make_cuda_node_with_indices<cuda4dnn::OneHotOp, int64_t>(preferableTarget, outputs_arr.type(0),
-                                                                         std::move(context->stream), axis,
-                                                                         offVal, onVal, false);
+                                                                         std::move(context->stream), axis, values);
     }
 #endif
 
 private:
-    bool getConstPositiveDepth(int& depthOut) const
+    // a runtime depth is read from its host copy, which the engine downloads before a CUDA forward
+    bool getPositiveDepth(int& depthOut) const
     {
         Net::Impl* netimpl_ = getNetImpl(this);
-        if (!netimpl_ || !netimpl_->isConstArg(this->inputs[1]))
+        if (!netimpl_)
             return false;
 
         try
@@ -106,16 +92,16 @@ private:
         }
         catch (const cv::Exception& e)
         {
-            CV_Error_(Error::StsError, ("OneHot: failed to access constant depth: %s", e.what()));
+            CV_Error_(Error::StsError, ("OneHot: failed to access depth: %s", e.what()));
         }
         return false;
     }
 
-    bool tryInferStaticOutputShape(const MatShape& idxShape, MatShape& outShape) const
+    bool tryInferOutputShape(const MatShape& idxShape, MatShape& outShape) const
     {
         outShape.clear();
         int depth = 0;
-        if (getConstPositiveDepth(depth))
+        if (getPositiveDepth(depth))
         {
             outShape = idxShape;
             int insAxis = normalize_axis(axis, (int)outShape.size() + 1);
@@ -142,7 +128,7 @@ public:
         CV_Assert(!idxShape.empty());
 
         MatShape outShape;
-        if (tryInferStaticOutputShape(idxShape, outShape))
+        if (tryInferOutputShape(idxShape, outShape))
         {
             outputs.assign(1, outShape);
             internals.clear();
@@ -189,7 +175,8 @@ private:
             onVal  = tensorToScalar<Tout>(flat.row(1));
         }
 
-        Y.setTo(Scalar::all(offVal));
+        // typed fill: Scalar holds doubles and would round int64 values above 2^53
+        std::fill(Y.ptr<Tout>(), Y.ptr<Tout>() + Y.total(), offVal);
 
         Mat idx64;
         if (indices.depth() == CV_64S) idx64 = indices;

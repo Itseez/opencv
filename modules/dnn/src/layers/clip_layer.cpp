@@ -24,7 +24,6 @@ static inline void clampFloatChunkDispatch(const float* src, float* dst,
 #undef CV_CPU_DISPATCH_MODES_ALL
 
 #include "layers_common.hpp"
-#include "../net_impl.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/core/hal/interface.h>
 
@@ -79,7 +78,7 @@ static double typeMax(int depth)
 class ClipLayerImpl CV_FINAL : public ClipLayer
 {
 public:
-    float minValue, maxValue;
+    double minValue, maxValue;  // exact, so integer bounds survive
     bool  hasMin,   hasMax;
 
     static bool unfoldOp(const Layer* self, LayerMath& r, const ConstOperand& side)
@@ -93,15 +92,15 @@ public:
         setParamsFrom(params);
         hasMin = params.has("min");
         hasMax = params.has("max");
-        if (hasMin) minValue = params.get<float>("min");
-        if (hasMax) maxValue = params.get<float>("max");
+        if (hasMin) minValue = params.get<double>("min");
+        if (hasMax) maxValue = params.get<double>("max");
     }
 
     bool unfoldMath(LayerMath& r, const ConstOperand& side) const
     {
         float lo = -FLT_MAX, hi = FLT_MAX;
-        if (hasMin) lo = minValue;
-        if (hasMax) hi = maxValue;
+        if (hasMin) lo = (float)minValue;
+        if (hasMax) hi = (float)maxValue;
         if ((!hasMin || !hasMax) && inputs.size() > 1) {
             // An omitted optional input is an empty Arg, not a missing one, so only the
             // full (x, min, max) form tells us which bound is which.
@@ -123,16 +122,12 @@ public:
     {
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            if (!netimpl_ || inputs.empty() || inputs.size() > 3)
+            // the importer stores a constant bound as min/max; a bound input without one is a runtime value
+            if (inputs.empty() || inputs.size() > 3)
                 return false;
-            // initCUDA reads min/max on the host
-            for (size_t i = 1; i < inputs.size(); i++)
-                if (!inputs[i].empty() && !netimpl_->isConstArg(inputs[i]))
-                    return false;
-            // an intermediate arg has no type until the first forward; refuse only a known unsupported one
-            const int t = netimpl_->argData(inputs[0]).type;
-            return t < 0 || isCudaNodeType(t, false);
+            if (inputs.size() > 1 && !inputs[1].empty() && !hasMin)
+                return false;
+            return inputs.size() < 3 || inputs[2].empty() || hasMax;
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV;
@@ -142,26 +137,12 @@ public:
     Ptr<BackendNode> initCUDA(void* context_, InputArrayOfArrays inputs_arr, InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
-        Net::Impl* netimpl_ = getNetImpl(this);
-        CV_Assert(netimpl_);
         const int type = inputs_arr.type(0);
         // a half device tensor holds FP32 data, so it takes the float range
         const int depth = CV_MAT_DEPTH(type) == CV_16F ? CV_32F : CV_MAT_DEPTH(type);
 
-        // same bounds as forward(): const inputs win over attributes, then the type's range
-        auto constScalar = [&](size_t i, double& v) {
-            if (inputs.size() <= i || inputs[i].empty())
-                return false;
-            Mat tmp;
-            netimpl_->argTensor(inputs[i]).convertTo(tmp, CV_64F);
-            CV_Assert(tmp.total() == 1);
-            v = tmp.at<double>(0);
-            return true;
-        };
-        double lo = hasMin ? minValue : typeMin(depth), hi = hasMax ? maxValue : typeMax(depth);
-        constScalar(1, lo);
-        constScalar(2, hi);
-        CV_Assert(lo <= hi);
+        // same bounds as forward(): the attributes, then the type's range
+        const double lo = hasMin ? minValue : typeMin(depth), hi = hasMax ? maxValue : typeMax(depth);
         return make_cuda_node_with_type<cuda4dnn::ClipOp>(preferableTarget, type, std::move(context->stream), lo, hi);
     }
 #endif

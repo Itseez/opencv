@@ -8,6 +8,7 @@
 
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
+#include "limits.hpp"
 
 #include "../cuda4dnn/csl/stream.hpp"
 #include "../cuda4dnn/csl/span.hpp"
@@ -54,42 +55,29 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         };
 
         // 8-bit outputs saturate like the CPU's saturate_cast; integer sources need no rounding
-        template <class TIn>
-        struct Converter<std::uint8_t, TIn> {
-            __device__ static std::uint8_t apply(TIn v) {
+        template <class T8, class TIn>
+        struct Saturate8 {
+            __device__ static T8 apply(TIn v) {
                 const std::int64_t x = static_cast<std::int64_t>(v);
-                return static_cast<std::uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x));
-            }
-        };
-
-        template <class TIn>
-        struct Converter<std::int8_t, TIn> {
-            __device__ static std::int8_t apply(TIn v) {
-                const std::int64_t x = static_cast<std::int64_t>(v);
-                return static_cast<std::int8_t>(x < -128 ? -128 : (x > 127 ? 127 : x));
+                const std::int64_t lo = numeric_limits<T8>::lowest(), hi = numeric_limits<T8>::max();
+                return static_cast<T8>(x < lo ? lo : (x > hi ? hi : x));
             }
         };
 
         // float truncates toward zero first, as the CPU Cast does; NaN saturates like saturate_cast(INT_MIN)
-        template <>
-        struct Converter<std::uint8_t, float> {
-            __device__ static std::uint8_t apply(float v) {
+        template <class T8>
+        struct Saturate8<T8, float> {
+            __device__ static T8 apply(float v) {
+                const float lo = numeric_limits<T8>::lowest(), hi = numeric_limits<T8>::max();
                 if (isnan(v))
-                    return 0;
+                    return static_cast<T8>(lo);
                 const float t = truncf(v);
-                return static_cast<std::uint8_t>(t < 0.f ? 0.f : (t > 255.f ? 255.f : t));
+                return static_cast<T8>(t < lo ? lo : (t > hi ? hi : t));
             }
         };
 
-        template <>
-        struct Converter<std::int8_t, float> {
-            __device__ static std::int8_t apply(float v) {
-                if (isnan(v))
-                    return -128;
-                const float t = truncf(v);
-                return static_cast<std::int8_t>(t < -128.f ? -128.f : (t > 127.f ? 127.f : t));
-            }
-        };
+        template <class TIn> struct Converter<std::uint8_t, TIn> : Saturate8<std::uint8_t, TIn> {};
+        template <class TIn> struct Converter<std::int8_t, TIn> : Saturate8<std::int8_t, TIn> {};
 
         template <class TOut, class TIn>
         __global__ void cast(Span<TOut> output, View<TIn> input) {
