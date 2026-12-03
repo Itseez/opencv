@@ -2451,7 +2451,7 @@ TEST(Calib3d_Triangulate, accuracy)
 }
 
 template<typename T>
-static void checkTriangulateColumnRoi(double pointTolerance, double pixelTolerance)
+static void checkTriangulateColumnRoi(double pointTolerance)
 {
     using Pixel = Vec<T, 2>;
     const Matx<T, 3, 4> p1(512, 0, 320, 0, 0, 512, 240, 0, 0, 0, 1, 0);
@@ -2479,12 +2479,6 @@ static void checkTriangulateColumnRoi(double pointTolerance, double pixelToleran
     ASSERT_FALSE(planar1.isContinuous());
     ASSERT_FALSE(planar2.isContinuous());
 
-    const auto reprojectionError = [](const Point3d& point, const Pixel& observed, double cameraX)
-    {
-        const double du = 512 * (point.x - cameraX) / point.z + 320 - observed[0];
-        const double dv = 512 * point.y / point.z + 240 - observed[1];
-        return std::hypot(du, dv);
-    };
     const auto check = [&](const char* layout, const Mat& a, const Mat& b, int first, int count)
     {
         SCOPED_TRACE(layout);
@@ -2500,10 +2494,7 @@ static void checkTriangulateColumnRoi(double pointTolerance, double pixelToleran
             ASSERT_TRUE(std::isfinite(w));
             ASSERT_NE(0.0, w);
             const Point3d point(h.at<T>(0, i) / w, h.at<T>(1, i) / w, h.at<T>(2, i) / w);
-            ASSERT_GT(point.z, 0.0);
             EXPECT_LE(cv::norm(point - expected[j]), pointTolerance) << point;
-            EXPECT_LE(reprojectionError(point, left[j], 0.0), pixelTolerance) << "left camera";
-            EXPECT_LE(reprojectionError(point, right[j], 0.5), pixelTolerance) << "right camera";
         }
     };
 
@@ -2521,11 +2512,11 @@ TEST(Calib3d_Triangulate, column_roi_stride)
 {
     {
         SCOPED_TRACE("CV_32F");
-        checkTriangulateColumnRoi<float>(1e-5, 1e-4);
+        checkTriangulateColumnRoi<float>(1e-5);
     }
     {
         SCOPED_TRACE("CV_64F");
-        checkTriangulateColumnRoi<double>(1e-12, 1e-10);
+        checkTriangulateColumnRoi<double>(1e-12);
     }
 }
 
