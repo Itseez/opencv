@@ -689,7 +689,7 @@ static ReduceFunc getReduceWide8uFunc(int op, int dim, int ddepth)
               reduceC_<uchar, double, OpAddSqr<int64>, OpSqr<int64> > }
         }
     };
-    return tab[op == REDUCE_SUM2][dim][ddepth == CV_64F];
+    return tab[op == REDUCE_SUM2][dim != 0][ddepth == CV_64F];
 }
 
 }
@@ -835,10 +835,10 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
+        const bool wide = sdepth == CV_8U && len > INT_MAX / UCHAR_MAX;
+        if( wide || (sdepth < CV_32S && ddepth < CV_32S) )
         {
-            // A long 8-bit sum does not fit the CV_32S temp, so use CV_64F and the wide kernel.
-            ddepth = sdepth == CV_8U && len > INT_MAX / UCHAR_MAX ? CV_64F : CV_32S;
+            ddepth = wide ? CV_64F : CV_32S;
             temp.create(dst.rows, dst.cols, CV_MAKETYPE(ddepth, cn));
         }
     }

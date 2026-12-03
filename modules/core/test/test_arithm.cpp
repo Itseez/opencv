@@ -1793,29 +1793,34 @@ TEST(Core_Reduce, wideAccumulatorFor8u)
     const int sum2Length = INT_MAX / (UCHAR_MAX * UCHAR_MAX) + 1;
     const int64 sum = static_cast<int64>(sumLength) * UCHAR_MAX;
     const int64 sum2 = static_cast<int64>(sum2Length) * UCHAR_MAX * UCHAR_MAX;
-    for (int dim = 0; dim < 2; ++dim)
+    for (int dim : {0, 1, 2})
     {
         SCOPED_TRACE(dim);
-        const Mat src(dim == 0 ? sumLength : 1, dim == 0 ? 1 : sumLength, CV_8U, Scalar::all(UCHAR_MAX));
+        Mat src(dim == 0 ? sumLength : 1, dim == 0 ? 1 : sumLength, CV_8U, Scalar::all(UCHAR_MAX));
         Mat dst;
         cv::reduce(src, dst, dim, REDUCE_SUM, CV_32F);
         EXPECT_EQ(static_cast<float>(sum), dst.at<float>(0, 0));
         cv::reduce(src, dst, dim, REDUCE_SUM, CV_64F);
         EXPECT_EQ(static_cast<double>(sum), dst.at<double>(0, 0));
 
-        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32F);
-        EXPECT_NEAR(UCHAR_MAX, dst.at<float>(0, 0), 1e-3);
-        cv::reduce(src, dst, dim, REDUCE_AVG, CV_64F);
-        EXPECT_NEAR(UCHAR_MAX, dst.at<double>(0, 0), 1e-9);
-        cv::reduce(src, dst, dim, REDUCE_AVG);
-        ASSERT_EQ(CV_8UC1, dst.type());
-        EXPECT_EQ(UCHAR_MAX, dst.at<uchar>(0, 0));
-
         const Mat src2 = dim == 0 ? src.rowRange(0, sum2Length) : src.colRange(0, sum2Length);
         cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_32F);
         EXPECT_EQ(static_cast<float>(sum2), dst.at<float>(0, 0));
         cv::reduce(src2, dst, dim, REDUCE_SUM2, CV_64F);
         EXPECT_EQ(static_cast<double>(sum2), dst.at<double>(0, 0));
+
+        // Rounding the sum to float before division changes the float average.
+        src.at<uchar>(0, 0) = UCHAR_MAX - 64;
+        const double avg = static_cast<double>(sum - 64) / sumLength;
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32F);
+        EXPECT_EQ(static_cast<float>(avg), dst.at<float>(0, 0));
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_64F);
+        EXPECT_NEAR(avg, dst.at<double>(0, 0), 1e-9);
+        cv::reduce(src, dst, dim, REDUCE_AVG, CV_32S);
+        EXPECT_EQ(cvRound(avg), dst.at<int>(0, 0));
+        cv::reduce(src, dst, dim, REDUCE_AVG);
+        ASSERT_EQ(CV_8UC1, dst.type());
+        EXPECT_EQ(cvRound(avg), dst.at<uchar>(0, 0));
     }
 }
 
