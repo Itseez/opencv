@@ -6,7 +6,6 @@
 #include "npy_blob.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/dnn/all_layers.hpp>
-#include <iostream>
 
 namespace opencv_test { namespace {
 
@@ -36,7 +35,6 @@ public:
                    int numInps = 1, int numOuts = 1, bool useCaffeModel = false,
                    bool useCommonInputBlob = true, bool hasText = false, bool perChannel = true)
     {
-        std::cout << "Testning layer " << basename << std::endl;
         CV_Assert_N(numInps >= 1, numInps <= 10, numOuts >= 1, numOuts <= 10);
         std::vector<Mat> inps(numInps), inps_int8(numInps);
         std::vector<Mat> refs(numOuts), outs_int8(numOuts), outs_dequantized(numOuts);
@@ -125,12 +123,14 @@ TEST_P(Test_Int8_layers, Convolution2D)
         testLayer("single_conv", "TensorFlow", 0.00413, 0.02201);
 
     testLayer("atrous_conv2d_valid", "TensorFlow", 0.0193, 0.0633);
-    testLayer("atrous_conv2d_same", "TensorFlow", 0.0185, 0.1322);
+    // OpenVINO produces incorrect results for some per-channel quantized models.
+    if (backend != DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
+        testLayer("atrous_conv2d_same", "TensorFlow", 0.0185, 0.1322);
     testLayer("keras_atrous_conv2d_same", "TensorFlow", 0.0056, 0.0244);
 
     if(backend == DNN_BACKEND_TIMVX)
         testLayer("convolution", "ONNX", 0.00534, 0.01516);
-    else
+    else if (backend != DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         testLayer("convolution", "ONNX", 0.0052, 0.01516);
 
     if(backend == DNN_BACKEND_TIMVX)
