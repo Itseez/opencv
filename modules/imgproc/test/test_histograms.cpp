@@ -374,7 +374,7 @@ TEST(Imgproc_Hist_Compare, intersect_regression_24757)
 
 TEST(Imgproc_Hist_Compare, intersection_and_bhattacharyya_accuracy)
 {
-    const Mat first = Mat_<float>({1, 4}, {1, 3, 0, 0});
+    const Mat first = Mat_<float>({1, 11}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0});
     const SparseMat sparseFirst(first);
     const struct
     {
@@ -384,10 +384,10 @@ TEST(Imgproc_Hist_Compare, intersection_and_bhattacharyya_accuracy)
         double distance;
     } cases[] = {
         {"identical", first.clone(), 4, 0},
-        {"disjoint", Mat_<float>({1, 4}, {0, 0, 1, 3}), 0, 1},
+        {"disjoint", Mat_<float>({1, 11}, {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3}), 0, 1},
         // Only bin 0 overlaps. Its square-root product is 2 and the
         // normalization factor is sqrt(4 * 9) = 6.
-        {"partial", Mat_<float>({1, 4}, {4, 0, 0, 5}), 1, std::sqrt(2.0 / 3.0)}
+        {"partial", Mat_<float>({1, 11}, {4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4}), 1, std::sqrt(2.0 / 3.0)}
     };
 
     for (const auto& c : cases)
@@ -396,8 +396,10 @@ TEST(Imgproc_Hist_Compare, intersection_and_bhattacharyya_accuracy)
         const SparseMat sparseSecond(c.second);
         EXPECT_EQ(c.intersection, compareHist(first, c.second, HISTCMP_INTERSECT));
         EXPECT_EQ(c.intersection, compareHist(sparseFirst, sparseSecond, HISTCMP_INTERSECT));
+        EXPECT_EQ(c.intersection, compareHist(sparseSecond, sparseFirst, HISTCMP_INTERSECT));
         EXPECT_NEAR(c.distance, compareHist(first, c.second, HISTCMP_BHATTACHARYYA), 1e-6);
         EXPECT_NEAR(c.distance, compareHist(sparseFirst, sparseSecond, HISTCMP_BHATTACHARYYA), 1e-6);
+        EXPECT_NEAR(c.distance, compareHist(sparseSecond, sparseFirst, HISTCMP_BHATTACHARYYA), 1e-6);
     }
 }
 
