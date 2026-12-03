@@ -822,7 +822,9 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         }
 
         size.width *= cn;
-        const bool useParallel = (_dst.total() >= (size_t)320*240);
+        const size_t totalBytes = _dst.total() * _dst.elemSize();
+        const int nstripes = (int)std::min<size_t>((size_t)size.height, totalBytes / (16*1024));
+        const bool useParallel = nstripes >= 4;
         auto rowLoop = [&](const Range& range)
         {
             for( int i = range.start; i < range.end; i++ )
@@ -834,7 +836,7 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
             }
         };
         if( useParallel )
-            parallel_for_(Range(0, size.height), rowLoop);
+            parallel_for_(Range(0, size.height), rowLoop, nstripes);
         else
             rowLoop(Range(0, size.height));
     }
@@ -864,9 +866,7 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         }
 
         size.width *= cn;
-        // parallel_for_ dispatch cost is not amortized for small images: 5x5 shows no gain
-        // up to ~320x240 and a regression at 127x61, but is several times faster from 640x480.
-        const bool useParallel = (_dst.total() >= (size_t)640*480/2);
+        const bool useParallel = (_dst.total() >= (size_t)64*64);
         auto rowLoop = [&](const Range& range)
         {
             for( int i = range.start; i < range.end; i++ )
