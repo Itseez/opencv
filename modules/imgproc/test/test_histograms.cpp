@@ -403,6 +403,31 @@ TEST(Imgproc_Hist_Compare, intersection_and_bhattacharyya_accuracy)
     }
 }
 
+TEST(Imgproc_Hist_Compare, dense_intersection_and_bhattacharyya_randomized)
+{
+    // Leave three bins after the full SIMD blocks.
+    const int bins = 1027;
+    Mat first(1, bins, CV_32F), second(1, bins, CV_32F);
+    RNG rng(42);
+    rng.fill(first, RNG::UNIFORM, 1.f, 100.f);
+    rng.fill(second, RNG::UNIFORM, 1.f, 100.f);
+
+    double intersection = 0, coefficient = 0, sumFirst = 0, sumSecond = 0;
+    for (int i = 0; i < bins; ++i)
+    {
+        const double a = first.at<float>(0, i);
+        const double b = second.at<float>(0, i);
+        intersection += std::min(a, b);
+        coefficient += std::sqrt(a * b);
+        sumFirst += a;
+        sumSecond += b;
+    }
+    const double distance = std::sqrt(1.0 - coefficient / std::sqrt(sumFirst * sumSecond));
+
+    EXPECT_DOUBLE_EQ(intersection, compareHist(first, second, HISTCMP_INTERSECT));
+    EXPECT_NEAR(distance, compareHist(first, second, HISTCMP_BHATTACHARYYA), 1e-6);
+}
+
 typedef ::testing::TestWithParam<std::tuple<int, bool>> Imgproc_Hist_CompareSparseChiSquare;
 
 TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
