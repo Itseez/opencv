@@ -1,0 +1,17 @@
+set(HAVE_METAL OFF)
+set(METAL_LIBRARIES "")
+
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  find_library(METAL_LIBRARY Metal)
+  find_library(FOUNDATION_LIBRARY Foundation)
+  if(METAL_LIBRARY AND FOUNDATION_LIBRARY)
+    set(HAVE_METAL 1)
+    set(METAL_LIBRARIES "-framework Metal" "-framework Foundation")
+  else()
+    message(STATUS "Metal framework or Foundation framework not found; disabling Metal support")
+  endif()
+elseif(APPLE)
+  message(STATUS "Metal support requires Clang/AppleClang Objective-C++ compiler; disabling Metal support")
+endif()
+
+mark_as_advanced(METAL_LIBRARY FOUNDATION_LIBRARY)

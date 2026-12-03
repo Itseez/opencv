@@ -60,6 +60,9 @@
 /* Vulkan support */
 #cmakedefine HAVE_VULKAN
 
+/* Apple Metal support */
+#cmakedefine HAVE_METAL
+
 /* Define to 1 if you have the <inttypes.h> header file. */
 #cmakedefine HAVE_INTTYPES_H 1
 

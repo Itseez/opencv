@@ -162,6 +162,18 @@ private:
             CV_LOG_WARNING(NULL, "accel: the HIP backend is not available: " << e.what());
         }
 #endif
+#ifdef HAVE_METAL
+        try
+        {
+            Ptr<Backend> metal = metal_impl::createMetalBackend();
+            if (metal && metal->deviceCount() > 0)
+                add(metal);
+        }
+        catch (const cv::Exception& e)
+        {
+            CV_LOG_WARNING(NULL, "accel: the Metal backend is not available: " << e.what());
+        }
+#endif
         return true;
     }
 
