@@ -1528,6 +1528,12 @@ TEST(Core_Mat, copyToConvertTo_Empty)
     ASSERT_EQ(A.type(), B.type());
     A.convertTo(C, CV_32SC2);
     ASSERT_EQ(C.type(), CV_32SC2);
+    cv::Mat D;
+    A.convertTo(D, -1);
+    ASSERT_EQ(D.type(), A.type());
+    cv::Mat_<cv::Vec2f> E;
+    A.convertTo(E, -1);
+    ASSERT_EQ(E.type(), CV_32FC2);
 }
 
 // Regression test for https://github.com/opencv/opencv/issues/28343
