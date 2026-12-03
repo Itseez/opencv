@@ -815,6 +815,9 @@ bool  TiffDecoder::readData( Mat& _img )
         bool vert_flip = dst_bpp == 8 &&
                         (img_orientation == ORIENTATION_BOTRIGHT || img_orientation == ORIENTATION_RIGHTBOT ||
                          img_orientation == ORIENTATION_BOTLEFT || img_orientation == ORIENTATION_LEFTBOT);
+        bool horiz_flip = dst_bpp == 8 &&
+                         (img_orientation == ORIENTATION_TOPRIGHT || img_orientation == ORIENTATION_BOTRIGHT ||
+                          img_orientation == ORIENTATION_RIGHTTOP || img_orientation == ORIENTATION_RIGHTBOT);
         int wanted_channels = normalizeChannelsNumber(img.channels());
         bool doReadScanline = false;
 
@@ -1044,6 +1047,7 @@ bool  TiffDecoder::readData( Mat& _img )
                 for(int x = 0; x < stored_width; x += (int)tile_width0, tileidx++)
                 {
                     int tile_width = std::min((int)tile_width0, stored_width - x);
+                    const int img_x = horiz_flip ? stored_width - x - tile_width : x;
 
                     switch (dst_bpp)
                     {
@@ -1151,14 +1155,14 @@ bool  TiffDecoder::readData( Mat& _img )
                                     if (wanted_channels == 4)
                                     {
                                         icvCvt_BGRA2RGBA_8u_C4R(bstart + i*tile_width0*4, 0,
-                                                img.ptr(img_y + tile_height - i - 1, x), 0,
+                                                img.ptr(img_y + tile_height - i - 1, img_x), 0,
                                                 Size(tile_width, 1) );
                                     }
                                     else
                                     {
                                         CV_CheckEQ(wanted_channels, 3, "TIFF-8bpp: BGR/BGRA images are supported only");
                                         icvCvt_BGRA2BGR_8u_C4C3R(bstart + i*tile_width0*4, 0,
-                                                img.ptr(img_y + tile_height - i - 1, x), 0,
+                                                img.ptr(img_y + tile_height - i - 1, img_x), 0,
                                                 Size(tile_width, 1), m_use_rgb ? 0 : 2);
                                     }
                                 }
@@ -1166,7 +1170,7 @@ bool  TiffDecoder::readData( Mat& _img )
                                 {
                                     CV_CheckEQ(wanted_channels, 1, "");
                                     icvCvt_BGRA2Gray_8u_C4C1R( bstart + i*tile_width0*4, 0,
-                                            img.ptr(img_y + tile_height - i - 1, x), 0,
+                                            img.ptr(img_y + tile_height - i - 1, img_x), 0,
                                             Size(tile_width, 1), 2);
                                 }
                             }

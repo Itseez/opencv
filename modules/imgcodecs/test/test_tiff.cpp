@@ -1699,41 +1699,41 @@ static Mat makePlanarTestMat(int type, Size size)
     return img;
 }
 
-typedef tuple<perf::MatType, int> TiffOrientationParams;
+typedef tuple<perf::MatType, int, int> TiffOrientationParams;
 typedef testing::TestWithParam<TiffOrientationParams> Imgcodecs_Tiff_Orientation;
 
-// Orientations 5-8 swap rows and columns, so a non-square image changes shape (issue #30635).
-TEST_P(Imgcodecs_Tiff_Orientation, decode_transposed_orientation)
+// Orientation tag on a non-square image, as strips and as tiles (issue #30635).
+TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
 {
     const int type = get<0>(GetParam());
     const int orientation = get<1>(GetParam());
-    const Mat truth = makePlanarTestMat(type, Size(5, 3));
+    const int rowsPerStrip = get<2>(GetParam());
+    // 32x32 avoids the libtiff raw-buffer size check hit by smaller 8-bit tiles.
+    const Size tileSize = rowsPerStrip > 0 ? Size() : Size(32, 32);
+    const Mat truth = makePlanarTestMat(type, Size(75, 45));
 
     std::vector<uchar> file;
     size_t link = 0;
-    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, truth.rows, Size(), 0, orientation);
+    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, rowsPerStrip,
+                   tileSize, 0, orientation);
 
-    Mat expected(truth.cols, truth.rows, truth.type());
-    for (int y = 0; y < truth.rows; y++)
+    Mat expected;
+    switch (orientation)
     {
-        for (int x = 0; x < truth.cols; x++)
-        {
-            int dstY, dstX;
-            switch (orientation)
-            {
-            case 5: dstY = x;                 dstX = y;                 break;
-            case 6: dstY = x;                 dstX = truth.rows - 1 - y; break;
-            case 7: dstY = truth.cols - 1 - x; dstX = truth.rows - 1 - y; break;
-            default: dstY = truth.cols - 1 - x; dstX = y;                 break;
-            }
-            memcpy(expected.ptr(dstY) + dstX * expected.elemSize(),
-                   truth.ptr(y) + x * truth.elemSize(), truth.elemSize());
-        }
+    case 2: cv::flip(truth, expected, 1); break;
+    case 3: cv::flip(truth, expected, -1); break;
+    case 5: cv::transpose(truth, expected); break;
+    case 6: cv::rotate(truth, expected, ROTATE_90_CLOCKWISE); break;
+    case 7:
+        cv::rotate(truth, expected, ROTATE_90_CLOCKWISE);
+        cv::flip(expected, expected, 0);
+        break;
+    default: cv::rotate(truth, expected, ROTATE_90_COUNTERCLOCKWISE); break;
     }
 
     Mat decoded;
     imdecode(file, IMREAD_ANYDEPTH | IMREAD_GRAYSCALE, &decoded);
-    ASSERT_EQ(Size(truth.rows, truth.cols), decoded.size());
+    ASSERT_EQ(expected.size(), decoded.size());
     EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
 
     const string filename = tempfile(".tiff");
@@ -1749,7 +1749,8 @@ TEST_P(Imgcodecs_Tiff_Orientation, decode_transposed_orientation)
 INSTANTIATE_TEST_CASE_P(Orientations, Imgcodecs_Tiff_Orientation,
         testing::Combine(
             testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_16UC1)),
-            testing::Values(5, 6, 7, 8)
+            testing::Values(2, 3, 5, 6, 7, 8),
+            testing::Values(45, 0)
         )
 );
 
