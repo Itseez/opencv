@@ -105,8 +105,8 @@ differ are:
 - blockSize: odd, and smaller than for StereoBM, typically 3 to 11, because the smoothness term already
   regularizes the result. `blockSize=1` matches single pixels.
 - disp12MaxDiff: maximum difference, in pixels, between the left-to-right and right-to-left
-  disparities. Pixels failing this check, mostly occlusions, are rejected. A non-positive value
-  disables the check.
+  disparities. Pixels failing this check, mostly occlusions, are rejected. StereoSGBM always runs
+  this check and treats a non-positive value as 1; only StereoBM disables it with a negative value.
 - speckleWindowSize and speckleRange: remove speckles as in StereoBM, but StereoSGBM multiplies
   speckleRange by 16 internally, so it is given in pixels: `speckleRange=2` allows a difference of
   2 pixels. Do not copy this value to StereoBM's setSpeckleRange, where 2 would mean 1/8 pixel.
