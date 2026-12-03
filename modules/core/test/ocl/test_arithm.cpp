@@ -1602,6 +1602,27 @@ OCL_TEST(InRange, MultichannelScalarBroadcast)
     OCL_ON(cv::inRange(usrc, lower, upper, udst));
     const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
     EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    Mat tightSrc(1, 3, CV_8UC3);
+    tightSrc.at<Vec3b>(0, 0) = Vec3b(5, 5, 5);
+    tightSrc.at<Vec3b>(0, 1) = Vec3b(5, 4, 5);
+    tightSrc.at<Vec3b>(0, 2) = Vec3b(5, 5, 11);
+    tightSrc.copyTo(usrc);
+    uchar tightLow = 5, tightHigh = 10;
+    Mat tightLower(1, 1, CV_8U, &tightLow), tightUpper(1, 1, CV_8U, &tightHigh);
+    Mat cpuDst;
+    OCL_OFF(cv::inRange(tightSrc, tightLower, tightUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, tightLower, tightUpper, udst));
+    const Mat tightExpected = Mat_<uchar>({1, 3}, {255, 0, 0});
+    EXPECT_EQ(0, cv::norm(cpuDst, tightExpected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), tightExpected, NORM_INF));
+
+    Vec2b partialLow(5, 200), partialHigh(10, 1);
+    Mat partialLower(1, 1, CV_8UC2, &partialLow), partialUpper(1, 1, CV_8UC2, &partialHigh);
+    OCL_OFF(cv::inRange(tightSrc, partialLower, partialUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, partialLower, partialUpper, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, tightExpected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), tightExpected, NORM_INF));
 }
 
 OCL_TEST(InRange, MultichannelFloatMatrixBounds)
@@ -1614,6 +1635,47 @@ OCL_TEST(InRange, MultichannelFloatMatrixBounds)
     src.copyTo(usrc);
     OCL_ON(cv::inRange(usrc, lower, upper, udst));
     const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+}
+
+OCL_TEST(InRange, MultichannelFloatScalarBroadcast)
+{
+    Vec3f values[] = {
+        Vec3f(0.5f, 1.5f, 2.5f),
+        Vec3f(0.5f, 0.4f, 2.5f),
+        Vec3f(0.5f, 1.5f, 2.6f)
+    };
+    Mat src(1, 3, CV_32FC3, values);
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    const Mat expected = Mat_<uchar>({1, 3}, {255, 0, 0});
+
+    float low32 = 0.5f, high32 = 2.5f;
+    Mat lower32(1, 1, CV_32F, &low32), upper32(1, 1, CV_32F, &high32);
+    Mat cpuDst;
+    OCL_OFF(cv::inRange(src, lower32, upper32, cpuDst));
+    OCL_ON(cv::inRange(usrc, lower32, upper32, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    Vec2f partialLow(0.5f, 99.f), partialHigh(2.5f, -99.f);
+    Mat partialLower(1, 1, CV_32FC2, &partialLow), partialUpper(1, 1, CV_32FC2, &partialHigh);
+    OCL_OFF(cv::inRange(src, partialLower, partialUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, partialLower, partialUpper, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    double low64 = 0.5, high64 = 2.5;
+    Mat lower64(1, 1, CV_64F, &low64), upper64(1, 1, CV_64F, &high64);
+    OCL_OFF(cv::inRange(src, lower64, upper64, cpuDst));
+    OCL_ON(cv::inRange(usrc, lower64, upper64, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    const Scalar distinctLow(0.5, 1.0, 2.0), distinctHigh(1.5, 2.0, 2.5);
+    OCL_OFF(cv::inRange(src, distinctLow, distinctHigh, cpuDst));
+    OCL_ON(cv::inRange(usrc, distinctLow, distinctHigh, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
     EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
 }
 

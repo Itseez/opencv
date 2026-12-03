@@ -1593,8 +1593,8 @@ static bool inRangePrepareCrossSignedBounds(Mat& lower, Mat& upper, int cn,
     Mat l(cn, 1, DataType<Dst>::type, lowerData), u(cn, 1, DataType<Dst>::type, upperData);
     const Src* lowerSrc = lower.ptr<Src>();
     const Src* upperSrc = upper.ptr<Src>();
-    const bool broadcastLower = lower.total() * lower.channels() == 1;
-    const bool broadcastUpper = upper.total() * upper.channels() == 1;
+    const bool broadcastLower = lower.total() * lower.channels() < static_cast<size_t>(cn);
+    const bool broadcastUpper = upper.total() * upper.channels() < static_cast<size_t>(cn);
     Dst* lowerDst = l.ptr<Dst>();
     Dst* upperDst = u.ptr<Dst>();
     for (int k = 0; k < cn; k++)
@@ -1669,6 +1669,18 @@ static bool inRangePrepareScalarBounds(Mat& lower, Mat& upper, int depth, int cn
         upper = u;
     }
     return nonempty;
+}
+
+template<typename T>
+static bool isUniformChannelBound(const uchar* buf, int cn)
+{
+    const T* values = reinterpret_cast<const T*>(buf);
+    for (int k = 1; k < cn; k++)
+    {
+        if (values[k] != values[0])
+            return false;
+    }
+    return true;
 }
 
 #ifdef HAVE_OPENCL
@@ -1746,8 +1758,16 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
             return true;
         }
 
-        lscalar.convertTo(lscalar, stype);
-        uscalar.convertTo(uscalar, stype);
+        if (lscalar.data != lowerData)
+        {
+            convertAndUnrollScalar(lscalar, stype, lowerData, 1);
+            lscalar = Mat(1, 1, stype, lowerData);
+        }
+        if (uscalar.data != upperData)
+        {
+            convertAndUnrollScalar(uscalar, stype, upperData, 1);
+            uscalar = Mat(1, 1, stype, upperData);
+        }
     }
     else
     {
@@ -1855,14 +1875,18 @@ void cv::inRange(InputArray _src, InputArray _lowerb,
         convertAndUnrollScalar( lb, src.type(), lbuf, blocksize );
         convertAndUnrollScalar( ub, src.type(), ubuf, blocksize );
 
-        if (depth == CV_8U && cn == 1 && src.dims <= 2) {
+        if (depth == CV_8U && src.dims <= 2 &&
+            isUniformChannelBound<uint8_t>(lbuf, cn) &&
+            isUniformChannelBound<uint8_t>(ubuf, cn)) {
             uint8_t lb_scalar = lbuf[0];
             uint8_t ub_scalar = ubuf[0];
             CALL_HAL(inRange_u8, cv_hal_inRange8u, src.data, src.step, dst.data, dst.step, dst.depth(), src.cols, src.rows, src.channels(),
                 lb_scalar, ub_scalar);
-        } else if (depth == CV_32F && cn == 1 && lb.depth() == CV_64F && src.dims <= 2) {
-            double lb_scalar = lb.ptr<double>(0)[0];
-            double ub_scalar = ub.ptr<double>(0)[0];
+        } else if (depth == CV_32F && src.dims <= 2 &&
+                   isUniformChannelBound<float>(lbuf, cn) &&
+                   isUniformChannelBound<float>(ubuf, cn)) {
+            double lb_scalar = static_cast<double>(reinterpret_cast<const float*>(lbuf)[0]);
+            double ub_scalar = static_cast<double>(reinterpret_cast<const float*>(ubuf)[0]);
             CALL_HAL(inRange_f32, cv_hal_inRange32f, src.data, src.step, dst.data, dst.step, dst.depth(), src.cols, src.rows, src.channels(),
                 lb_scalar, ub_scalar);
         }
