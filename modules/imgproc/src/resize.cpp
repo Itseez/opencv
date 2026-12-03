@@ -3470,8 +3470,8 @@ public:
             }
         }
         tabofs[dy] = ytab_size;
-        // 32FC2: the scalar loop's 2-channel branch is faster than the gather
-        if( CV_MAT_DEPTH(type) != CV_64F && type != CV_32FC2 && cv::useOptimized() )
+        // the gather used for other channel counts is slower than the scalar loop
+        if( CV_MAT_DEPTH(type) != CV_64F && (cn == 1 || cn == 3 || cn == 4) && cv::useOptimized() )
             buildAreaXPlan(xtab, xtab_size, ssize.width*cn, dsize.width*cn, cn, xplan);
     }
 

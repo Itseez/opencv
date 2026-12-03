@@ -573,7 +573,12 @@ static CV_ALWAYS_INLINE void areaSum2x2C3(const ET* S0, const ET* S1, WT& b, WT&
     const int n = VTraits<WT>::nlanes;
     WT s[6], t[6];
     for (int i = 0; i < 6; i++)
-        s[i] = v_add(vx_load_expand(S0 + i*n), vx_load_expand(S1 + i*n));
+    {
+        if constexpr (sizeof(WT) == 16)
+            s[i] = v_add(v_load_expand(S0 + i*n), v_load_expand(S1 + i*n));
+        else
+            s[i] = v_add(vx_load_expand(S0 + i*n), vx_load_expand(S1 + i*n));
+    }
     for (int k = 1; k < n; k *= 2)
     {
         v_zip(s[0], s[3], t[0], t[1]); v_zip(s[1], s[4], t[2], t[3]); v_zip(s[2], s[5], t[4], t[5]);
@@ -618,7 +623,14 @@ int resizeArea2x2Row(const uchar* S, uchar* D, int w, int step, int cn)
         }
     }
     else if (cn == 3)
+    {
+        // the 256-bit transpose is slower than the 128-bit one on cores with 128-bit SIMD units
+#if CV_SIMD_WIDTH == 64
         dx = resizeArea2x2C3<v_uint16>(S0, S1, D, w);
+#else
+        dx = resizeArea2x2C3<v_uint16x8>(S0, S1, D, w);
+#endif
+    }
     else
     {
         CV_Assert(cn == 4);
@@ -675,7 +687,7 @@ static int resizeArea2x2Row16(const T* S, T* D, int w, int step, int cn)
     }
     else if (cn == 3)
     {
-#if CV_SIMD_WIDTH == 16
+#if CV_SIMD_WIDTH < 64
         for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
             v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_load_expand(S0), v_load_expand(S0 + 3)), v_load_expand(S1)), v_load_expand(S1 + 3)));
 #else
@@ -744,13 +756,15 @@ int resizeArea2x2Row(const short* S, short* D, int w, int step, int cn)
 int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
 {
 #if CV_SIMD
-    const int n = VTraits<v_float32>::nlanes;
     const float* S0 = S, * S1 = (const float*)((const uchar*)(S0) + step);
     int dx = 0;
     const v_float32x4 q = v_setall_f32(0.25f);
 
     if (cn == 1)
     {
+        // 256-bit deinterleaves are slower than 128-bit ones on cores with 128-bit SIMD units
+#if CV_SIMD_WIDTH == 64
+        const int n = VTraits<v_float32>::nlanes;
         const v_float32 v_025 = vx_setall_f32(0.25f);
         for ( ; dx <= w - n; dx += n, S0 += 2*n, S1 += 2*n, D += n)
         {
@@ -759,6 +773,7 @@ int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
             v_load_deinterleave(S1, r10, r11);
             v_store(D, v_mul(v_add(v_add(r00, r01), v_add(r10, r11)), v_025));
         }
+#endif
         for ( ; dx <= w - 4; dx += 4, S0 += 8, S1 += 8, D += 4)
         {
             v_float32x4 r00, r01, r10, r11;
