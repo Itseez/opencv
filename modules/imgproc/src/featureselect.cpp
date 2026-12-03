@@ -185,7 +185,9 @@ static bool ocl_goodFeaturesToTrack( InputArray _image, OutputArray _corners,
          // Partition the image into larger grids
         int w = imgsize.width, h = imgsize.height;
 
-        const int cell_size = cvRound(minDistance);
+        // A cell as large as the image is enough for any larger minDistance. Without the limit cvRound
+        // overflows for minDistance >= 2^31 and the grid ends up without cells.
+        const int cell_size = cvRound(std::min(minDistance, (double)std::max(w, h)));
         const int grid_width = (w + cell_size - 1) / cell_size;
         const int grid_height = (h + cell_size - 1) / cell_size;
 
@@ -454,7 +456,9 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
         int w = image.cols;
         int h = image.rows;
 
-        const int cell_size = cvRound(minDistance);
+        // A cell as large as the image is enough for any larger minDistance. Without the limit cvRound
+        // overflows for minDistance >= 2^31 and the grid ends up without cells.
+        const int cell_size = cvRound(std::min(minDistance, (double)std::max(w, h)));
         const int grid_width = (w + cell_size - 1) / cell_size;
         const int grid_height = (h + cell_size - 1) / cell_size;
 
