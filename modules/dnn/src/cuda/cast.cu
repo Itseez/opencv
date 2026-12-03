@@ -5,6 +5,7 @@
 // Third party copyrights are property of their respective owners.
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
@@ -79,10 +80,27 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         template <class TIn> struct Converter<std::uint8_t, TIn> : Saturate8<std::uint8_t, TIn> {};
         template <class TIn> struct Converter<std::int8_t, TIn> : Saturate8<std::int8_t, TIn> {};
 
+        // half goes through float, so the float rules above (truncation, saturation, NaN) apply to it unchanged
+        template <class T>
+        struct Compute {
+            using type = T;
+            __device__ static T load(T v) { return v; }
+            __device__ static T store(T v) { return v; }
+        };
+
+        template <>
+        struct Compute<__half> {
+            using type = float;
+            __device__ static float load(__half v) { return __half2float(v); }
+            __device__ static __half store(float v) { return __float2half(v); }
+        };
+
         template <class TOut, class TIn>
         __global__ void cast(Span<TOut> output, View<TIn> input) {
+            using COut = typename Compute<TOut>::type;
+            using CIn = typename Compute<TIn>::type;
             for (auto i : grid_stride_range(output.size()))
-                output[i] = Converter<TOut, TIn>::apply(input[i]);
+                output[i] = Compute<TOut>::store(Converter<COut, CIn>::apply(Compute<TIn>::load(input[i])));
         }
     }
 
@@ -127,5 +145,18 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     CV_CUDA_CAST_8BIT(std::uint8_t)
     CV_CUDA_CAST_8BIT(std::int8_t)
 #undef CV_CUDA_CAST_8BIT
+
+    // the FP16 target stores float tensors as half
+#define CV_CUDA_CAST_HALF(T) \
+    template void cast(const Stream&, Span<__half>, View<T>); \
+    template void cast(const Stream&, Span<T>, View<__half>);
+    CV_CUDA_CAST_HALF(bool)
+    CV_CUDA_CAST_HALF(std::int32_t)
+    CV_CUDA_CAST_HALF(std::int64_t)
+    CV_CUDA_CAST_HALF(float)
+    CV_CUDA_CAST_HALF(std::uint8_t)
+    CV_CUDA_CAST_HALF(std::int8_t)
+#undef CV_CUDA_CAST_HALF
+    template void cast(const Stream&, Span<__half>, View<__half>);
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */

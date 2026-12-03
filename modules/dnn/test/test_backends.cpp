@@ -13,6 +13,8 @@ namespace opencv_test { namespace {
 class DNNTestNetwork : public DNNTestLayer
 {
 public:
+    bool useTF32 = true;  // false compares CUDA FP32 without TF32
+
     void processNet(const std::string& weights, const std::string& proto,
                     Size inpSize, const std::string& outputLayer = "",
                     double l1 = 0.0, double lInf = 0.0)
@@ -76,6 +78,7 @@ public:
         net.setInput(inp);
         net.setPreferableBackend(backend);
         net.setPreferableTarget(target);
+        net.enableTF32(useTF32);
 
         if (target == DNN_TARGET_CPU_FP16)
             net.enableWinograd(false);
@@ -126,9 +129,10 @@ public:
 TEST_P(DNNTestNetwork, YOLOv8n) {
     // output0 holds box coordinates in pixels (|ref| ~ 638), so the error scales with that range
     double l1 = 0.0, lInf = 0.0;
-    if (target == DNN_TARGET_CUDA && cudaTF32Enabled())
+    if (target == DNN_TARGET_CUDA)
     {
-        lInf = 0.9;  // TF32: measured 0.848
+        useTF32 = false;
+        lInf = 1.2e-3;  // FP32 without TF32: measured 1.04e-3 (sm_120), 8.54e-4 (sm_61)
     }
     else if (target == DNN_TARGET_CUDA_FP16)
     {
@@ -355,6 +359,7 @@ TEST_P(DNNTestNetwork, FastNeuralStyle_eccv16)
     }
     else if (target == DNN_TARGET_CUDA)
     {
+        useTF32 = false;
         l1 = 8e-4;
         lInf = 2e-2;
     }

@@ -591,15 +591,13 @@ public:
         if (backendId == DNN_BACKEND_CUDA) {
             if (inputs.size() != 2 || !explicitEquation || lhs_eq_tokens.size() != 2)
                 return false;
-            // an ellipsis needs the input ranks, so only explicit labels are planned here
-            const String& termA = lhs_eq_tokens[0];
-            const String& termB = lhs_eq_tokens[1];
-            if (termA.find("...") != String::npos || termB.find("...") != String::npos ||
-                rhs_eq.find("...") != String::npos)
-                return false;
+            // the ellipsis is planned as rank 0 here; initCUDA() replans with the real ranks
+            auto labelRank = [](const String& term) {
+                return (int)term.size() - (term.find("...") == String::npos ? 0 : 3);
+            };
             cuda4dnn::EinsumPlan plan;
-            return planEinsumCUDA(lhs_eq_tokens, rhs_eq, MatShape((int)termA.size(), 0),
-                                  MatShape((int)termB.size(), 0), plan);
+            return planEinsumCUDA(lhs_eq_tokens, rhs_eq, MatShape(labelRank(lhs_eq_tokens[0]), 0),
+                                  MatShape(labelRank(lhs_eq_tokens[1]), 0), plan);
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV ||

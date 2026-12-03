@@ -252,6 +252,7 @@ public:
             Mat out = net.forward();
             normAssert(i < forwards ? ref : ref2, out, format("%s, forward #%d", basename.c_str(), i).c_str(), default_l1, default_lInf);
         }
+        expectNoFallbacksFromCUDA(net);
         if (!changeBatch)
             return;
         // a doubled batch resets the recorded graph and re-sizes every dynamic op
@@ -271,6 +272,7 @@ public:
             Mat out = net.forward();
             normAssert(ref3, out, format("%s, doubled batch, forward #%d", basename.c_str(), i).c_str(), default_l1, default_lInf);
         }
+        expectNoFallbacksFromCUDA(net);
     }
 
     // only the CUDA backend records and replays a CUDA Graph, so the other backends skip
@@ -4141,13 +4143,20 @@ TEST_P(Test_ONNX_layers, MatMulNBits) {
 
 // M=1 fuses dequantization into the dot product; the M=3 cases above never reach it.
 TEST_P(Test_ONNX_layers, MatMulNBits_GEMV) {
-    testONNXModels("matmulnbits_gemv", npy, 1e-4, 1e-3);
+    double l1 = 1e-4, lInf = 1e-3;
+    // CUDA FP16 stores outputs up to ~49 in half (step 0.03125): measured L1 4.29e-3, Inf 1.557e-2 (sm_61)
+    if (target == DNN_TARGET_CUDA_FP16)
+    {
+        l1 = 5e-3;
+        lInf = 1.6e-2;
+    }
+    testONNXModels("matmulnbits_gemv", npy, l1, lInf);
     // block narrower than one vector at 512 bits
-    testONNXModels("matmulnbits_gemv_bs16", npy, 1e-4, 1e-3);
+    testONNXModels("matmulnbits_gemv_bs16", npy, l1, lInf);
     // K=130, block_size=32: partial last block
-    testONNXModels("matmulnbits_gemv_partial", npy, 1e-4, 1e-3);
+    testONNXModels("matmulnbits_gemv_partial", npy, l1, lInf);
     // 8 bits: no nibble pairing, stays on the staged kernel
-    testONNXModels("matmulnbits_gemv_8bits", npy, 1e-4, 1e-3);
+    testONNXModels("matmulnbits_gemv_8bits", npy, l1, lInf);
 }
 
 TEST_P(Test_ONNX_layers, MatMulNBits_ZeroPoints) {

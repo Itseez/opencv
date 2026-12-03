@@ -637,7 +637,8 @@ void Net::Impl::finalizeGraph(const Ptr<Graph>& graph, bool useCUDA)
     if (useCUDA && cudaInfo && !cudaFailed) {
         // Shape and the small ops on its values run on the host, so the dynamic ops they size never wait for the device
         static const std::set<std::string> hostShapeOpTypes = {
-            "Shape", "Gather2", "Concat2", "Unsqueeze", "Squeeze", "Slice2", "Cast2", "NaryEltwise", "Not", "Reshape2"
+            "Shape", "Gather2", "Concat2", "Unsqueeze", "Squeeze", "Slice2", "Cast2", "NaryEltwise", "Not", "Reshape2",
+            "Floor"
         };
         std::vector<uchar> hostArg(args.size(), 0);
         std::vector<int> producer(args.size(), -1);
