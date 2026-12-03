@@ -6881,4 +6881,87 @@ TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
     }
 }
 
+TEST(Layer_Test_ScatterND, IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "ScatterND";
+    lp.name = "test_scatternd_bounds";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, -1};
+        int64_t idx64Vals[] = {-3, -1};
+        float updVals[] = {10.f, 20.f, 50.f, 60.f};
+        float expectedVals[] = {10.f, 20.f, 3.f, 4.f, 50.f, 60.f};
+        Mat updates(2, 2, CV_32F, updVals);
+        Mat expected(3, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(2, 1, CV_32S, idx32Vals)
+                                          : Mat(2, 1, CV_64S, idx64Vals);
+            std::vector<Mat> inputs = {data, idx, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    float oneUpdVals[] = {99.f, 88.f};
+    Mat oneUpdate(1, 2, CV_32F, oneUpdVals);
+
+    // Out-of-bounds int64 indices (including modulo wrap-around and 32-bit truncation)
+    const int64_t oob64[] = {
+        3,
+        4,
+        -4,
+        -6,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        Mat idx(1, 1, CV_64S);
+        idx.at<int64_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-bounds int32 indices (including modulo wrap-around)
+    for (int32_t badIdx : {3, 4, -4, -6, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        Mat idx(1, 1, CV_32S);
+        idx.at<int32_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+}
+
 }} // namespace
