@@ -4,7 +4,6 @@
 
 #include "precomp.hpp"
 #include "net_impl.hpp"
-#include <opencv2/core/utils/logger.hpp>
 
 #include <unordered_set>
 
@@ -233,8 +232,8 @@ struct BufferAllocator
         return strm;
     }
 
-    // apply == false: only compute the plan.
-    void assign(bool apply)
+    // Computes the plan; apply() installs it in the net.
+    void assign()
     {
         netimpl->useCounts(usecounts);
         size_t nargs = usecounts.size();
@@ -244,12 +243,12 @@ struct BufferAllocator
         buf_usecounts.clear();
         bufsizes.clear();
         assign(netimpl->mainGraph);
-        if (!apply)
-            return;
+    }
+
+    void apply()
+    {
         netimpl->bufidxs = bufidxs;
-        netimpl->buffers.resize(nbufs);
-        for (int i = 0; i < nbufs; i++)
-            netimpl->buffers[i] = Mat();
+        netimpl->buffers.assign(nbufs, Mat());
     }
 
     void assign(const Ptr<Graph>& graph)
@@ -471,7 +470,8 @@ struct BufferAllocator
 void Net::Impl::assignBuffers()
 {
     BufferAllocator buf_allocator(this);
-    buf_allocator.assign(true);
+    buf_allocator.assign();
+    buf_allocator.apply();
     tempSizeMax.clear();
     tempSizePlanned.clear();
 }
@@ -508,15 +508,14 @@ bool Net::Impl::replanBuffersBySize()
 
     BufferAllocator planner(this);
     planner.argSizes = &tempSizeMax;
-    planner.assign(false);
+    planner.assign();
     const size_t planned = planner.plannedBytes();
     // Re-planning drops the current buffers: only worth it for a real saving.
     if (planned + std::max(current / 4, (size_t)64 << 20) > current)
         return false;
     CV_LOG_INFO(NULL, cv::format("DNN: size-aware buffer plan: %.1f MB -> %.1f MB in %d buffers",
                                  current / 1048576.0, planned / 1048576.0, planner.nbufs));
-    bufidxs = planner.bufidxs;
-    buffers.assign(planner.nbufs, Mat());
+    planner.apply();
     return true;
 }
 
