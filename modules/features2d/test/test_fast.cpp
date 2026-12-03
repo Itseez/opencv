@@ -165,6 +165,34 @@ TEST(Features2d_FAST, noNMS)
     ASSERT_EQ( 0, cvtest::norm(gt_kps, kps, NORM_L2));
 }
 
+TEST(Features2d_FAST, outOfRangeThreshold)
+{
+    Mat img = imread(string(cvtest::TS::ptr()->get_data_path()) + "inpaint/orig.png", cv::IMREAD_GRAYSCALE);
+    ASSERT_FALSE(img.empty());
+
+    const FastFeatureDetector::DetectorType types[] = {
+        FastFeatureDetector::TYPE_5_8, FastFeatureDetector::TYPE_7_12, FastFeatureDetector::TYPE_9_16
+    };
+    const int thresholds[][2] = { {-10, 0}, {-1, 0}, {256, 255}, {300, 255}, {1000, 255} };
+
+    for (size_t t = 0; t < sizeof(types)/sizeof(types[0]); t++)
+    for (int nonmax = 0; nonmax <= 1; nonmax++)
+    for (size_t i = 0; i < sizeof(thresholds)/sizeof(thresholds[0]); i++)
+    {
+        vector<KeyPoint> kpRaw, kpClamped;
+        FAST(img, kpRaw, thresholds[i][0], nonmax != 0, types[t]);
+        FAST(img, kpClamped, thresholds[i][1], nonmax != 0, types[t]);
+
+        ASSERT_EQ(kpClamped.size(), kpRaw.size())
+            << "type=" << types[t] << " nonmax=" << nonmax << " threshold=" << thresholds[i][0];
+        for (size_t k = 0; k < kpRaw.size(); k++)
+        {
+            ASSERT_EQ(kpClamped[k].pt, kpRaw[k].pt) << "k=" << k;
+            ASSERT_EQ(kpClamped[k].response, kpRaw[k].response) << "k=" << k;
+        }
+    }
+}
+
 TEST(Features2d_FAST, invalidDetectorType)
 {
     Mat img = Mat::zeros(16, 16, CV_8UC1);

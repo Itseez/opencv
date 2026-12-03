@@ -53,24 +53,23 @@ namespace cv
 {
 
 template<int patternSize>
-static void FAST_t_stripe(const Mat& img, const int* pixel, int rawThreshold, int threshold,
+static void FAST_t_stripe(const Mat& img, const int* pixel, int threshold,
                           const uchar* shared_threshold_tab, bool nonmax_suppression,
                           int iBeg, int iEnd, std::vector<KeyPoint>& keypoints)
 {
     const int K = patternSize/2, N = patternSize + K + 1;
     int i, j, k;
-    CV_UNUSED(rawThreshold);
 
     uchar threshold_tab[512];
     memcpy(threshold_tab, shared_threshold_tab, sizeof(threshold_tab));
 
 #if CV_SIMD128
     const int quarterPatternSize = patternSize/4;
-    v_uint8x16 delta = v_setall_u8(0x80), t = v_setall_u8((char)rawThreshold), K16 = v_setall_u8((char)K);
+    v_uint8x16 delta = v_setall_u8(0x80), t = v_setall_u8((char)threshold), K16 = v_setall_u8((char)K);
 #if CV_TRY_AVX2
     Ptr<opt_AVX2::FAST_t_patternSize16_AVX2> fast_t_impl_avx2;
     if(CV_CPU_HAS_SUPPORT_AVX2)
-        fast_t_impl_avx2 = opt_AVX2::FAST_t_patternSize16_AVX2::getImpl(img.cols, rawThreshold, nonmax_suppression, pixel);
+        fast_t_impl_avx2 = opt_AVX2::FAST_t_patternSize16_AVX2::getImpl(img.cols, threshold, nonmax_suppression, pixel);
 #endif
 
 #endif
@@ -297,38 +296,6 @@ static void FAST_t_stripe(const Mat& img, const int* pixel, int rawThreshold, in
 }
 
 template<int patternSize>
-class FAST_t_Invoker CV_FINAL : public ParallelLoopBody
-{
-public:
-    FAST_t_Invoker(const Mat& _img, const int* _pixel, int _rawThreshold, int _threshold,
-                   const uchar* _threshold_tab, bool _nonmax, int _iBeg, int _iEnd, int _nstripes,
-                   std::vector<std::vector<KeyPoint> >& _parts)
-        : img(_img), pixel(_pixel), rawThreshold(_rawThreshold), threshold(_threshold),
-          threshold_tab(_threshold_tab), nonmax(_nonmax), iBeg(_iBeg), iEnd(_iEnd),
-          nstripes(_nstripes), parts(_parts) {}
-
-    void operator()(const Range& range) const CV_OVERRIDE
-    {
-        const int64 n = iEnd - iBeg;
-        for (int s = range.start; s < range.end; s++)
-        {
-            const int b = iBeg + (int)((n * s) / nstripes);
-            const int e = iBeg + (int)((n * (s + 1)) / nstripes);
-            FAST_t_stripe<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab, nonmax, b, e, parts[s]);
-        }
-    }
-
-private:
-    const Mat& img;
-    const int* pixel;
-    int rawThreshold, threshold;
-    const uchar* threshold_tab;
-    bool nonmax;
-    int iBeg, iEnd, nstripes;
-    std::vector<std::vector<KeyPoint> >& parts;
-};
-
-template<int patternSize>
 void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool nonmax_suppression)
 {
     Mat img = _img.getMat();
@@ -337,7 +304,6 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
 
     keypoints.clear();
 
-    const int rawThreshold = threshold;
     threshold = std::min(std::max(threshold, 0), 255);
 
     uchar threshold_tab[512];
@@ -357,16 +323,23 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
 
     if (nstripes == 1)
     {
-        FAST_t_stripe<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab, nonmax_suppression,
+        FAST_t_stripe<patternSize>(img, pixel, threshold, threshold_tab, nonmax_suppression,
                                    iBeg, iEnd, keypoints);
         return;
     }
 
     std::vector<std::vector<KeyPoint> > parts(nstripes);
-    parallel_for_(Range(0, nstripes),
-                  FAST_t_Invoker<patternSize>(img, pixel, rawThreshold, threshold, threshold_tab,
-                                              nonmax_suppression, iBeg, iEnd, nstripes, parts),
-                  nstripes);
+    const int64 nrows = iEnd - iBeg;
+    parallel_for_(Range(0, nstripes), [&](const Range& r)
+    {
+        for (int s = r.start; s < r.end; s++)
+        {
+            int b = iBeg + (int)(nrows * s / nstripes);
+            int e = iBeg + (int)(nrows * (s + 1) / nstripes);
+            FAST_t_stripe<patternSize>(img, pixel, threshold, threshold_tab,
+                                       nonmax_suppression, b, e, parts[s]);
+        }
+    }, nstripes);
 
     size_t total = 0;
     for (int s = 0; s < nstripes; s++)
