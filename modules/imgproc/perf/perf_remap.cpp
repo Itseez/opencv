@@ -85,7 +85,7 @@ PERF_TEST_P( TestRemapCubic, TransparentBorder, Values( CV_8UC1, CV_8UC4 ) )
     Mat mapx(size, CV_32F, Scalar(-0.75)), mapy(size, CV_32F, Scalar(5.25));
     const Scalar background(53, 70, 101, 84);
 
-    declare.in(src, mapx, mapy).out(dst).tbb_threads(1);
+    declare.in(src, mapx, mapy).out(dst);
 
     // The output is reused as the background; the cost does not depend on its value.
     dst.setTo(background);

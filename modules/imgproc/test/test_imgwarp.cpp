@@ -1381,6 +1381,41 @@ TEST_P(Imgproc_CubicTransparent, uses_each_destination_pixel)
 INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparent, testing::Combine(
     testing::Values(CV_8U, CV_16U, CV_32F), testing::Values(1, 3, 4)));
 
+typedef testing::TestWithParam<int> Imgproc_CubicTransparentOutside;
+
+TEST_P(Imgproc_CubicTransparentOutside, keeps_fully_outside_pixels)
+{
+    const int cn = GetParam();
+    const int width = 35;
+    const float inf = std::numeric_limits<float>::infinity();
+    const Mat src(8, 8, CV_32FC(cn), Scalar::all(113));
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    Mat dst(1, width, src.type());
+    for (int x = 0; x < width; ++x)
+    {
+        const bool outside = x % 3 == 0;
+        mapx.at<float>(x) = outside ? -10.f : -0.75f;
+        float* pixel = dst.ptr<float>() + x*cn;
+        std::fill(pixel, pixel + cn, outside ? inf : 50.f);
+    }
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+
+    // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
+    const float partial = 50.f*99/128 + 113.f*29/128;
+    for (int x = 0; x < width; ++x)
+        for (int c = 0; c < cn; ++c)
+        {
+            const float value = dst.ptr<float>()[x*cn + c];
+            if (x % 3 == 0)
+                EXPECT_EQ(inf, value) << "x=" << x << " c=" << c;
+            else
+                EXPECT_NEAR(partial, value, 1e-3) << "x=" << x << " c=" << c;
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparentOutside, testing::Values(1, 3, 4));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {

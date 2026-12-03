@@ -8401,7 +8401,16 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
         }
 
-        memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
+        if (borderType == BORDER_TRANSPARENT && code == 0) {
+            // Like bicubicRef, leave pixels whose whole footprint is outside the image untouched.
+            for (int j = 0; j < dlen; j++) {
+                if ((unsigned)(tl_x[j] + 4) < (unsigned)(size.width + 4) &&
+                    (unsigned)(tl_y[j] + 4) < (unsigned)(size.height + 4))
+                    memcpy(dst + j*NCHANNELS, outbuf + j*NCHANNELS, BPP);
+            }
+        } else {
+            memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
+        }
     }
 }
 #endif
