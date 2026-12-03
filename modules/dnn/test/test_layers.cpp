@@ -1776,8 +1776,8 @@ struct Layer_Test_Scale_Inner1 : public testing::TestWithParam<tuple<Backend, Ta
         DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
 
         const std::vector<MatShape> shapes = {
-            MatShape{4, 256}, MatShape{4, 132}, MatShape{4, 66},
-            MatShape{4, 35}, MatShape{4, 12}, MatShape{2, 32, 8, 8}
+            MatShape{4, 256}, MatShape{19, 132}, MatShape{1, 1024},
+            MatShape{4, 66}, MatShape{4, 35}, MatShape{4, 12}, MatShape{2, 32, 8, 8}
         };
         for (const MatShape& shp : shapes)
         {
@@ -3406,6 +3406,11 @@ TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_1d_aligned)
     test_bcast_vec(MatShape{64}, MatShape{1});
 }
 
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_3d_mixed_aligned)
+{
+    test_bcast_vec(MatShape{2, 5, 1}, MatShape{1, 5, 64});
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_NaryEltwise_BcastVec, dnnBackendsAndTargets());
 
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_Resize;
@@ -3951,6 +3956,11 @@ TEST_P(Layer_Test_Permute, transpose_2d)
 TEST_P(Layer_Test_Permute, transpose_3d_batched)
 {
     test_permute(MatShape{12, 65, 37}, {0, 2, 1});
+}
+
+TEST_P(Layer_Test_Permute, permute_3d_last_axis)
+{
+    test_permute(MatShape{3, 5, 7}, {2, 1, 0});
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Permute, dnnBackendsAndTargets());

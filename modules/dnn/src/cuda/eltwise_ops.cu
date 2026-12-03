@@ -73,39 +73,27 @@ namespace raw {
                 if (!y_bcast[j])
                     y_index += static_cast<index_type>(coord) * y_strides[j];
             }
-            vec_t res;
-            if (!xb_last && !yb_last) {
-                const auto* x_v = reinterpret_cast<const vec_t*>(x);
-                const auto* y_v = reinterpret_cast<const vec_t*>(y);
-                vec_t vx, vy;
-                v_load(vx, x_v[x_index + rem]);
-                v_load(vy, y_v[y_index + rem]);
+            vec_t vx, vy;
+            if (xb_last) {
+                const T sx = x[x_index];
 #pragma unroll
                 for (int k = 0; k < static_cast<int>(V); ++k)
-                    res.data[k] = eltwise_op(vx.data[k], vy.data[k]);
-            } else if (!xb_last && yb_last) {
-                const auto* x_v = reinterpret_cast<const vec_t*>(x);
-                vec_t vx;
-                v_load(vx, x_v[x_index + rem]);
+                    vx.data[k] = sx;
+            } else {
+                v_load(vx, reinterpret_cast<const vec_t*>(x)[x_index + rem]);
+            }
+            if (yb_last) {
                 const T sy = y[y_index];
 #pragma unroll
                 for (int k = 0; k < static_cast<int>(V); ++k)
-                    res.data[k] = eltwise_op(vx.data[k], sy);
-            } else if (xb_last && !yb_last) {
-                const auto* y_v = reinterpret_cast<const vec_t*>(y);
-                const T sx = x[x_index];
-                vec_t vy;
-                v_load(vy, y_v[y_index + rem]);
-#pragma unroll
-                for (int k = 0; k < static_cast<int>(V); ++k)
-                    res.data[k] = eltwise_op(sx, vy.data[k]);
+                    vy.data[k] = sy;
             } else {
-                const T v = eltwise_op(x[x_index], y[y_index]);
-#pragma unroll
-                for (int k = 0; k < static_cast<int>(V); ++k)
-                    res.data[k] = v;
+                v_load(vy, reinterpret_cast<const vec_t*>(y)[y_index + rem]);
             }
-            v_store(out_v[i], res);
+#pragma unroll
+            for (int k = 0; k < static_cast<int>(V); ++k)
+                vx.data[k] = eltwise_op(vx.data[k], vy.data[k]);
+            v_store(out_v[i], vx);
         }
     }
 }

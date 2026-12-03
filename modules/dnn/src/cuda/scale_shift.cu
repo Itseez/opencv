@@ -91,7 +91,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             static_assert(HasWeights || HasBias, "scale_shift_inner1_vec requires weights or bias");
             using vector_type = get_vector_type_t<T, N>;
             const int vc = blockIdx.x * blockDim.x + threadIdx.x;
-            if (vc >= cols_vec)
+            const int r0 = blockIdx.y * blockDim.y + threadIdx.y;
+            if (vc >= cols_vec || r0 >= rows)
                 return;
             vector_type wv, bv;
             if (HasWeights)
@@ -100,7 +101,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 v_load(bv, reinterpret_cast<const vector_type*>(bias)[vc]);
             const auto* in_v = reinterpret_cast<const vector_type*>(input);
             auto* out_v = reinterpret_cast<vector_type*>(output);
-            for (int r = blockIdx.y; r < rows; r += gridDim.y) {
+            const int row_stride = static_cast<int>(gridDim.y * blockDim.y);
+            for (int r = r0; r < rows; r += row_stride) {
                 const int idx = r * cols_vec + vc;
                 vector_type vec;
                 v_load(vec, in_v[idx]);
@@ -124,9 +126,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         const std::size_t rows = output.size() / cols;
         const std::size_t cols_v = cols / N;
         constexpr unsigned int BLOCK = 256;
-        const dim3 grid(static_cast<unsigned int>((cols_v + BLOCK - 1) / BLOCK),
-                        static_cast<unsigned int>(std::min<std::size_t>(rows, 65535)));
-        const dim3 block(BLOCK);
+        unsigned int bx = 32;
+        while (bx < BLOCK && bx < cols_v && rows <= BLOCK / (bx << 1))
+            bx <<= 1;
+        const unsigned int by = static_cast<unsigned int>(std::min<std::size_t>(BLOCK / bx, rows));
+        const dim3 block(bx, by);
+        const dim3 grid(static_cast<unsigned int>((cols_v + bx - 1) / bx),
+                        static_cast<unsigned int>(std::min<std::size_t>((rows + by - 1) / by, 65535)));
         auto policy = execution_policy(grid, block, stream);
         auto kernel = raw::scale_shift_inner1_vec<T, N, HasWeights, HasBias>;
         launch_kernel(kernel, policy,
@@ -195,6 +201,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(is_shape_same(input, output));
         CV_Assert(inner_size > 0);
         CV_Assert(output.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
+        if (output.size() == 0)
+            return;
 
         if (try_launch_scale_shift_inner1<T, HasWeights, HasBias>(stream, output, input, inner_size, weights, bias))
             return;
