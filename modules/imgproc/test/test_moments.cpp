@@ -504,6 +504,40 @@ TEST_P(Imgproc_Moments_ThreadInvariance, bitexact_1080p)
     };
 #undef MOMENTS_FIELD
 
+    Moments ref;
+    {
+        const int TILE = 32;
+        for (int y = 0; y < img.rows; y += TILE)
+        {
+            for (int x = 0; x < img.cols; x += TILE)
+            {
+                const Rect r(x, y, std::min(TILE, img.cols - x), std::min(TILE, img.rows - y));
+                const Moments t = moments(img(r), binary);
+                const double mom[10] = { t.m00, t.m10, t.m01, t.m20, t.m11, t.m02, t.m30, t.m21, t.m12, t.m03 };
+                const double xm = x * mom[0], ym = y * mom[0];
+                ref.m00 += mom[0];
+                ref.m10 += mom[1] + xm;
+                ref.m01 += mom[2] + ym;
+                ref.m20 += mom[3] + x * (mom[1] * 2 + xm);
+                ref.m11 += mom[4] + x * (mom[2] + ym) + y * mom[1];
+                ref.m02 += mom[5] + y * (mom[2] * 2 + ym);
+                ref.m30 += mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
+                ref.m21 += mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
+                ref.m12 += mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
+                ref.m03 += mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
+            }
+        }
+    }
+
+    for (int k = 0; k < 10; k++)
+    {
+        const Field& f = fields[k];
+        const double a = ref.*(f.ptr), b = single.*(f.ptr);
+        EXPECT_EQ(0, memcmp(&a, &b, sizeof(double)))
+            << f.name << ": serial tile reference = " << cv::format("%.17g", a)
+            << ", 1 thread = " << cv::format("%.17g", b);
+    }
+
     threadsGuard.set(threads);
     for (int iter = 0; iter < 3; iter++)
     {

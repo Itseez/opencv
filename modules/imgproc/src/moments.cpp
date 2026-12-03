@@ -565,8 +565,9 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 
     Mat src0(mat);
 
+    const int xtiles = (size.width + TILE_SIZE - 1) / TILE_SIZE;
     const int ytiles = (size.height + TILE_SIZE - 1) / TILE_SIZE;
-    std::vector<double> rowMoments((size_t)ytiles * 10, 0.0);
+    std::vector<double> tileMoments((size_t)ytiles * xtiles * 10);
 
     parallel_for_(Range(0, ytiles), [&](const Range& range)
     {
@@ -578,9 +579,9 @@ cv::Moments cv::moments( InputArray _src, bool binary )
             Size tileSize;
             tileSize.height = std::min(TILE_SIZE, size.height - y);
 
-            double rmom[10] = {0,0,0,0,0,0,0,0,0,0};
+            double* tmom = &tileMoments[(size_t)ty * xtiles * 10];
 
-            for( int x = 0; x < size.width; x += TILE_SIZE )
+            for( int x = 0; x < size.width; x += TILE_SIZE, tmom += 10 )
             {
                 tileSize.width = std::min(TILE_SIZE, size.width - x);
                 Mat src(src0, cv::Rect(x, y, tileSize.width, tileSize.height));
@@ -604,56 +605,48 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 
                 double xm = x * mom[0], ym = y * mom[0];
 
-                // accumulate moments computed in each tile
+                // contribution of the tile to the moments of the whole image
 
-                // + m00 ( = m00' )
-                rmom[0] += mom[0];
+                // m00'
+                tmom[0] = mom[0];
 
-                // + m10 ( = m10' + x*m00' )
-                rmom[1] += mom[1] + xm;
+                // m10' + x*m00'
+                tmom[1] = mom[1] + xm;
 
-                // + m01 ( = m01' + y*m00' )
-                rmom[2] += mom[2] + ym;
+                // m01' + y*m00'
+                tmom[2] = mom[2] + ym;
 
-                // + m20 ( = m20' + 2*x*m10' + x*x*m00' )
-                rmom[3] += mom[3] + x * (mom[1] * 2 + xm);
+                // m20' + 2*x*m10' + x*x*m00'
+                tmom[3] = mom[3] + x * (mom[1] * 2 + xm);
 
-                // + m11 ( = m11' + x*m01' + y*m10' + x*y*m00' )
-                rmom[4] += mom[4] + x * (mom[2] + ym) + y * mom[1];
+                // m11' + x*m01' + y*m10' + x*y*m00'
+                tmom[4] = mom[4] + x * (mom[2] + ym) + y * mom[1];
 
-                // + m02 ( = m02' + 2*y*m01' + y*y*m00' )
-                rmom[5] += mom[5] + y * (mom[2] * 2 + ym);
+                // m02' + 2*y*m01' + y*y*m00'
+                tmom[5] = mom[5] + y * (mom[2] * 2 + ym);
 
-                // + m30 ( = m30' + 3*x*m20' + 3*x*x*m10' + x*x*x*m00' )
-                rmom[6] += mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
+                // m30' + 3*x*m20' + 3*x*x*m10' + x*x*x*m00'
+                tmom[6] = mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
 
-                // + m21 ( = m21' + x*(2*m11' + 2*y*m10' + x*m01' + x*y*m00') + y*m20')
-                rmom[7] += mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
+                // m21' + x*(2*m11' + 2*y*m10' + x*m01' + x*y*m00') + y*m20'
+                tmom[7] = mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
 
-                // + m12 ( = m12' + y*(2*m11' + 2*x*m01' + y*m10' + x*y*m00') + x*m02')
-                rmom[8] += mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
+                // m12' + y*(2*m11' + 2*x*m01' + y*m10' + x*y*m00') + x*m02'
+                tmom[8] = mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
 
-                // + m03 ( = m03' + 3*y*m02' + 3*y*y*m01' + y*y*y*m00' )
-                rmom[9] += mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
+                // m03' + 3*y*m02' + 3*y*y*m01' + y*y*y*m00'
+                tmom[9] = mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
             }
-
-            double* dstRow = &rowMoments[(size_t)ty * 10];
-            for( int k = 0; k < 10; k++ )
-                dstRow[k] = rmom[k];
         }
     }, (size.width * (double)size.height) / (double)(1 << 16));
 
-    double M[10] = {0,0,0,0,0,0,0,0,0,0};
-    for( int ty = 0; ty < ytiles; ty++ )
+    const double* tmom = tileMoments.data();
+    for( size_t t = 0; t < (size_t)ytiles * xtiles; t++, tmom += 10 )
     {
-        const double* rm = &rowMoments[(size_t)ty * 10];
-        for( int k = 0; k < 10; k++ )
-            M[k] += rm[k];
+        m.m00 += tmom[0]; m.m10 += tmom[1]; m.m01 += tmom[2];
+        m.m20 += tmom[3]; m.m11 += tmom[4]; m.m02 += tmom[5];
+        m.m30 += tmom[6]; m.m21 += tmom[7]; m.m12 += tmom[8]; m.m03 += tmom[9];
     }
-
-    m.m00 = M[0]; m.m10 = M[1]; m.m01 = M[2];
-    m.m20 = M[3]; m.m11 = M[4]; m.m02 = M[5];
-    m.m30 = M[6]; m.m21 = M[7]; m.m12 = M[8]; m.m03 = M[9];
 
     completeMomentState( &m );
     return m;
