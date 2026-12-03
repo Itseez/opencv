@@ -1194,8 +1194,17 @@ TEST(CV_ArucoDetectionCellRatioDict, invalidInput) {
                  cv::Exception);
     aruco::Dictionary dict(aruco::Dictionary::getRatioListFromCellRatios(Mat(4, 4, CV_8UC1, Scalar(100))),
                            4, 0, aruco::DICT_ENCODING_CELL_RATIO);
-    dict.bytesList = Mat(1, 16, CV_32FC4, Scalar::all(0));
-    EXPECT_THROW(dict.getMarkerBits(0), cv::Exception);
+    const Mat observed(4, 4, CV_32FC1, Scalar(0));
+    int id = -1, rotation = -1;
+    for (const Mat& invalidRow : {Mat(1, 16, CV_32FC4, Scalar::all(0)), Mat(1, 17, CV_8UC4, Scalar::all(0))}) {
+        SCOPED_TRACE(cv::format("cols=%d type=%d", invalidRow.cols, invalidRow.type()));
+        dict.bytesList = invalidRow;
+        EXPECT_THROW(dict.getMarkerBits(0), cv::Exception);
+        EXPECT_THROW(dict.identify(observed, id, rotation, 0., 0.f), cv::Exception);
+        EXPECT_THROW(dict.getDistanceToId(observed, 0, true, 0.f), cv::Exception);
+    }
+    dict.bytesList.release();
+    EXPECT_FALSE(dict.identify(observed, id, rotation, 0., 0.f));
 
     // cell ratios are percentages
     EXPECT_THROW(aruco::Dictionary::getRatioListFromCellRatios(Mat(4, 4, CV_8UC1, Scalar(101))), cv::Exception);
@@ -1899,6 +1908,28 @@ TEST(ArucoDictionary, getByteListFromBits_invalid)
 
     Mat non8u(4, 4, CV_32F, Scalar(0));
     EXPECT_THROW(aruco::Dictionary::getByteListFromBits(non8u), cv::Exception);
+}
+
+TEST(ArucoDictionary, binaryScoringInvalidInput)
+{
+    aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
+    // A 3x3 candidate and a 4x4 marker both pack into two bytes per rotation.
+    EXPECT_THROW(dict.getDistanceToId(Mat::zeros(3, 3, CV_8U), 0), cv::Exception);
+
+    const Mat bits = Mat::zeros(4, 4, CV_8U), ratios = Mat::zeros(4, 4, CV_32F);
+    int id = -1, rotation = -1;
+    const Mat shortRow = Mat(1, 2, CV_8UC4, Scalar::all(0)).col(0);
+    for (const Mat& invalidRow : {Mat(1, 2, CV_32FC4, Scalar::all(0)), shortRow}) {
+        SCOPED_TRACE(cv::format("cols=%d type=%d", invalidRow.cols, invalidRow.type()));
+        EXPECT_THROW(aruco::Dictionary(invalidRow, 4), cv::Exception);
+        dict.bytesList = invalidRow;
+        EXPECT_THROW(dict.identify(bits, id, rotation, 0.), cv::Exception);
+        EXPECT_THROW(dict.identify(ratios, id, rotation, 0., 0.f), cv::Exception);
+        EXPECT_THROW(dict.getDistanceToId(bits, 0), cv::Exception);
+        EXPECT_THROW(dict.getDistanceToId(ratios, 0, true, 0.f), cv::Exception);
+    }
+    dict.bytesList.release();
+    EXPECT_FALSE(dict.identify(ratios, id, rotation, 0., 0.f));
 }
 
 }} // namespace
