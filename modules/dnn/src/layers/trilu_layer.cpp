@@ -30,11 +30,19 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
             if (inputs[0].empty())
                 return;
 
-            int k = inputs.size() > 1 ? inputs[1].at<int64>(0,0) : 0;
             const auto shape_input = shape(inputs[0]);
             const int cdims = std::max(int(shape_input.size()) - 2, 0);
             const int w = inputs[0].size[shape_input.size() - 1];
             const int h = shape_input.size() >= 2 ? inputs[0].size[shape_input.size() - 2] : 1;
+
+            int64_t kRaw = 0;
+            if (inputs.size() > 1)
+            {
+                CV_CheckTypeEQ(inputs[1].type(), CV_64S, "Trilu: k must be int64");
+                CV_CheckEQ(inputs[1].total(), (size_t)1, "Trilu: k must be a scalar");
+                kRaw = *inputs[1].ptr<int64_t>();
+            }
+            const int64_t k = std::max<int64_t>(std::min<int64_t>(kRaw, (int64_t)w), -(int64_t)h);
 
             int loops = 1;
             for (int i = 0; i < cdims; ++i)
@@ -45,14 +53,13 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
             auto fn = [&](const Range &r) {
                 for (int i = r.start; i < r.end; i++) {
                     for(int l=0; l < h; l+=1) {
-                        int cmin = upperTri ? 0 : (l + k + 1);
-                        cmin = std::max(cmin, 0);
-                        const int cmax = upperTri ? std::min(l + k -1, w-1) : w-1;
-                        const int num_zeros = cmax - cmin + 1;
+                        const int64_t cmin = upperTri ? 0 : std::max<int64_t>((int64_t)l + k + 1, 0);
+                        const int64_t cmax = upperTri ? std::min<int64_t>((int64_t)l + k - 1, (int64_t)w - 1) : (int64_t)w - 1;
+                        const int64_t num_zeros = cmax - cmin + 1;
                         if (cmin < w && num_zeros > 0)
                         {
-                            size_t offset = (static_cast<size_t>(w) * h * i + (static_cast<size_t>(w) * l + cmin)) * elemSize;
-                            std::memset(dst + offset, 0, elemSize * num_zeros);
+                            size_t offset = (static_cast<size_t>(w) * h * i + (static_cast<size_t>(w) * l + static_cast<size_t>(cmin))) * elemSize;
+                            std::memset(dst + offset, 0, elemSize * static_cast<size_t>(num_zeros));
                         }
                     }
                 }
