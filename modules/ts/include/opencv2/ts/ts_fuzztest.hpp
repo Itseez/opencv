@@ -83,20 +83,6 @@ inline auto Arbitrary2DMat() {
         depth, channels, ratio, bytes, special_mode);
 }
 
-// Creates an arbitrary Matx according to the input types.
-template <typename T, int rows, int cols>
-inline auto ArbitraryMatx() {
-    auto bytes = fuzztest::Arbitrary<std::vector<T>>().WithSize(rows * cols);
-
-    return fuzztest::Map(
-        [](const std::vector<T>& bytes) {
-            cv::Matx<T, rows, cols> mat(const_cast<T*>(bytes.data()));
-            // A clone is automatically done (no internal pointer in Matx).
-            return mat;
-        },
-        bytes);
-}
-
 // Domain of arbitrary cv::Scalar
 inline auto ArbitraryScalar() {
     return fuzztest::Map(
@@ -296,10 +282,7 @@ template <typename T, int cn>
 inline auto ArbitraryVec() {
     return fuzztest::Map(
         [](const std::vector<T>& values) {
-            cv::Vec<T, cn> v;
-            for (int i = 0; i < cn; ++i)
-                v[i] = values[i];
-            return v;
+            return cv::Vec<T, cn>(values.data());
         },
         fuzztest::Arbitrary<std::vector<T>>().WithSize(cn));
 }

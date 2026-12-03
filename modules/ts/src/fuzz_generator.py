@@ -81,6 +81,32 @@ TYPE_SPECS = {
     "AlgorithmHint": ("cv::AlgorithmHint", "fuzztest::ElementOf<cv::AlgorithmHint>({cv::ALGO_HINT_DEFAULT, cv::ALGO_HINT_ACCURATE, cv::ALGO_HINT_APPROX})"),
 }
 
+# Bound size-, count-, and iteration-like integer arguments by name to avoid
+# multi-GB OOMs or runaway loops (e.g. getGaussianKernel's ksize or
+# copyMakeBorder's borders) while keeping flags such as CALIB_USE_LU unbounded.
+BOUNDED_INT_DOMAINS = {
+    "int": "fuzztest::InRange(-1, 1024)",
+    "int32_t": "fuzztest::InRange(-1, 1024)",
+    "int64": "fuzztest::InRange<int64_t>(-1, 1024)",
+    "int64_t": "fuzztest::InRange<int64_t>(-1, 1024)",
+    "size_t": "fuzztest::InRange<size_t>(0, 1024)",
+}
+
+SIZE_LIKE_ARG_RE = re.compile(
+    r"(?:"
+    r"size|width|height|length|radius|thickness|rows|cols"
+    r"|level|iter|count|attempts|disparities|bins|samples|history"
+    r"|corners|components|features|layers|neighbor|nsides|max_?depth|lines_max|top_k|poly_?n"
+    r")|^(?:top|bottom|left|right|nx|ny|d|k|len)$",
+    re.IGNORECASE,
+)
+
+
+def domain_for_arg(ctype, arg_name):
+    if ctype in BOUNDED_INT_DOMAINS and SIZE_LIKE_ARG_RE.search(arg_name):
+        return BOUNDED_INT_DOMAINS[ctype]
+    return TYPE_SPECS[ctype][1]
+
 # Process-wide state setters and functions with filesystem/GUI side effects
 # that are not tagged with /PATH by hdr_parser.
 SKIP_FUNCTIONS = {
@@ -293,7 +319,8 @@ def main():
             ctype = clean_type(raw_type)
 
             if ctype in TYPE_SPECS:
-                cpp_type, domain_expr = TYPE_SPECS[ctype]
+                cpp_type = TYPE_SPECS[ctype][0]
+                domain_expr = domain_for_arg(ctype, arg_name)
                 domains.append(domain_expr)
                 param_decls.append(f"{cpp_type} {arg_name}")
                 call_args.append(arg_name)
