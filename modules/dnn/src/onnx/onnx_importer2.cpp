@@ -3552,7 +3552,7 @@ void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_o
 
 // Operator spec: https://github.com/microsoft/onnxruntime/blob/main/docs/ContribOperators.md#com.microsoft.RotaryEmbedding
 // Inputs are (input, position_ids, cos_cache, sin_cache); the layer takes ONNX-23's order with
-// position_ids last. onnxruntime ignores 'scale', so it is dropped.
+// position_ids last. onnxruntime ignores 'scale', and so does the layer.
 void ONNXImporter2::parseRotaryEmbeddingMS(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
     CV_CheckEQ(node_proto.input_size(), 4, "com.microsoft RotaryEmbedding: expected 4 inputs");
     for (int i = 0; i < 4; i++)
@@ -3560,11 +3560,9 @@ void ONNXImporter2::parseRotaryEmbeddingMS(LayerParams& params, const opencv_onn
                      "com.microsoft RotaryEmbedding: input, position_ids, cos_cache and sin_cache are required");
     CV_CheckEQ(params.get<int>("is_packed_batching", 0), 0,
                "com.microsoft RotaryEmbedding: is_packed_batching is not supported");
-    params.erase("is_packed_batching");
-    params.erase("scale");
 
     node_inputs = {node_inputs[0], node_inputs[2], node_inputs[3], node_inputs[1]};
-    parseRotaryEmbedding(params, node_proto);
+    addLayer(params, node_proto, 4);
 }
 
 // SkipSimplifiedLayerNormalization = RMSNorm(input + skip [+ bias]) * gamma, decomposed here.
