@@ -220,6 +220,9 @@ bool Dictionary::readDictionary(const cv::FileNode& fn) {
     readParameter("maxCorrectionBits", _maxCorrectionBits, fn);
 
     if (_dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        const int64 totalCells = static_cast<int64>(_markerSize) * _markerSize;
+        if (totalCells > INT_MAX)
+            return false;
         // markers are stored as the list of their cell ratios in percent, only the 0 deg rotation
         Mat ratioList(0, 0, CV_8UC4), cellRatios;
         std::vector<int> markerValues;
@@ -228,8 +231,7 @@ bool Dictionary::readDictionary(const cv::FileNode& fn) {
             ostr << i;
             if (!readParameter("marker_" + ostr.str(), markerValues, fn))
                 return false;
-            // size_t product: a huge markersize must not overflow, nor allocate before this check
-            if (markerValues.size() != (size_t)_markerSize * _markerSize)
+            if (markerValues.size() != static_cast<size_t>(totalCells))
                 return false;
             cellRatios.create(_markerSize, _markerSize, CV_8UC1);
             for (int j = 0; j < (int)markerValues.size(); j++) {
