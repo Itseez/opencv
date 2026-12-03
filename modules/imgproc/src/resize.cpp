@@ -2559,6 +2559,7 @@ static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth
 
 static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
 {
+    CV_UNUSED(cn);
     const int width = p.width;
     const int* idx = p.idx.data();
     const float* w = p.w.data();
