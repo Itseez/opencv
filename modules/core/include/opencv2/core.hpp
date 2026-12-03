@@ -257,8 +257,9 @@ CV_EXPORTS_W void copyMakeBorder(InputArray src, OutputArray dst,
 
 /** @brief Copies an image and fills its constant border with one value per channel.
 
-The source ROI and destination follow the same rules as in #copyMakeBorder. This function
-uses the CPU path.
+The source ROI and destination follow the same rules as in #copyMakeBorder. With up to four
+channels, except for CV_64S and CV_64U sources, the values are passed to #copyMakeBorder as a
+Scalar, so its OpenCL and IPP paths apply. Otherwise the border is filled on the CPU.
 
 @param src Source image.
 @param dst Destination image of the same type as src and of size

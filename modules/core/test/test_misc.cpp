@@ -413,6 +413,20 @@ TEST(Core_CopyMakeBorder, with_values_keeps_center_in_place)
     EXPECT_EQ(0., cv::norm(dst, expected, NORM_INF));
 }
 
+TEST(Core_CopyMakeBorder, with_values_keeps_64bit_integers_exact)
+{
+    const int64_t big = (int64_t(1) << 53) + 1;  // not representable as double
+    const Mat_<int64_t> values({1, 3}, {big, -big, 7});
+    Mat src(2, 2, CV_64SC3, Scalar::all(0)), dst;
+
+    copyMakeBorderWithBorderValues(src, dst, 1, 0, 0, 0, BORDER_CONSTANT, values);
+    ASSERT_EQ(CV_64SC3, dst.type());
+    const int64_t* corner = dst.ptr<int64_t>(0);
+    EXPECT_EQ(big, corner[0]);
+    EXPECT_EQ(-big, corner[1]);
+    EXPECT_EQ(7, corner[2]);
+}
+
 TEST(Core_CopyMakeBorder, with_values_validates_vector_and_mode)
 {
     Mat src(2, 3, CV_8UC(9)), dst;

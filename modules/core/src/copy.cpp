@@ -1315,10 +1315,12 @@ void cv::copyMakeBorderWithBorderValues(InputArray _src, OutputArray _dst,
     CV_CheckEQ(borderType & ~BORDER_ISOLATED, (int)BORDER_CONSTANT, "Per-channel border values require BORDER_CONSTANT");
     Mat values = _borderValues.getMat();
     int cn = _src.channels();
+    int depth = _src.depth();
     CV_Assert(values.dims >= 1 && values.dims <= 2);
     CV_CheckEQ(values.checkVector(1, -1, false), cn, "The number of border values must equal the number of source channels");
 
-    if (cn <= 4)
+    // Scalar holds doubles, which cannot represent every 64-bit integer.
+    if (cn <= 4 && depth != CV_64S && depth != CV_64U)
     {
         Mat scalarValues;
         values.convertTo(scalarValues, CV_64F);
