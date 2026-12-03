@@ -7,8 +7,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <memory>
-#include <new>
 
 namespace cv { namespace rvv_hal { namespace core {
 
@@ -170,14 +168,16 @@ static void func(const uchar* src, size_t src_step, int width, int height, \
                               uchar* dst, size_t dst_step, int angle) \
 { \
     const bool clockwise = angle == 90; \
-    const size_t src_stride = src_step / sizeof(T); \
-    const ptrdiff_t dst_stride = clockwise ? static_cast<ptrdiff_t>(dst_step) \
-                                           : -static_cast<ptrdiff_t>(dst_step); \
+    const int first_src_row = clockwise ? 3 : 0; \
+    const size_t dst_row_offset = clockwise ? 0 : (width - 1) * dst_step; \
+    const ptrdiff_t src_stride = static_cast<ptrdiff_t>(src_step / sizeof(T)) * (clockwise ? -1 : 1); \
+    const ptrdiff_t dst_stride = static_cast<ptrdiff_t>(dst_step) * (clockwise ? 1 : -1); \
     int y = 0; \
     for (; y <= height - 4; y += 4) \
     { \
-        const auto* in = reinterpret_cast<const T*>(src + y * src_step); \
+        const auto* in = reinterpret_cast<const T*>(src + (y + first_src_row) * src_step); \
         const int column = clockwise ? height - y - 4 : y; \
+        uchar* out = dst + dst_row_offset + column * sizeof(T); \
         for (int x = 0; x < width; ) \
         { \
             const size_t vl = __riscv_vsetvl_e##bits##m2(width - x); \
@@ -186,17 +186,9 @@ static void func(const uchar* src, size_t src_step, int width, int height, \
             const auto v2 = __riscv_vle##bits##_v_##suffix##m2(in + 2 * src_stride + x, vl); \
             const auto v3 = __riscv_vle##bits##_v_##suffix##m2(in + 3 * src_stride + x, vl); \
             vuint##bits##m2x4_t v; \
-            if (clockwise) \
-            { \
-                v = __riscv_vcreate_v_##suffix##m2x4(v3, v2, v1, v0); \
-            } \
-            else \
-            { \
-                v = __riscv_vcreate_v_##suffix##m2x4(v0, v1, v2, v3); \
-            } \
-            const int row = clockwise ? x : width - 1 - x; \
-            auto* out = reinterpret_cast<T*>(dst + row * dst_step) + column; \
-            __riscv_vssseg4e##bits(out, dst_stride, v, vl); \
+            v = __riscv_vcreate_v_##suffix##m2x4(v0, v1, v2, v3); \
+            auto* out_x = reinterpret_cast<T*>(out + x * dst_stride); \
+            __riscv_vssseg4e##bits(out_x, dst_stride, v, vl); \
             x += static_cast<int>(vl); \
         } \
     } \
@@ -281,16 +273,13 @@ static void rotate90_64uC2(const uchar* src_data, size_t src_step, int src_width
 using RotateFunc = void (*)(const uchar*, size_t, int, int, uchar*, size_t, int);
 
 template<size_t ElementSize, int TileWidth, int TileHeight, int Padding, RotateFunc Kernel, bool CompactTail = false>
-static bool rotate90Tiled(const uchar* src, size_t src_step, int width, int height,
+static void rotate90Tiled(const uchar* src, size_t src_step, int width, int height,
                           uchar* dst, size_t dst_step, int angle)
 {
     const size_t alignment = 64;
     const size_t max_scratch_step = (TileHeight + Padding) * ElementSize;
-    std::unique_ptr<uchar[]> storage(new (std::nothrow) uchar[TileWidth * max_scratch_step + alignment - 1]);
-    if (!storage)
-        return false;
-    uchar* scratch = storage.get();
-    scratch += (alignment - reinterpret_cast<uintptr_t>(scratch) % alignment) % alignment;
+    cv::AutoBuffer<uchar> storage(TileWidth * max_scratch_step + alignment - 1);
+    uchar* scratch = cv::alignPtr(storage.data(), alignment);
 
     // Keep strided stores inside a small buffer, then copy contiguous runs
     // of pixels into the corresponding rows of the final image.
@@ -313,7 +302,6 @@ static bool rotate90Tiled(const uchar* src, size_t src_step, int width, int heig
         }
         y += block_height;
     }
-    return true;
 }
 
 static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_step,
@@ -333,31 +321,40 @@ static bool rotate90TiledC1C2(size_t element_size, const uchar* src, size_t src_
     switch (element_size)
     {
     case 1:
-        return width >= height && height >= 768 && area >= 1920 * 1080 &&
-               rotate90Tiled<1, 256, 256, 1, rotate90_8u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        if (width < height || height < 768 || area < 1920 * 1080)
+            return false;
+        rotate90Tiled<1, 256, 256, 1, rotate90_8u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
     case 2:
-        return area >= 1024 * 1024 &&
-               rotate90Tiled<2, 128, 128, 1, rotate90_16u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        if (area < 1024 * 1024)
+            return false;
+        rotate90Tiled<2, 128, 128, 1, rotate90_16u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
     case 4:
-        return area >= 640 * 480 &&
-               rotate90Tiled<4, 128, 64, 0, rotate90_32u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        if (area < 640 * 480)
+            return false;
+        rotate90Tiled<4, 128, 64, 0, rotate90_32u_tile>(src, src_step, width, height, dst, dst_step, angle);
+        break;
     case 16:
-        return area >= 640 * 480 &&
-               rotate90Tiled<16, 64, 32, 1, rotate90_64uC2>(src, src_step, width, height, dst, dst_step, angle);
+        if (area < 640 * 480)
+            return false;
+        rotate90Tiled<16, 64, 32, 1, rotate90_64uC2>(src, src_step, width, height, dst, dst_step, angle);
+        break;
     default:
         return false;
     }
+    return true;
 }
 
 template<size_t ElementSize, int TileWidth, int TileHeight, uint64_t MinArea, RotateFunc Kernel>
 static void rotate90C3(const uchar* src, size_t src_step, int width, int height,
                        uchar* dst, size_t dst_step, int angle)
 {
-    if (width >= 256 && height >= 256 && static_cast<uint64_t>(width) * height >= MinArea &&
+    if (width >= 256 && height >= 256 && static_cast<uint64_t>(width) * height >= MinArea)
         rotate90Tiled<ElementSize, TileWidth, TileHeight, 1, Kernel, true>(
-            src, src_step, width, height, dst, dst_step, angle))
-        return;
-    Kernel(src, src_step, width, height, dst, dst_step, angle);
+            src, src_step, width, height, dst, dst_step, angle);
+    else
+        Kernel(src, src_step, width, height, dst, dst_step, angle);
 }
 
 } // namespace
