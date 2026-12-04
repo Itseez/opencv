@@ -3618,7 +3618,19 @@ bool CvVideoWriter_FFMPEG::open( const char * filename, int fourcc,
         context->bit_rate = (int) lbit_rate;
 
         /* open the codec */
-        err = !encode_video ? 0 : avcodec_open2(context, codec, NULL);
+        if (!encode_video)
+        {
+            err = 0;
+        }
+        else
+        {
+            AVDictionary *codec_dict = NULL;
+            if (dict != NULL)
+                av_dict_copy(&codec_dict, dict, 0);
+            err = avcodec_open2(context, codec, dict != NULL ? &codec_dict : NULL);
+            if (codec_dict != NULL)
+                av_dict_free(&codec_dict);
+        }
         if (err >= 0) {
 #if USE_AV_HW_CODECS
             va_type = hw_type_to_va_type(hw_type);
