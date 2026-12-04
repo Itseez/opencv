@@ -1079,6 +1079,23 @@ TEST_P(Test_ONNX_layers, RangeFloat)
     testONNXModels("range_float_negative");
 }
 
+// MelWeightMatrix cases with fractional filter slopes, which test_melweightmatrix doesn't have.
+TEST_P(Test_ONNX_layers, MelWeightMatrix)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    // The five scalar inputs come from .npy files, where scalars load as 1-element blobs,
+    // so the input shape check is skipped.
+    testONNXModels("melweightmatrix_slopes", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_narrow_filters", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_double", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_float16", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_odd_dft_length", npy, 0, 0, false, false, 5, false);
+    // All inputs are constants, so the layer is folded into a constant when the model is loaded.
+    testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
+    testONNXModels("melweightmatrix_const_double", npy, 0, 0, false, false);
+}
+
 TEST_P(Test_ONNX_layers, RangeInt32)
 {
     testONNXModels("range_int32");

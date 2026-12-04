@@ -27,8 +27,14 @@ public:
     MelWeightMatrixLayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
-        outputType = onnxDataTypeToCV(static_cast<OnnxDataType>(
-            params.get<int>("output_datatype", static_cast<int>(ONNX_FLOAT))));
+        const int onnxType = params.get<int>("output_datatype", static_cast<int>(ONNX_FLOAT));
+        outputType = onnxDataTypeToCV(static_cast<OnnxDataType>(onnxType));
+        // the spec allows only floating-point outputs. onnxDataTypeToCV() maps unknown
+        // types to CV_32F, so CV_32F must also come from ONNX_FLOAT.
+        CV_CheckType(outputType,
+                     (outputType == CV_32F && onnxType == ONNX_FLOAT) || outputType == CV_64F ||
+                     outputType == CV_16F || outputType == CV_16BF,
+                     "MelWeightMatrix: output_datatype must be float, double, float16 or bfloat16");
     }
 
     bool supportBackend(int backendId) CV_OVERRIDE
@@ -88,7 +94,16 @@ public:
         double lowerEdgeHertz = readScalar(inputs_arr.getMat(3), "lower_edge_hertz");
         double upperEdgeHertz = readScalar(inputs_arr.getMat(4), "upper_edge_hertz");
 
-        CV_CheckLE(lowerEdgeHertz, upperEdgeHertz, "MelWeightMatrix: lower_edge_hertz must not exceed upper_edge_hertz");
+        // Check the edges before anything is computed from them. The negated comparisons
+        // also reject NaN, and the bounds keep every bin index within the output.
+        if (!(lowerEdgeHertz >= 0.))
+            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz must be >= 0, got %g", lowerEdgeHertz));
+        if (!(upperEdgeHertz <= sampleRate / 2.))
+            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: upper_edge_hertz must be <= sample_rate / 2 = %g, got %g",
+                                             sampleRate / 2., upperEdgeHertz));
+        if (!(lowerEdgeHertz <= upperEdgeHertz))
+            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz (%g) must not exceed upper_edge_hertz (%g)",
+                                             lowerEdgeHertz, upperEdgeHertz));
 
         MatShape shape = outputShape(numMelBins, dftLength);
         Mat weights(shape, CV_64F, Scalar(0));
@@ -157,24 +172,23 @@ private:
     static void fillWeights(Mat& weights, int numMelBins, int64_t dftLength, int64_t sampleRate,
                             double lowerEdgeHertz, double upperEdgeHertz)
     {
-        const int numSpectrogramBins = weights.size[0];
-        const int numPoints = numMelBins + 2;
+        const int64_t numSpectrogramBins = weights.size[0];
+        const int64_t numPoints = (int64_t)numMelBins + 2;  // int64 so that INT_MAX bins don't overflow
 
         const double lowMel = hertzToMel(lowerEdgeHertz);
         const double highMel = hertzToMel(upperEdgeHertz);
-        const double melStep = (highMel - lowMel) / numPoints;
+        const double melStep = (highMel - lowMel) / (double)numPoints;
 
-        std::vector<int64_t> bins(numPoints);
-        for (int i = 0; i < numPoints; i++)
+        std::vector<int64_t> bins((size_t)numPoints);
+        for (int64_t i = 0; i < numPoints; i++)
         {
-            double hz = melToHertz(i * melStep + lowMel);
+            double hz = melToHertz((double)i * melStep + lowMel);
             bins[i] = (int64_t)std::floor((double)(dftLength + 1) * hz / (double)sampleRate);
         }
-        if (bins[0] < 0)
-            CV_Error(Error::StsOutOfRange, "MelWeightMatrix: lower_edge_hertz maps below the first spectrogram bin");
-        if (bins[numPoints - 1] >= numSpectrogramBins)
-            CV_Error(Error::StsOutOfRange, "MelWeightMatrix: upper_edge_hertz maps above the last spectrogram bin "
-                                           "(it must not exceed sample_rate / 2)");
+        // With 0 <= edges <= sample_rate / 2 this can only fail through rounding, e.g. an odd
+        // dft_length with upper_edge_hertz == sample_rate / 2. The ONNX reference fails there too.
+        if (bins[0] < 0 || bins[numPoints - 1] >= numSpectrogramBins)
+            CV_Error(Error::StsOutOfRange, "MelWeightMatrix: the mel filters do not fit into dft_length / 2 + 1 bins");
 
         for (int i = 0; i < numMelBins; i++)
         {
