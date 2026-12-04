@@ -183,13 +183,15 @@ void fastNormMeanInvStdDev(const Mat& input, Mat& mean, Mat& invStdDev, float ep
 
 // RMSNorm (recenter=false) and LayerNorm/LayerNorm2's no-bias path (recenter=true).
 template<typename T>
-static void fastNormImpl(const Mat &input, const Mat &scale, Mat &output, T epsilon, size_t normalized_axis, bool recenter) {
+static void fastNormImpl(const Mat &input, const Mat &scale, Mat &output, T epsilon, size_t normalized_axis,
+                         bool recenter, bool perRowScale) {
     const auto input_shape = shape(input);
     CV_CheckLT(normalized_axis, input_shape.size(), "fastNorm: axis out of range");
 
     size_t loops = static_cast<size_t>(total(input_shape, 0, static_cast<int>(normalized_axis))),
            norm_size = static_cast<size_t>(total(input_shape, static_cast<int>(normalized_axis)));
-    const size_t scaleStride = scale.total() == input.total() ? norm_size : 0;
+    CV_CheckEQ(scale.total(), perRowScale ? input.total() : norm_size, "fastNorm: unexpected scale size");
+    const size_t scaleStride = perRowScale ? norm_size : 0;
     T inv_norm_size = (T)1 / (T)norm_size;
 
     auto fn = [&](const Range &r) {
@@ -243,16 +245,17 @@ static void fastNormImpl(const Mat &input, const Mat &scale, Mat &output, T epsi
     parallel_for_(Range(0, loops), fn, nstripes);
 }
 
-void fastNorm(const Mat &input, const Mat &scale, Mat &output, float epsilon, size_t normalized_axis, bool recenter) {
+void fastNorm(const Mat &input, const Mat &scale, Mat &output, float epsilon, size_t normalized_axis,
+              bool recenter, bool perRowScale) {
     int type = input.type();
     CV_CheckType(type, type == CV_32F || type == CV_64F, "fastNorm: unsupported type");
     CV_CheckTypeEQ(type, scale.type(), "fastNorm: scale must match input type");
     CV_CheckTypeEQ(type, output.type(), "fastNorm: output must match input type");
 
     if (type == CV_64F)
-        fastNormImpl<double>(input, scale, output, (double)epsilon, normalized_axis, recenter);
+        fastNormImpl<double>(input, scale, output, (double)epsilon, normalized_axis, recenter, perRowScale);
     else
-        fastNormImpl<float>(input, scale, output, epsilon, normalized_axis, recenter);
+        fastNormImpl<float>(input, scale, output, epsilon, normalized_axis, recenter, perRowScale);
 }
 
 // Full LayerNorm (scale + bias) -- LayerNorm and LayerNorm2's with-bias path.

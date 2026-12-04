@@ -90,7 +90,7 @@ public:
             cv::broadcast(compact, target, expanded);
             weights = expanded;
         }
-        fastNorm(input, weights, output, epsilon, static_cast<size_t>(normalizedAxis), false);
+        fastNorm(input, weights, output, epsilon, static_cast<size_t>(normalizedAxis), false, perGroup);
     }
 private:
     int axis;
