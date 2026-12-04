@@ -59,7 +59,7 @@ struct CellBitMasks {
     // Smallest Hamming distance between these cell masks and dictionary marker `id`,
     // searching the tested rotations; `rotation` returns the best one.
     // Mutates the internal buffer (temp0).
-    int hammingDistanceToId(const Mat& bytesList, int id, bool allRotations, int& rotation) {
+    int distanceToId(const Mat& bytesList, int id, bool allRotations, int& rotation) {
         CV_Assert(id >= 0 && id < bytesList.rows);
 
         const unsigned int nRotations = allRotations ? 4u : 1u;
@@ -94,14 +94,115 @@ struct CellBitMasks {
     uint8_t *temp0;  // internal scratch workspace
 };
 
+// Equivalent of CellBitMasks for dictionaries with DICT_ENCODING_CELL_RATIO encoding.
+// A cell counts as an error when |observedRatio - expectedRatio| > validBitIdThreshold.
+// As the expected ratios are integers in [0,100], the test is precomputed once per candidate as an
+// inclusive [lower, upper] range of valid expected values per cell:
+//   |observed - expected/100| <= threshold  <=>  ceil(100*(observed - threshold)) <= expected &&
+//                                                expected <= floor(100*(observed + threshold))
+// The threshold is widened by 1e-4 percent so that the float rounding of these products cannot
+// reject an exact match, e.g. getMarkerBits() matches its own entry at threshold 0.
+// Each rotation is then a branch-free integer pass over markerSize*markerSize bytes.
+struct CellRatioDistance {
+    CellRatioDistance(const Mat &onlyCellPixelRatio, int markerSize, float validBitIdThreshold)
+        : totalCells(markerSize * markerSize),
+          bounds(2 * (size_t)totalCells),
+          lower(bounds.data()), width(bounds.data() + totalCells) {
+        uint8_t* lowerWritable = bounds.data();
+        uint8_t* widthWritable = lowerWritable + totalCells;
 
-Dictionary::Dictionary(): markerSize(0), maxCorrectionBits(0) {}
+        const float threshold = 100.f * validBitIdThreshold + 1e-4f;
+        int cell = 0;
+        for(int j = 0; j < markerSize; j++) {
+            const float* cellPixelRatioRow = onlyCellPixelRatio.ptr<float>(j);
+            for(int i = 0; i < markerSize; i++, cell++) {
+                const float observed = 100.f * cellPixelRatioRow[i];
+                const int lo = saturate_cast<uint8_t>(std::ceil(observed - threshold));
+                const int hi = saturate_cast<uint8_t>(std::floor(observed + threshold));
+                // A narrow interval may contain no integer percentage. A lower bound of 101
+                // rejects every valid stored ratio without wrapping a negative width to 255.
+                lowerWritable[cell] = static_cast<uint8_t>(lo <= hi ? lo : 101);
+                widthWritable[cell] = static_cast<uint8_t>(lo <= hi ? hi - lo : 0);
+            }
+        }
+    }
+
+    CellRatioDistance(const CellRatioDistance&) = delete;
+    CellRatioDistance& operator=(const CellRatioDistance&) = delete;
+
+    // Smallest number of erroneous cells between the candidate and dictionary marker `id`,
+    // searching the tested rotations; `rotation` returns the best one.
+    int distanceToId(const Mat& bytesList, int id, bool allRotations, int& rotation) const {
+        CV_Assert(id >= 0 && id < bytesList.rows);
+
+        const unsigned int nRotations = allRotations ? 4u : 1u;
+        int currentMinDistance = totalCells + 1;
+        rotation = -1;
+
+        const uchar* expectedRatios = bytesList.ptr(id);
+        for(unsigned int r = 0; r < nRotations; r++, expectedRatios += totalCells) {
+            // A cell is an error when the expected ratio is outside [lower, lower+width].
+            // Unsigned subtraction makes values below 'lower' wrap outside the accepted interval.
+            // lower=101, width=0 rejects every valid stored percentage when the interval is empty.
+            int currentDistance = 0;
+            for(int i = 0; i < totalCells; i++)
+                currentDistance += static_cast<uint8_t>(expectedRatios[i] - lower[i]) > width[i];
+
+            if(currentDistance < currentMinDistance) {
+                currentMinDistance = currentDistance;
+                rotation = static_cast<int>(r);
+                // Break for perfect distance.
+                if(currentMinDistance == 0) break;
+            }
+        }
+
+        return currentMinDistance;
+    }
+
+    const int totalCells;
+    std::vector<uint8_t> bounds;   // [lower | width]: cell ok when expected in [lower, lower+width]
+    const uint8_t *lower, *width;
+};
+
+Dictionary::Dictionary(): markerSize(0), maxCorrectionBits(0), dictEncoding(DICT_ENCODING_BINARY) {}
 
 
-Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr) {
+static void checkDictionaryLayout(const Mat& bytesList, int markerSize, int encoding) {
+    CV_Assert(bytesList.dims == 2 && bytesList.depth() == CV_8U);
+    const int64 cells = (int64)markerSize * markerSize;
+    CV_Assert(markerSize > 0 && cells <= INT_MAX);
+    const int64 rowBytes = (int64)bytesList.cols * bytesList.channels();
+    if (encoding == DICT_ENCODING_CELL_RATIO) {
+        CV_Assert(rowBytes == 4 * cells);
+    } else {
+        // Binary scoring reads four packed rotations and ignores any trailing bytes.
+        CV_Assert(rowBytes >= 4 * ((cells + 7) / 8));
+    }
+}
+
+
+Dictionary::Dictionary(const Mat &_bytesList, int _markerSize, int _maxcorr, int _dictEncoding) {
+    CV_Assert(_dictEncoding == DICT_ENCODING_BINARY || _dictEncoding == DICT_ENCODING_CELL_RATIO);
+    if (!_bytesList.empty()) {
+        checkDictionaryLayout(_bytesList, _markerSize, _dictEncoding);
+        if (_dictEncoding == DICT_ENCODING_CELL_RATIO)
+            CV_Assert(checkRange(_bytesList, true, NULL, 0, 101));
+    }
     markerSize = _markerSize;
     maxCorrectionBits = _maxcorr;
     bytesList = _bytesList;
+    dictEncoding = _dictEncoding;
+}
+
+
+// cell ratios in percent of one bytesList row of a DICT_ENCODING_CELL_RATIO dictionary, in the
+// given rotation, see Dictionary::getRatioListFromCellRatios()
+static Mat _getCellRatiosFromRatioList(const Mat &ratioList, int markerSize, int rotationId = 0) {
+    CV_Assert(ratioList.rows == 1 && rotationId >= 0 && rotationId < 4);
+    checkDictionaryLayout(ratioList, markerSize, DICT_ENCODING_CELL_RATIO);
+    const int totalCells = markerSize * markerSize;
+
+    return Mat(markerSize, markerSize, CV_8UC1, (void*)(ratioList.ptr() + rotationId * totalCells)).clone();
 }
 
 
@@ -109,6 +210,41 @@ bool Dictionary::readDictionary(const cv::FileNode& fn) {
     int nMarkers = 0, _markerSize = 0;
     if (fn.empty() || !readParameter("nmarkers", nMarkers, fn) || !readParameter("markersize", _markerSize, fn))
         return false;
+    if (_markerSize <= 0 || nMarkers < 0)
+        return false;
+    int _dictEncoding = (int)DICT_ENCODING_BINARY;
+    readParameter("dictEncoding", _dictEncoding, fn);
+    if (_dictEncoding != DICT_ENCODING_BINARY && _dictEncoding != DICT_ENCODING_CELL_RATIO)
+        return false;
+    int _maxCorrectionBits = 0;
+    readParameter("maxCorrectionBits", _maxCorrectionBits, fn);
+
+    if (_dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        const int64 totalCells = static_cast<int64>(_markerSize) * _markerSize;
+        if (totalCells > INT_MAX)
+            return false;
+        // markers are stored as the list of their cell ratios in percent, only the 0 deg rotation
+        Mat ratioList(0, 0, CV_8UC4), cellRatios;
+        std::vector<int> markerValues;
+        for (int i = 0; i < nMarkers; i++) {
+            std::ostringstream ostr;
+            ostr << i;
+            if (!readParameter("marker_" + ostr.str(), markerValues, fn))
+                return false;
+            if (markerValues.size() != static_cast<size_t>(totalCells))
+                return false;
+            cellRatios.create(_markerSize, _markerSize, CV_8UC1);
+            for (int j = 0; j < (int)markerValues.size(); j++) {
+                if (markerValues[j] < 0 || markerValues[j] > 100)
+                    return false;
+                cellRatios.at<unsigned char>(j) = (unsigned char)markerValues[j];
+            }
+            ratioList.push_back(Dictionary::getRatioListFromCellRatios(cellRatios));
+        }
+        *this = Dictionary(ratioList, _markerSize, _maxCorrectionBits, DICT_ENCODING_CELL_RATIO);
+        return true;
+    }
+
     Mat bytes(0, 0, CV_8UC1), marker(_markerSize, _markerSize, CV_8UC1);
     std::string markerString;
     for (int i = 0; i < nMarkers; i++) {
@@ -120,8 +256,6 @@ bool Dictionary::readDictionary(const cv::FileNode& fn) {
             marker.at<unsigned char>(j) = (markerString[j] == '0') ? 0 : 1;
         bytes.push_back(Dictionary::getByteListFromBits(marker));
     }
-    int _maxCorrectionBits = 0;
-    readParameter("maxCorrectionBits", _maxCorrectionBits, fn);
     *this = Dictionary(bytes, _markerSize, _maxCorrectionBits);
     return true;
 }
@@ -137,16 +271,23 @@ void Dictionary::writeDictionary(FileStorage& fs, const String &name)
     fs << "nmarkers" << bytesList.rows;
     fs << "markersize" << markerSize;
     fs << "maxCorrectionBits" << maxCorrectionBits;
+    if (dictEncoding == DICT_ENCODING_CELL_RATIO)
+        fs << "dictEncoding" << dictEncoding;
     for (int i = 0; i < bytesList.rows; i++) {
-        Mat row = bytesList.row(i);;
-        Mat bitMarker = getBitsFromByteList(row, markerSize);
+        Mat row = bytesList.row(i);
         std::ostringstream ostr;
         ostr << i;
         string markerName = "marker_" + ostr.str();
-        string marker;
-        for (int j = 0; j < markerSize * markerSize; j++)
-            marker.push_back(bitMarker.at<uint8_t>(j) + '0');
-        fs << markerName << marker;
+        if (dictEncoding == DICT_ENCODING_CELL_RATIO) {
+            Mat cellRatios = _getCellRatiosFromRatioList(row, markerSize);
+            fs << markerName << std::vector<int>(cellRatios.begin<uchar>(), cellRatios.end<uchar>());
+        } else {
+            Mat bitMarker = getBitsFromByteList(row, markerSize);
+            string marker;
+            for (int j = 0; j < markerSize * markerSize; j++)
+                marker.push_back(bitMarker.at<uint8_t>(j) + '0');
+            fs << markerName << marker;
+        }
     }
 
     if (!name.empty())
@@ -154,30 +295,35 @@ void Dictionary::writeDictionary(FileStorage& fs, const String &name)
 }
 
 
+template<typename Distance>
+static bool findFirstMarker(Distance& distance, const Mat& bytesList, int maxErrors, int& idx, int& rotation) {
+    for(int m = 0; m < bytesList.rows; m++) {
+        int currentRotation = -1;
+        if(distance.distanceToId(bytesList, m, true, currentRotation) <= maxErrors) {
+            idx = m;
+            rotation = currentRotation;
+            return true;
+        }
+    }
+    return false;
+}
+
+
 bool Dictionary::identify(const Mat &onlyCellPixelRatio, CV_OUT int &idx, CV_OUT int &rotation, double maxCorrectionRate, float validBitIdThreshold) const {
     CV_Assert(onlyCellPixelRatio.rows == markerSize && onlyCellPixelRatio.cols == markerSize);
     CV_Assert(onlyCellPixelRatio.type() == CV_32FC1);
 
-    CellBitMasks cellBitMasks(onlyCellPixelRatio, markerSize, validBitIdThreshold);
-
-    int maxCorrectionRecalculed = int(double(maxCorrectionBits) * maxCorrectionRate);
-
+    const int maxErrors = int(double(maxCorrectionBits) * maxCorrectionRate);
     idx = -1; // by default, not found
-
-    // search closest marker in dict
-    for(int m = 0; m < bytesList.rows; m++) {
-        int currentRotation = -1;
-        int currentMinDistance = cellBitMasks.hammingDistanceToId(bytesList, m, true, currentRotation);
-
-        // if maxCorrection is fulfilled, return this one
-        if(currentMinDistance <= maxCorrectionRecalculed) {
-            idx = m;
-            rotation = currentRotation;
-            break;
-        }
+    if (bytesList.rows == 0)
+        return false;
+    checkDictionaryLayout(bytesList, markerSize, dictEncoding);
+    if(dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        CellRatioDistance cellRatioDistance(onlyCellPixelRatio, markerSize, validBitIdThreshold);
+        return findFirstMarker(cellRatioDistance, bytesList, maxErrors, idx, rotation);
     }
-
-    return idx != -1;
+    CellBitMasks cellBitMasks(onlyCellPixelRatio, markerSize, validBitIdThreshold);
+    return findFirstMarker(cellBitMasks, bytesList, maxErrors, idx, rotation);
 }
 
 
@@ -194,10 +340,19 @@ int Dictionary::getDistanceToId(InputArray bits, int id, bool allRotations) cons
 
     CV_Assert(id >= 0 && id < bytesList.rows);
 
+    const Mat bitMatrix = bits.getMat();
+    CV_Assert(bitMatrix.rows == markerSize && bitMatrix.cols == markerSize);
+    if(dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        Mat candidateBitRatio;
+        Mat(bitMatrix > 0).convertTo(candidateBitRatio, CV_32F, 1.0 / 255.0);
+        return getDistanceToId(candidateBitRatio, id, allRotations, DEFAULT_VALID_BIT_ID_THRESHOLD);
+    }
+
+    checkDictionaryLayout(bytesList, markerSize, dictEncoding);
     unsigned int nRotations = 4;
     if(!allRotations) nRotations = 1;
 
-    Mat candidateBytes = getByteListFromBits(bits.getMat());
+    Mat candidateBytes = getByteListFromBits(bitMatrix);
     int currentMinDistance = int(bits.total() * bits.total());
     for(unsigned int r = 0; r < nRotations; r++) {
         int currentHamming = cv::hal::normHamming(
@@ -220,9 +375,14 @@ int Dictionary::getDistanceToId(InputArray onlyCellPixelRatio, int id, bool allR
     CV_Assert(onlyCellPixelRatioMat.type() == CV_32FC1);
     CV_Assert(id >= 0 && id < bytesList.rows);
 
+    checkDictionaryLayout(bytesList, markerSize, dictEncoding);
     int rotation = -1;
+    if(dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        CellRatioDistance cellRatioDistance(onlyCellPixelRatioMat, markerSize, validBitIdThreshold);
+        return cellRatioDistance.distanceToId(bytesList, id, allRotations, rotation);
+    }
     CellBitMasks cellBitMasks(onlyCellPixelRatioMat, markerSize, validBitIdThreshold);
-    return cellBitMasks.hammingDistanceToId(bytesList, id, allRotations, rotation);
+    return cellBitMasks.distanceToId(bytesList, id, allRotations, rotation);
 }
 
 
@@ -298,11 +458,74 @@ Mat Dictionary::getMarkerBits(int markerId, int rotationId) const {
     CV_Assert(rotationId < nbRotations);
 
     Mat bits(markerSize, markerSize, CV_32F, Scalar::all(0));
-    Mat bitsUints = getBitsFromByteList(bytesList.rowRange(markerId, markerId + 1), markerSize, rotationId);
-    bitsUints.convertTo(bits, CV_32F);
+    if(dictEncoding == DICT_ENCODING_CELL_RATIO) {
+        Mat cellRatios = _getCellRatiosFromRatioList(bytesList.row(markerId), markerSize, rotationId);
+        cellRatios.convertTo(bits, CV_32F, 1.0 / 100.0);
+    } else {
+        Mat bitsUints = getBitsFromByteList(bytesList.rowRange(markerId, markerId + 1), markerSize, rotationId);
+        bitsUints.convertTo(bits, CV_32F);
+    }
 
     CV_Assert(bits.rows == markerSize && bits.cols == markerSize);
     return bits;
+}
+
+
+Mat Dictionary::getRatioListFromCellRatios(const Mat &cellRatios) {
+    CV_Assert(cellRatios.type() == CV_8UC1);
+    CV_Assert(cellRatios.rows == cellRatios.cols && cellRatios.rows > 0);
+
+    const int markerSize = cellRatios.rows;
+    const int totalCells = markerSize * markerSize;
+
+    // the 4 rotations, stored with the same order as in getByteListFromBits()
+    Mat ratioList(1, totalCells, CV_8UC4);
+    uchar* rot0 = ratioList.ptr();
+    uchar* rot1 = rot0 + totalCells;
+    uchar* rot2 = rot1 + totalCells;
+    uchar* rot3 = rot2 + totalCells;
+
+    for(int row = 0; row < markerSize; row++) {
+        for(int col = 0; col < markerSize; col++) {
+            const int cell = row * markerSize + col;
+            rot0[cell] = cellRatios.at<uchar>(row, col);
+            CV_Assert(rot0[cell] <= 100);
+            rot1[cell] = cellRatios.at<uchar>(col, markerSize - 1 - row);
+            rot2[cell] = cellRatios.at<uchar>(markerSize - 1 - row, markerSize - 1 - col);
+            rot3[cell] = cellRatios.at<uchar>(markerSize - 1 - col, row);
+        }
+    }
+    return ratioList;
+}
+
+
+// Invert floor(pixel * totalCells / sidePixels): cell boundaries require ceiling division.
+static inline int _getCellPixelBoundary(int cell, int sidePixels, int totalCells) {
+    return (int)(((int64)cell * sidePixels + totalCells - 1) / totalCells);
+}
+
+Mat Dictionary::getCellRatiosFromImage(InputArray markerImage, int markerSize, int borderBits) {
+    Mat img = markerImage.getMat();
+    CV_Assert(!img.empty() && img.channels() == 1 && img.depth() == CV_8U);
+    CV_Assert(markerSize > 0 && borderBits > 0);
+    CV_Assert((int64)markerSize + 2 * (int64)borderBits <= img.rows);
+    const int totalCells = markerSize + 2 * borderBits;
+    CV_Assert(img.rows == img.cols && img.rows >= totalCells);
+
+    Mat cellRatios(markerSize, markerSize, CV_8UC1);
+    for(int y = 0; y < markerSize; y++) {
+        // Match the integer pixel-to-cell mapping used by marker rendering.
+        const int y0 = _getCellPixelBoundary(borderBits + y, img.rows, totalCells);
+        const int y1 = _getCellPixelBoundary(borderBits + y + 1, img.rows, totalCells);
+        for(int x = 0; x < markerSize; x++) {
+            const int x0 = _getCellPixelBoundary(borderBits + x, img.cols, totalCells);
+            const int x1 = _getCellPixelBoundary(borderBits + x + 1, img.cols, totalCells);
+            Mat cell = img(Range(y0, y1), Range(x0, x1));
+            const int white = countNonZero(cell > 127);
+            cellRatios.at<uchar>(y, x) = (uchar)cvRound(100.0 * white / (double)cell.total());
+        }
+    }
+    return cellRatios;
 }
 
 
@@ -494,6 +717,8 @@ Dictionary extendDictionary(int nMarkers, int markerSize, const Dictionary &base
     // if baseDictionary is provided, calculate its intermarker distance
     if(baseDictionary.bytesList.rows > 0) {
         CV_Assert(baseDictionary.markerSize == markerSize);
+        // random marker generation is only implemented for binary dictionaries
+        CV_Assert(baseDictionary.dictEncoding == DICT_ENCODING_BINARY);
         out.bytesList = baseDictionary.bytesList.rowRange(0, std::min(nMarkers, baseDictionary.bytesList.rows)).clone();
 
         int minDistance = markerSize * markerSize + 1;

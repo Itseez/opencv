@@ -7,6 +7,37 @@
 namespace opencv_test {
 using namespace perf;
 
+typedef tuple<int, bool> ArucoCellRatioIdentifyParams;
+typedef TestBaseWithParam<ArucoCellRatioIdentifyParams> ArucoCellRatioIdentify;
+
+PERF_TEST_P(ArucoCellRatioIdentify, identify,
+            Combine(Values((int)aruco::DICT_4X4_50, (int)aruco::DICT_6X6_250), Values(false, true))) {
+    // cell ratio copy of a binary dictionary: black cells stored as 0, white cells as 100
+    const aruco::Dictionary binaryDict = aruco::getPredefinedDictionary(get<0>(GetParam()));
+    Mat ratioList, cellRatios;
+    for (int id = 0; id < binaryDict.bytesList.rows; id++) {
+        binaryDict.getMarkerBits(id).convertTo(cellRatios, CV_8U, 100.0);
+        ratioList.push_back(aruco::Dictionary::getRatioListFromCellRatios(cellRatios));
+    }
+    const aruco::Dictionary dictionary(ratioList, binaryDict.markerSize, binaryDict.maxCorrectionBits,
+                                       aruco::DICT_ENCODING_CELL_RATIO);
+    const bool match = get<1>(GetParam());
+    const int lastId = dictionary.bytesList.rows - 1;
+    Mat candidate = match ? dictionary.getMarkerBits(lastId) :
+                            Mat(dictionary.markerSize, dictionary.markerSize, CV_32FC1, Scalar(0.5f));
+    int id = -1, rotation = -1;
+    bool identified = false;
+    TEST_CYCLE() {
+        identified = dictionary.identify(candidate, id, rotation, 1.0, 0.25f);
+    }
+    ASSERT_EQ(match, identified);
+    ASSERT_EQ(match ? lastId : -1, id);
+    if(match) {
+        ASSERT_EQ(0, rotation);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
 typedef tuple<bool, int> UseArucoParams;
 typedef TestBaseWithParam<UseArucoParams> EstimateAruco;
 #define ESTIMATE_PARAMS Combine(Values(false, true), Values(-1))
