@@ -82,16 +82,16 @@ static inline void v_store_sqsum_block(double* dst, const double* prev,
 {
 #if CV_SIMD_64F
     const int vl = VTraits<v_float64>::vlanes();
-#if CV_SSE2
-    const v_float64 lo0 = v_cvt_f64(lo), lo1 = v_cvt_f64_high(lo);
-    const v_float64 hi0 = v_cvt_f64(hi), hi1 = v_cvt_f64_high(hi);
-#else
-    // Widen through int64 to keep prefixes above 2^24 exact on NEON.
+#if CV_MSA || CV_RVV071
+    // MSA and RVV 0.7.1 convert through float. Widen to int64 to keep prefixes above 2^24 exact.
     v_int64 lo_w0, lo_w1, hi_w0, hi_w1;
     v_expand(lo, lo_w0, lo_w1);
     v_expand(hi, hi_w0, hi_w1);
     const v_float64 lo0 = v_cvt_f64(lo_w0), lo1 = v_cvt_f64(lo_w1);
     const v_float64 hi0 = v_cvt_f64(hi_w0), hi1 = v_cvt_f64(hi_w1);
+#else
+    const v_float64 lo0 = v_cvt_f64(lo), lo1 = v_cvt_f64_high(lo);
+    const v_float64 hi0 = v_cvt_f64(hi), hi1 = v_cvt_f64_high(hi);
 #endif
     v_store(dst,          v_add(lo0, vx_load(prev)));
     v_store(dst + vl,     v_add(lo1, vx_load(prev + vl)));
