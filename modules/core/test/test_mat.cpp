@@ -1362,6 +1362,17 @@ TEST(Core_Reduce, bool_output_only_for_min_max)
         ASSERT_EQ(CV_32SC1, dst.type());
         EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
     }
+
+    // 3D input and the ReduceParams overload go straight to the n-D code
+    const int sz[3] = { 2, 2, 2 };
+    Mat src3;
+    Mat(3, sz, CV_8U, Scalar(1)).convertTo(src3, CV_Bool);
+    Mat dst;
+    EXPECT_THROW(cv::reduce(src3, dst, 0, REDUCE_SUM), cv::Exception);
+    EXPECT_THROW(cv::reduce(src, dst, ReduceParams(REDUCE_SUM, {0})), cv::Exception);
+    EXPECT_THROW(cv::reduce(src, dst, ReduceParams(REDUCE_PROD, {0})), cv::Exception);
+    ASSERT_NO_THROW(cv::reduce(src3, dst, 0, REDUCE_MAX));
+    EXPECT_EQ(CV_Bool, dst.depth());
 }
 
 TEST(Core_Array, basic_operations) { Core_ArrayOpTest test; test.safe_run(); }

@@ -597,6 +597,8 @@ void reduce(InputArray _src, OutputArray _dst, const ReduceParams& params)
     int ddepth = dtype < 0 ? sdepth : CV_MAT_DEPTH(dtype);
     if ((op == REDUCE_MAX || op == REDUCE_MIN) && sdepth == CV_Bool && ddepth != CV_Bool)
         CV_Error(Error::StsBadArg, "reduce: the output of max/min over bool must be bool");
+    if (ddepth == CV_Bool && op != REDUCE_MIN && op != REDUCE_MAX)
+        CV_Error(Error::StsUnsupportedFormat, "reduce: only max/min support CV_Bool output");
 
     // which axes are reduced; empty means all of them
     bool reduced[CV_MAX_DIM] = {false};

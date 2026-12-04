@@ -949,6 +949,7 @@ input. The input may be non-continuous (e.g. a sub-array) and of any depth.
 The accumulation is done in the source type for #REDUCE_MAX and #REDUCE_MIN (in float for 16-bit
 floating-point types) and in float or double for the other operations (double for 32- and 64-bit
 integers, for CV_64F, and when the output depth is CV_64F).
+CV_Bool output is supported only for #REDUCE_MAX and #REDUCE_MIN.
 
 @code{.cpp}
     Mat blob(std::vector<int>{1, 256, 80, 80}, CV_32F), channelMeans;
