@@ -1263,6 +1263,34 @@ TEST(minEnclosingPolygon, pentagon)
     }
 }
 
+TEST(minEnclosingPolygon, regression_31366_int_points)
+{
+    std::vector<cv::Point> ptsInt = { {0, 0}, {10, 0}, {12, 6}, {5, 10}, {-2, 6} };
+    std::vector<cv::Point2f> ptsFloat(ptsInt.begin(), ptsInt.end());
+
+    std::vector<cv::Point2f> kgonInt, kgonFloat;
+    double areaInt = 0.0;
+    double areaFloat = 0.0;
+
+    EXPECT_NO_THROW(areaInt = minEnclosingConvexPolygon(ptsInt, kgonInt, 4));
+    EXPECT_NO_THROW(areaFloat = minEnclosingConvexPolygon(ptsFloat, kgonFloat, 4));
+    EXPECT_EQ(kgonInt.size(), (size_t)4);
+    EXPECT_NEAR(areaInt, areaFloat, 1e-4);
+
+    // 1-channel Nx2 CV_32S matrix and n == k case
+    cv::Mat ptsMat(4, 2, CV_32SC1);
+    ptsMat.at<int>(0, 0) = 0;  ptsMat.at<int>(0, 1) = 0;
+    ptsMat.at<int>(1, 0) = 10; ptsMat.at<int>(1, 1) = 0;
+    ptsMat.at<int>(2, 0) = 10; ptsMat.at<int>(2, 1) = 10;
+    ptsMat.at<int>(3, 0) = 0;  ptsMat.at<int>(3, 1) = 10;
+
+    std::vector<cv::Point2f> kgonMat;
+    double areaMat = 0.0;
+    EXPECT_NO_THROW(areaMat = minEnclosingConvexPolygon(ptsMat, kgonMat, 4));
+    EXPECT_EQ(kgonMat.size(), (size_t)4);
+    EXPECT_NEAR(areaMat, 100.0, 1e-4);
+}
+
 TEST(Imgproc_minAreaRect, reproducer_21482)
 {
     const int N = 4;
