@@ -185,9 +185,7 @@ static bool ocl_goodFeaturesToTrack( InputArray _image, OutputArray _corners,
          // Partition the image into larger grids
         int w = imgsize.width, h = imgsize.height;
 
-        // A cell as large as the image is enough for any larger minDistance. Without the limit cvRound
-        // overflows for minDistance >= 2^31 and the grid ends up without cells.
-        const int cell_size = cvRound(std::min(minDistance, (double)std::max(w, h)));
+        const int cell_size = cvRound(minDistance);
         const int grid_width = (w + cell_size - 1) / cell_size;
         const int grid_height = (h + cell_size - 1) / cell_size;
 
@@ -391,6 +389,12 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
     CV_Assert( qualityLevel > 0 && minDistance >= 0 && maxCorners >= 0 );
     CV_Assert( _mask.empty() || (_mask.type() == CV_8UC1 && _mask.sameSize(_image)) );
 
+    // Two corners of an image are always less than width + height apart, so a larger
+    // minDistance gives the same result. Clamping it keeps cvRound() and the size of
+    // the grid below in the int range (the OpenCL and the CPU code share this value).
+    if (_image.dims() <= 2)
+        minDistance = std::min(minDistance, (double)(_image.cols() + _image.rows()));
+
     CV_OCL_RUN(_image.dims() <= 2 && _image.isUMat(),
                ocl_goodFeaturesToTrack(_image, _corners, maxCorners, qualityLevel, minDistance,
                                        _mask, _cornersQuality, blockSize, gradientSize, useHarrisDetector, harrisK))
@@ -456,9 +460,7 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
         int w = image.cols;
         int h = image.rows;
 
-        // A cell as large as the image is enough for any larger minDistance. Without the limit cvRound
-        // overflows for minDistance >= 2^31 and the grid ends up without cells.
-        const int cell_size = cvRound(std::min(minDistance, (double)std::max(w, h)));
+        const int cell_size = cvRound(minDistance);
         const int grid_width = (w + cell_size - 1) / cell_size;
         const int grid_height = (h + cell_size - 1) / cell_size;
 

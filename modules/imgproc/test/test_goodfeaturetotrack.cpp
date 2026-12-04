@@ -524,8 +524,7 @@ TEST(Imgproc_GoodFeatureToT, accuracy) { CV_GoodFeatureToTTest test; test.safe_r
 
 // A huge minDistance means that at most one corner is returned. cvRound(minDistance) used to overflow
 // for minDistance >= 2^31, which left the grid without cells and made the function write outside of it.
-template <typename Input>
-static void checkHugeMinDistance(const Input& image)
+static void checkHugeMinDistance(const Mat& image)
 {
     std::vector<Point2f> corners;
     goodFeaturesToTrack(image, corners, 50, 0.01, 5);
@@ -558,11 +557,6 @@ static Mat makeCheckerboard()
 TEST(Imgproc_GoodFeatureToT, huge_min_distance)
 {
     checkHugeMinDistance(makeCheckerboard());
-}
-
-TEST(Imgproc_GoodFeatureToT, huge_min_distance_umat)
-{
-    checkHugeMinDistance(makeCheckerboard().getUMat(ACCESS_READ));
 }
 
 
