@@ -4160,8 +4160,11 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     ASSERT_TRUE(layer);
 }
 
-TEST(Test_ONNX_importer, legacy_arithmetic_broadcast_axis)
+TEST_P(Test_ONNX_layers, legacy_arithmetic_broadcast_axis)
 {
+    if (!((backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+          (backend == DNN_BACKEND_CUDA && target == DNN_TARGET_CUDA)))
+        throw SkipTestException("Requires CPU or CUDA FP32");
     const int shape[] = {2, 3, 2};
     Mat x(3, shape, CV_32F, Scalar(8));
     const int wShape[] = {2};
@@ -4174,6 +4177,8 @@ TEST(Test_ONNX_importer, legacy_arithmetic_broadcast_axis)
         SCOPED_TRACE(c.op);
         Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
                                   cv::dnn::ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
         net.setInput(x, "x");
         net.setInput(w, "w");
         Mat out = net.forward();
@@ -4181,6 +4186,19 @@ TEST(Test_ONNX_importer, legacy_arithmetic_broadcast_axis)
         ASSERT_EQ(CV_32F, out.type());
         for (int i = 0; i < 12; ++i)
             EXPECT_EQ(i < 6 ? c.first : c.second, out.ptr<float>()[i]);
+    }
+    for (const char* kind : {"scalar", "singleton"})
+    {
+        SCOPED_TRACE(kind);
+        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + kind + ".onnx"),
+                                  cv::dnn::ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(x);
+        Mat out = net.forward();
+        ASSERT_EQ(x.size, out.size);
+        ASSERT_EQ(CV_32F, out.type());
+        EXPECT_EQ(0., cvtest::norm(out, x + 2.f, NORM_INF));
     }
 }
 

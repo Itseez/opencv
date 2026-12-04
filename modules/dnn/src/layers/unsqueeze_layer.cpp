@@ -87,6 +87,8 @@ public:
     // The second operand supplies the target rank, including for intermediate tensors.
     MatShape legacyBroadcastShape(const MatShape& rhs, const MatShape& lhs) const
     {
+        if (rhs.total() == 1)
+            return MatShape::scalar();
         CV_CheckLE(rhs.dims, lhs.dims, "Legacy broadcast operand rank");
         CV_CheckLE(legacyBroadcastAxis, lhs.dims - rhs.dims, "Legacy broadcast axis");
         std::vector<int> inserted;

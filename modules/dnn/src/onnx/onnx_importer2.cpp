@@ -2625,7 +2625,7 @@ void ONNXImporter2::parseElementWise(LayerParams& layerParams, const opencv_onnx
         const int axis = layerParams.get<int>("axis");
         CV_CheckGE(axis, 0, "Negative legacy broadcast axis");
         align.set("legacy_broadcast_axis", axis);
-        const Arg rhs = netimpl->newArg("", DNN_ARG_TEMP, true);
+        const Arg rhs = net.getArg(align.name);
         node_inputs = {inputs[1], inputs[0]};
         node_outputs = {rhs};
         addLayer(align, node_proto);
