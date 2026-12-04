@@ -368,7 +368,7 @@ static double pointWeight(const CalibWeights& cw, int idx, double ex, double ey,
         wy = w[1];
     }
     double cost = wx * ex * ex + wy * ey * ey;
-    double r2 = ex * ex + ey * ey, s = cw.scale;
+    double r2 = (wx > 0 ? ex * ex : 0) + (wy > 0 ? ey * ey : 0), s = cw.scale;
     if (!cw.huber || r2 <= s * s)
         return cost;
     double r = std::sqrt(r2), h = s / r;
