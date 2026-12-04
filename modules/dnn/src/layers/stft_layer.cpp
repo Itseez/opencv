@@ -78,6 +78,9 @@ public:
         if (frameLength <= 0 || frameLength > p.signalLength)
             CV_Error(Error::StsOutOfRange, "STFT: frame_length must be positive and not larger than the signal length");
 
+        if (p.complexInput && onesided)
+            CV_Error(Error::StsBadArg, "STFT: onesided=1 is not supported for a complex signal, set onesided=0");
+
         p.frameLength = (int)frameLength;
         p.nframes = (p.signalLength - p.frameLength) / p.frameStep + 1;
         p.nbins = onesided ? p.frameLength / 2 + 1 : p.frameLength;
@@ -121,28 +124,46 @@ public:
     void run(const Mat& signal, const Mat& window, const Params& p, Mat& out) const
     {
         const int N = p.frameLength, C = p.complexInput ? 2 : 1;
-        const int ctype = std::is_same<T, float>::value ? CV_32FC2 : CV_64FC2;
+        const int depth = std::is_same<T, float>::value ? CV_32F : CV_64F;
+        const int nrows = p.batch * p.nframes;
         const T* sig = signal.ptr<T>();
-        const T* win = window.empty() ? nullptr : window.ptr<T>();
-        T* dst = out.ptr<T>();
 
-        parallel_for_(Range(0, p.batch * p.nframes), [&](const Range& r) {
-            Mat frame(1, N, ctype), spectrum;
-            T* fr = frame.ptr<T>();
+        // the window repeated for each channel, so a frame is one elementwise multiply
+        std::vector<T> win(N * C, T(1));
+        if (!window.empty())
+        {
+            const T* w = window.ptr<T>();
+            for (int n = 0; n < N; n++)
+                for (int c = 0; c < C; c++)
+                    win[n * C + c] = w[n];
+        }
+
+        // the frames go into one matrix, one row per frame, and each block of rows is
+        // transformed with a single row-wise dft, so the plan is built once per block
+        Mat frames(nrows, N, CV_MAKETYPE(depth, C));
+        Mat dst(nrows, p.nbins, CV_MAKETYPE(depth, 2), out.ptr<T>());
+        const int flags = DFT_ROWS | (p.complexInput ? 0 : DFT_COMPLEX_OUTPUT);
+        double nstripes = std::max(1, std::min(getNumThreads(), nrows));
+        parallel_for_(Range(0, nrows), [&](const Range& r) {
             for (int idx = r.start; idx < r.end; idx++)
             {
                 int b = idx / p.nframes, f = idx % p.nframes;
                 const T* src = sig + ((size_t)b * p.signalLength + (size_t)f * p.frameStep) * C;
-                for (int n = 0; n < N; n++)
-                {
-                    T w = win ? win[n] : T(1);
-                    fr[n * 2] = src[n * C] * w;
-                    fr[n * 2 + 1] = p.complexInput ? src[n * C + 1] * w : T(0);
-                }
-                cv::dft(frame, spectrum);
-                std::memcpy(dst + (size_t)idx * p.nbins * 2, spectrum.ptr<T>(), (size_t)p.nbins * 2 * sizeof(T));
+                T* fr = frames.ptr<T>(idx);
+                for (int i = 0; i < N * C; i++)
+                    fr[i] = src[i] * win[i];
             }
-        });
+            Mat block = frames.rowRange(r.start, r.end), dstBlock = dst.rowRange(r.start, r.end);
+            if (p.nbins == N)
+                cv::dft(block, dstBlock, flags);
+            else
+            {
+                Mat spectrum;
+                cv::dft(block, spectrum, flags);
+                spectrum.colRange(0, p.nbins).copyTo(dstBlock);
+            }
+            CV_Assert(dstBlock.data == dst.ptr(r.start));
+        }, nstripes);
     }
 
     void forward(InputArrayOfArrays inputs_arr,
