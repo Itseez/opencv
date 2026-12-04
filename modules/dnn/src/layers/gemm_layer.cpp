@@ -357,6 +357,7 @@ public:
             packed_B.shrink_to_fit();
             thin_packed_B.clear();
             thin_packed_B.shrink_to_fit();
+
             engine_B.release();
 #ifdef HAVE_MLAS
             packed_B_mlas.release();
@@ -689,30 +690,29 @@ public:
 
         const int K = trans_a ? ma : na;
         Mat Yview = Y.reshape(1, rows);
+
+        // As in the float path: Y starts as beta * C, and A * B is added to it.
         const bool haveC = constC(mode) || inputs.size() >= 3;
+        if (haveC) {
+            const Mat& C = (inputs.size() >= 3) ? inputs.back() : blobs.back();
+            CV_CheckTypeEQ(C.depth(), CV_64F, "DNN/Gemm: C must be CV_64F to match A");
+            fillBroadcastCDouble(rows, N, C, (double)beta, Yview);
+        }
+
+        // Empty contraction (K == 0): A * B contributes nothing, so Y is beta * C or zeros.
         if (K == 0) {
-            if (haveC) {
-                const Mat& C = (inputs.size() >= 3) ? inputs.back() : blobs.back();
-                CV_CheckTypeEQ(C.depth(), CV_64F, "DNN/Gemm: C must be CV_64F to match A");
-                fillBroadcastCDouble(rows, N, C, (double)beta, Yview);
-            } else {
+            if (!haveC)
                 Yview.setTo(0.0);
-            }
             return;
         }
 
         // 2D views onto existing data, no copy; trans_a/trans_b via cv::gemm's own flags.
         Mat Aview = A.reshape(1, (int)(A.total() / (size_t)na));
         const int flags = (trans_a ? GEMM_1_T : 0) | (trans_b ? GEMM_2_T : 0);
-
-        if (haveC) {
-            const Mat& C = (inputs.size() >= 3) ? inputs.back() : blobs.back();
-            CV_CheckTypeEQ(C.depth(), CV_64F, "DNN/Gemm: C must be CV_64F to match A");
-            fillBroadcastCDouble(rows, N, C, (double)beta, Yview);
+        if (haveC)
             cv::gemm(Aview, B, (double)alpha, Yview, 1.0, Yview, flags);
-        } else {
+        else
             cv::gemm(Aview, B, (double)alpha, Mat(), 0.0, Yview, flags);
-        }
     }
 
 #ifdef HAVE_CUDA
