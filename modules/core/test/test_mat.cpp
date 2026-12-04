@@ -1597,11 +1597,11 @@ void testInt64Construction()
     EXPECT_EQ(point3.y, fromPoint3(1));
     EXPECT_EQ(point3.z, fromPoint3(2));
 
-    const cv::Vec<T, 4> toVec = fromVec.operator cv::Vec<T, 4>();
+    const cv::Vec<T, 4> toVec = fromVec;
     for (int i = 0; i < 4; ++i)
         EXPECT_EQ(vec[i], toVec[i]);
 
-    const cv::Matx<T, 2, 2> toMatx = fromMatx.operator cv::Matx<T, 2, 2>();
+    const cv::Matx<T, 2, 2> toMatx = fromMatx;
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 2; ++x)
             EXPECT_EQ(matx(y, x), toMatx(y, x));

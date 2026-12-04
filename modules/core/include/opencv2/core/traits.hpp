@@ -250,7 +250,7 @@ template<> class DataType<int64_t>
 {
 public:
     typedef int64_t     value_type;
-    typedef value_type  work_type;
+    typedef double      work_type;
     typedef value_type  channel_type;
     typedef value_type  vec_type;
     enum { generic_type = 0,
@@ -265,7 +265,7 @@ template<> class DataType<uint64_t>
 {
 public:
     typedef uint64_t    value_type;
-    typedef value_type  work_type;
+    typedef double      work_type;
     typedef value_type  channel_type;
     typedef value_type  vec_type;
     enum { generic_type = 0,
