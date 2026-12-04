@@ -4541,6 +4541,33 @@ TEST_P(Core_FiniteMask_bits, boundary_values)
 INSTANTIATE_TEST_CASE_P(/**/, Core_FiniteMask_bits,
     testing::Combine(testing::Values(CV_16F, CV_16BF), testing::Range(1, 5)));
 
+typedef testing::TestWithParam<std::tuple<int, int> > Core_FiniteMask_FP8;
+
+TEST_P(Core_FiniteMask_FP8, all_byte_values)
+{
+    const int depth = std::get<0>(GetParam());
+    const int cn = std::get<1>(GetParam());
+
+    // 256 pixels covers every possible FP8 byte encoding and exercises both SIMD and scalar tail
+    Mat src(1, 256, CV_MAKETYPE(depth, cn), Scalar::all(0));
+    uchar* p = src.ptr<uchar>();
+    for (int i = 0; i < 256; i++)
+        p[i * cn + (i % cn)] = (uchar)i;
+
+    Mat mask;
+    cv::finiteMask(src, mask);
+    ASSERT_EQ(CV_8UC1, mask.type());
+
+    for (int i = 0; i < 256; i++)
+    {
+        const bool isNan = depth == CV_8F_E4M3FN ? ((i & 0x7f) == 0x7f) : (i == 0x80);
+        EXPECT_EQ(isNan ? 0 : 255, mask.at<uchar>(i)) << "byte " << i;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_FiniteMask_FP8,
+    testing::Combine(testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ), testing::Range(1, 5)));
+
 ///////////////////////////////////////////////////////////////////////////////////
 typedef testing::TestWithParam<perf::MatDepth> NonZeroSupportedMatDepth;
 
@@ -5507,6 +5534,41 @@ TEST_P(Core_PatchNaNs, replaces_only_nans)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs, testing::Values(CV_16F, CV_16BF, CV_32F, CV_64F));
+
+typedef testing::TestWithParam<int> Core_PatchNaNs_FP8;
+
+TEST_P(Core_PatchNaNs_FP8, all_byte_values)
+{
+    const int depth = GetParam();
+    // 256 elements covers every possible FP8 byte encoding and exercises both SIMD and scalar tail
+    Mat a(1, 256, depth);
+    uchar* p = a.ptr<uchar>();
+    for (int i = 0; i < 256; i++)
+        p[i] = (uchar)i;
+
+    cv::patchNaNs(a, 7.5);
+    ASSERT_EQ(depth, a.depth());
+
+    uchar expectedVal = 0;
+    if (depth == CV_8F_E4M3FN)
+    {
+        fp8_t v(7.5f);
+        memcpy(&expectedVal, &v, 1);
+    }
+    else
+    {
+        fp8a_t v(7.5f);
+        memcpy(&expectedVal, &v, 1);
+    }
+
+    for (int i = 0; i < 256; i++)
+    {
+        const bool isNan = depth == CV_8F_E4M3FN ? ((i & 0x7f) == 0x7f) : (i == 0x80);
+        EXPECT_EQ(isNan ? expectedVal : (uchar)i, p[i]) << "byte " << i;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
 TEST(Core_Multiply, scale_simd_scalar_consistency)
 {
