@@ -867,10 +867,12 @@ bool  TiffDecoder::readData( Mat& img )
                 tile_height0 = 1;
             }
 
-            const size_t src_buffer_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * bpp), static_cast<size_t>(bitsPerByte));
+            // ncn, tile_width0 and bpp are 16/32 bit, so the samples per row are widened before
+            // multiplying: ncn <= 4, bpp <= 64 and tile_width0 <= TILE_MAX_WIDTH reach exactly 2^32
+            const size_t src_buffer_bytes_per_row = divUp(static_cast<size_t>(ncn) * static_cast<size_t>(tile_width0) * static_cast<size_t>(bpp), static_cast<size_t>(bitsPerByte));
             const size_t src_buffer_size = tile_height0 * src_buffer_bytes_per_row;
             CV_CheckLT(src_buffer_size, MAX_TILE_SIZE, "buffer_size is too large: >= 1Gb");
-            const size_t src_buffer_unpacked_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * dst_bpp), static_cast<size_t>(bitsPerByte));
+            const size_t src_buffer_unpacked_bytes_per_row = divUp(static_cast<size_t>(ncn) * static_cast<size_t>(tile_width0) * static_cast<size_t>(dst_bpp), static_cast<size_t>(bitsPerByte));
             const size_t src_buffer_unpacked_size = tile_height0 * src_buffer_unpacked_bytes_per_row;
             const bool needsUnpacking = (bpp < dst_bpp);
             AutoBuffer<uchar> _src_buffer(src_buffer_size);
