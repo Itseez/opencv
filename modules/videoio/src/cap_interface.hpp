@@ -244,11 +244,7 @@ public:
 
     bool setProperty(int propId, double value) CV_OVERRIDE
     {
-        // Prefetch properties do not move the stream, so queued frames stay valid.
-        // Anything else goes to the backend and may move it, so the queue is dropped.
-        const bool prefetchOnly = (propId == cv::CAP_PROP_PREFETCH_FRAMES ||
-                                   propId == cv::CAP_PROP_PREFETCH_DROP);
-        Pause pause(*this, !prefetchOnly);
+        Pause pause(*this);
         switch (propId)
         {
             case cv::CAP_PROP_PREFETCH_FRAMES:
@@ -265,7 +261,16 @@ public:
                 return true;
 
             default:
-                return inner->setProperty(propId, value);
+            {
+                if (!inner->setProperty(propId, value))
+                    return false;
+                // A seek moves the backend away from the frames read ahead, so they are dropped.
+                // Other properties only affect frames decoded from now on.
+                if (propId == cv::CAP_PROP_POS_FRAMES || propId == cv::CAP_PROP_POS_MSEC ||
+                    propId == cv::CAP_PROP_POS_AVI_RATIO)
+                    discardQueue();
+                return true;
+            }
         }
     }
 
@@ -274,7 +279,7 @@ public:
         if (ensureWorker())
         {
             std::unique_lock<std::mutex> lock(prefetchMutex);
-            prefetchCond.wait(lock, [this]{ return prefetchStop || prefetchEof || !prefetchQueue.empty(); });
+            prefetchCond.wait(lock, [this]{ return prefetchStop || !prefetchQueue.empty(); });
             return takeQueuedLocked();
         }
 
@@ -345,11 +350,9 @@ private:
     struct Pause
     {
         PrefetchCapture& cap;
-        Pause(PrefetchCapture& c, bool discardQueued) : cap(c)
+        Pause(PrefetchCapture& c) : cap(c)
         {
             cap.stopWorker();
-            if (discardQueued)
-                cap.discardQueue();
         }
         ~Pause()
         {
@@ -370,14 +373,23 @@ private:
 
     bool ensureWorker()
     {
-        if (prefetchDepth != 0 && !prefetchWorker.joinable())
+        if (prefetchDepth == 0)
+            return false;
+        if (prefetchFailed)
+        {
+            // The last grab failed and the caller has seen it. Try again, the way
+            // a direct capture does on its next grab.
+            stopWorker();
+            prefetchFailed = false;
+        }
+        if (!prefetchWorker.joinable())
             startWorker();
-        return prefetchDepth != 0 && prefetchWorker.joinable();
+        return prefetchWorker.joinable();
     }
 
     void startWorker()
     {
-        if (prefetchDepth == 0 || prefetchEof || !inner->isOpened())
+        if (prefetchDepth == 0 || prefetchFailed || !inner->isOpened())
             return;
         prefetchWorker = std::thread(&PrefetchCapture::loop, this);
     }
@@ -400,7 +412,7 @@ private:
         prefetchQueue.clear();
         current = Frame();
         currentIsQueued = false;
-        prefetchEof = false;
+        prefetchFailed = false;
     }
 
     // Take the oldest queued frame. Caller holds prefetchMutex.
@@ -409,7 +421,7 @@ private:
         while (!prefetchQueue.empty() && prefetchQueue.front().mat.empty())
         {
             prefetchQueue.pop_front();
-            prefetchEof = true;
+            prefetchFailed = true;
         }
         if (prefetchQueue.empty())
         {
@@ -485,7 +497,7 @@ private:
     std::deque<Frame> prefetchQueue;
     Frame current; // frame taken by the last grabFrame(); only ever touched by the consumer thread
     bool currentIsQueued = false; // did the last grabFrame() come from the queue?
-    bool prefetchEof = false; // the worker hit the end of the stream; cleared by anything that moves the stream
+    bool prefetchFailed = false; // the caller has seen a failed grab; the next grabFrame() retries
     std::thread prefetchWorker;
     size_t prefetchDepth;
     bool prefetchDrop;
