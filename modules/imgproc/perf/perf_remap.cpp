@@ -83,9 +83,8 @@ typedef TestBaseWithParam< tuple<Size, MatType, HalfRemapInter> > TestRemapHalf;
 // values in [0, 1) keep fp16 away from its overflow range
 static void halfRemapData(Size sz, int type, Mat& src, Mat& mapx, Mat& mapy)
 {
-    Mat src32(sz, CV_MAKETYPE(CV_32F, CV_MAT_CN(type)));
-    randu(src32, Scalar::all(0), Scalar::all(1));
-    src32.convertTo(src, type);
+    src.create(sz, type);
+    randu(src, Scalar::all(0), Scalar::all(1));
 
     mapx.create(sz, CV_32FC1);
     mapy.create(sz, CV_32FC1);

@@ -3268,7 +3268,8 @@ namespace {
 // float degrades to INTER_LINEAR, which has no fixed-point kernel to be exact about.
 int resolveInterpolation(const ResizeParams& params, int depth)
 {
-    if (params.interpolation == INTER_LINEAR_EXACT && (depth == CV_32F || depth == CV_64F))
+    if (params.interpolation == INTER_LINEAR_EXACT &&
+        (depth == CV_32F || depth == CV_64F || isHalfFloat(depth)))
         return INTER_LINEAR;
     return params.interpolation;
 }
@@ -3534,6 +3535,8 @@ public:
             0,
             resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
             resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
+            resizeAreaFast_<hfloat, float, ResizeAreaFastNoVec<hfloat, float> >,
+            resizeAreaFast_<bfloat, float, ResizeAreaFastNoVec<bfloat, float> >,
             0
         };
         func = areafast_tab[CV_MAT_DEPTH(type)];
@@ -3586,7 +3589,8 @@ public:
         {
             resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
             resizeArea_<short, float>, 0, resizeArea_<float, float>,
-            resizeArea_<double, double>, 0
+            resizeArea_<double, double>, resizeArea_<hfloat, float>,
+            resizeArea_<bfloat, float>, 0
         };
         const int cn = CV_MAT_CN(type);
         func = area_tab[CV_MAT_DEPTH(type)];
@@ -3775,79 +3779,6 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
 
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     const double scale_x = 1./inv_scale_x, scale_y = 1./inv_scale_y;
-    static ResizeAreaFastFunc areafast_tab[CV_DEPTH_MAX] =
-    {
-        resizeAreaFast_<uchar, int, ResizeAreaFastVec<uchar, ResizeAreaFastVec_SIMD_8u> >,
-        0,
-        resizeAreaFast_<ushort, float, ResizeAreaFastVec<ushort, ResizeAreaFastVec_SIMD_16u> >,
-        resizeAreaFast_<short, float, ResizeAreaFastVec<short, ResizeAreaFastVec_SIMD_16s> >,
-        0,
-        resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
-        resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
-        resizeAreaFast_<hfloat, float, ResizeAreaFastNoVec<hfloat, float> >,
-        resizeAreaFast_<bfloat, float, ResizeAreaFastNoVec<bfloat, float> >,
-        0
-    };
-
-    static ResizeAreaFunc area_tab[CV_DEPTH_MAX] =
-    {
-        resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
-        resizeArea_<short, float>, 0, resizeArea_<float, float>,
-        resizeArea_<double, double>, resizeArea_<hfloat, float>,
-        resizeArea_<bfloat, float>, 0
-    };
-
-    static be_resize_func linear_exact_tab[CV_DEPTH_MAX] =
-    {
-        resize_bitExact<uchar, interpolationLinear<uchar> >,
-        resize_bitExact<schar, interpolationLinear<schar> >,
-        resize_bitExact<ushort, interpolationLinear<ushort> >,
-        resize_bitExact<short, interpolationLinear<short> >,
-        resize_bitExact<int, interpolationLinear<int> >,
-        0,
-        0,
-        0
-    };
-
-    double scale_x = 1./inv_scale_x, scale_y = 1./inv_scale_y;
-
-    int iscale_x = saturate_cast<int>(scale_x);
-    int iscale_y = saturate_cast<int>(scale_y);
-
-    bool is_area_fast = std::abs(scale_x - iscale_x) < DBL_EPSILON &&
-            std::abs(scale_y - iscale_y) < DBL_EPSILON;
-
-    Mat src(Size(src_width, src_height), src_type, const_cast<uchar*>(src_data), src_step);
-    Mat dst(dsize, src_type, dst_data, dst_step);
-
-    if (interpolation == INTER_LINEAR_EXACT)
-    {
-        // in case of inv_scale_x && inv_scale_y is equal to 0.5
-        // INTER_AREA (fast) is equal to bit exact INTER_LINEAR
-        if (is_area_fast && iscale_x == 2 && iscale_y == 2 && cn != 2)//Area resize implementation for 2-channel images isn't bit-exact
-            interpolation = INTER_AREA;
-        else
-        {
-            be_resize_func func = linear_exact_tab[depth];
-            CV_Assert(func != 0);
-            func(src_data, src_step, src_width, src_height,
-                 dst_data, dst_step, dst_width, dst_height,
-                 cn, inv_scale_x, inv_scale_y);
-            return;
-        }
-    }
-
-    if( interpolation == INTER_NEAREST )
-    {
-        resizeNN( src, dst, inv_scale_x, inv_scale_y );
-        return;
-    }
-
-    if( interpolation == INTER_NEAREST_EXACT )
-    {
-        resizeNN_bitexact( src, dst, inv_scale_x, inv_scale_y );
-        return;
-    }
 
     int k, sx, sy, dx, dy;
     // The tables and row kernels index samples times taps with int.
@@ -4483,39 +4414,6 @@ void cv::resize( InputArray _src, OutputArray _dst, const ResizeParams& params )
         _dst.create((int)srcs.size(), 1, 0);
         for (size_t i = 0; i < srcs.size(); i++)
             resizeImage(srcs[i], _dst.getUMatRef((int)i), params);
-        CV_Assert(inv_scale_x > 0); CV_Assert(inv_scale_y > 0);
-        dsize = Size(saturate_cast<int>(ssize.width*inv_scale_x),
-                     saturate_cast<int>(ssize.height*inv_scale_y));
-        CV_Assert( !dsize.empty() );
-    }
-    else
-    {
-        inv_scale_x = (double)dsize.width/ssize.width;
-        inv_scale_y = (double)dsize.height/ssize.height;
-        CV_Assert(inv_scale_x > 0); CV_Assert(inv_scale_y > 0);
-    }
-
-    const int sdepth = _src.depth();
-    if (interpolation == INTER_LINEAR_EXACT &&
-        (sdepth == CV_32F || sdepth == CV_64F || isHalfFloat(sdepth)))
-        interpolation = INTER_LINEAR; // If depth isn't supported fallback to generic resize
-
-    CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
-               ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
-
-    // Fake reference to source. Resolves issue 13577 in case of src == dst.
-    UMat srcUMat;
-    if (_src.isUMat())
-        srcUMat = _src.getUMat();
-
-    Mat src = _src.getMat();
-    _dst.create(dsize, _src.type());
-    Mat dst = _dst.getMat();
-
-    if (dsize == ssize)
-    {
-        // Source and destination are of same size. Use simple copy.
-        src.copyTo(dst);
         return;
     }
 

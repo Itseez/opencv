@@ -827,8 +827,7 @@ TEST_P(Remap_HalfFloat, accuracy_vs_fp32)
                     const Mat& mxf = relative ? mapRelX : mapAbsX;
                     const Mat& myf = relative ? mapRelY : mapAbsY;
 
-                    // CV_16SC2 map: a float map sends 32F down a fast path the
-                    // half depths do not share, snapping position to 1/32 px
+                    // half snaps float maps to 1/32 px, the same as CV_16SC2
                     Mat mx, my;
                     const bool nn = (interp == INTER_NEAREST);
                     cv::convertMaps(mxf, myf, mx, my, CV_16SC2, nn);
@@ -845,6 +844,13 @@ TEST_P(Remap_HalfFloat, accuracy_vs_fp32)
                     actual.convertTo(actual32, CV_MAKETYPE(CV_32F, cn));
 
                     EXPECT_LE(cvtest::norm(actual32, expected, NORM_INF), tol);
+
+                    // float maps, the common call
+                    Mat actualF, actualF32;
+                    ASSERT_NO_THROW(cv::remap(srcHalf, actualF, mxf, myf, flags, border));
+                    actualF.convertTo(actualF32, CV_MAKETYPE(CV_32F, cn));
+
+                    EXPECT_LE(cvtest::norm(actualF32, expected, NORM_INF), tol);
                 }
     }
 }

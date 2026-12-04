@@ -67,9 +67,8 @@ typedef TestBaseWithParam< tuple<Size, HalfWarpInter, MatType> > TestWarpAffineH
 // values in [0, 1) keep fp16 away from its overflow range
 static Mat halfWarpSrc(Size sz, int type)
 {
-    Mat src32(sz, CV_MAKETYPE(CV_32F, CV_MAT_CN(type))), src;
-    randu(src32, Scalar::all(0), Scalar::all(1));
-    src32.convertTo(src, type);
+    Mat src(sz, type);
+    randu(src, Scalar::all(0), Scalar::all(1));
     return src;
 }
 
