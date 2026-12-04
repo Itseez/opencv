@@ -41,10 +41,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <class T>
         __global__ void reciprocal(Span<T> output, T epsilon) {
-            for (auto idx : grid_stride_range(output.size())) {
-                const T sum = output[idx] + epsilon;
-                output[idx] = sum == T(0) ? T(0) : T(1) / sum;
-            }
+            for (auto idx : grid_stride_range(output.size()))
+                output[idx] = T(1) / (output[idx] + epsilon);
         }
 
         template <class T>
@@ -62,8 +60,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         __global__ void rsqrt(Span<T> output, T epsilon) {
             for (auto idx : grid_stride_range(output.size())) {
                 using device::sqrt;
-                const T sum = output[idx] + epsilon;
-                output[idx] = sum == T(0) ? T(0) : T(1) / sqrt(sum);
+                output[idx] = T(1) / sqrt(output[idx] + epsilon);
             }
         }
 

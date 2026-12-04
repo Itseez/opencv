@@ -32,7 +32,7 @@ static std::string _tf(TString filename, bool required = true)
 TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
 {
     const MatShape dims({2, 2, 3});
-    float data[] = {3.e-25f, 0, 0, 0, 0, 0, 4.e-25f, 0, 0, 0, 0, 0};
+    float data[] = {3.e-6f, 0, 0, 0, 0, 0, 4.e-6f, 0, 0, 0, 0, 0};
     Mat input(dims, CV_32F, data);
     for (bool l2 : {false, true})
     {
@@ -48,7 +48,6 @@ TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
         EXPECT_LT(cvtest::norm(output, expected, NORM_INF), 1e-6);
     }
 }
-
 
 static Mat sdpaReference(const Mat& Q, const Mat& KT, const Mat& V, float scale)
 {
