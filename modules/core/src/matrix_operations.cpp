@@ -825,7 +825,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         src.convertTo(_dst, dtype);
         return;
     }
-    if (sdepth == CV_16F)
+    // Max and min have no 2D kernels for these depths, but the n-dimensional path implements
+    // them, so cv::reduce already accepts them once the input has more than two dimensions.
+    // Route the 2D case there too, so the accepted depths do not depend on src.dims.
+    const bool reduceND = sdepth == CV_16F ||
+        ((op == REDUCE_MAX || op == REDUCE_MIN) &&
+         (sdepth == CV_16BF || sdepth == CV_Bool || sdepth == CV_64U ||
+          sdepth == CV_64S || sdepth == CV_32U));
+    if (reduceND)
     {
         if (src.dims <= 1)
         {
