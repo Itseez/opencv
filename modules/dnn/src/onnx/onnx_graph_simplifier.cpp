@@ -25,6 +25,8 @@
 #undef NOMINMAX
 #define NOMINMAX  // this file has a variable named 'min'
 #include <windows.h>  // CreateFileW(), GetFinalPathNameByHandleW()
+#elif OPENCV_HAVE_FILESYSTEM_SUPPORT
+#include <stdlib.h>  // realpath()
 #endif
 
 namespace cv { namespace dnn {
@@ -1995,14 +1997,19 @@ static bool resolveReparsePoints(const std::string& path, std::string& result)
 #endif
 
 // The path with every link in it resolved, i.e. the name the open will land on. False when that
-// name cannot be established.
+// name cannot be established, a missing file included.
 static bool canonicalPath(const std::string& path, std::string& result)
 {
-    const std::string full_path = utils::fs::canonical(path);
 #ifdef _WIN32
-    return resolveReparsePoints(full_path, result);
+    return resolveReparsePoints(utils::fs::canonical(path), result);
 #else
-    result = full_path;  // canonical() is realpath() here, which resolves links already
+    // utils::fs::canonical() hands the path back as given when realpath() fails, which cannot be
+    // told from a path that was canonical already, so realpath() is asked directly.
+    char* real = realpath(path.c_str(), NULL);
+    if (real == NULL)
+        return false;
+    result = real;
+    free(real);
     return true;
 #endif
 }
@@ -2029,24 +2036,19 @@ static std::string resolveExternalDataPath(const std::string& base_path,
 
     std::string full_path = utils::fs::join(base_path, location);
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
-    // Only an existing file says anything about containment; a missing one still fails at the
-    // open, with the message it had before.
-    if (utils::fs::exists(full_path))
-    {
-        // A name that cannot be canonicalized is rejected rather than compared as it is: the
-        // check would then run on a path whose reparse points were never resolved.
-        std::string real_path, real_base;
-        if (!canonicalPath(full_path, real_path) || !canonicalPath(base_path, real_base))
-            CV_Error(Error::StsBadArg,
-                     format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be "
-                            "resolved to a canonical path", location.c_str(), tensor_name.c_str()));
-        if (!isPathInsideDir(real_base, real_path))
-            CV_Error(Error::StsBadArg,
-                     format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
-                            "outside the model directory", location.c_str(), tensor_name.c_str(),
-                            real_path.c_str()));
-        full_path = real_path;
-    }
+    // A name that cannot be canonicalized, a missing file among them, is rejected rather than
+    // compared as it is: the check would then run on a path whose links were never resolved.
+    std::string real_path, real_base;
+    if (!canonicalPath(full_path, real_path) || !canonicalPath(base_path, real_base))
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be "
+                        "resolved to a canonical path", location.c_str(), tensor_name.c_str()));
+    if (!isPathInsideDir(real_base, real_path))
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
+                        "outside the model directory", location.c_str(), tensor_name.c_str(),
+                        real_path.c_str()));
+    full_path = real_path;
 #endif
     return full_path;
 }

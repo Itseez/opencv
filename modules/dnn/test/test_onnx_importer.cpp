@@ -11,6 +11,7 @@
 #include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/core/utils/filesystem.hpp>
+#include <functional>
 #include <numeric>
 #ifndef _WIN32
 #include <unistd.h>  // symlink()
@@ -4250,6 +4251,22 @@ static void writeTestFile(const std::string& path, const std::string& data)
     ASSERT_TRUE(f.good()) << path;
 }
 
+// The rejection has to come from the location check itself: a file that merely does not exist
+// throws as well, with another code and message.
+static void expectExternalDataRejected(const std::function<void()>& load, const std::string& message)
+{
+    try
+    {
+        load();
+        ADD_FAILURE() << "external data was loaded";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(Error::StsBadArg, e.code) << e.err;
+        EXPECT_NE(std::string::npos, e.err.find(message)) << e.err;
+    }
+}
+
 // An external tensor's "location" is relative to the model directory. It was joined onto
 // that directory as given, so "../x" or a symlinked component read files outside it, and an
 // in-memory model or a single tensor file read against the process directory, which Identity
@@ -4289,10 +4306,18 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
         SCOPED_TRACE(location);
         writeTestFile(escapePath, externalDataModel(location, secret.size()));
         for (bool mapExternalData : { true, false })
-            EXPECT_THROW(readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData), cv::Exception);
+            expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
+                                       "must be a relative path inside the model directory");
         writeTestFile(escapeTensorPath, externalTensorProto(location, secret.size()));
-        EXPECT_THROW(readTensorFromONNX(escapeTensorPath), cv::Exception);
+        expectExternalDataRejected([&] { readTensorFromONNX(escapeTensorPath); },
+                                   "must be a relative path inside the model directory");
     }
+
+    // A location that does not exist cannot be checked for containment, so it is rejected at the
+    // check rather than left to fail at the open.
+    writeTestFile(escapePath, externalDataModel("missing.bin", secret.size()));
+    expectExternalDataRejected([&] { readNetFromONNX(escapePath); },
+                               "cannot be resolved to a canonical path");
 
     // An in-memory model has no directory to be relative to, so it carries no external data:
     // a plain relative location would otherwise be read from the process directory.
@@ -4301,7 +4326,8 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
     {
         SCOPED_TRACE(location);
         const std::string buffer = externalDataModel(location, secret.size());
-        EXPECT_THROW(readNetFromONNX(buffer.data(), buffer.size()), cv::Exception);
+        expectExternalDataRejected([&] { readNetFromONNX(buffer.data(), buffer.size()); },
+                                   "cannot be resolved without the directory of the model");
     }
 
 #ifndef _WIN32
@@ -4317,7 +4343,8 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
         SCOPED_TRACE(location);
         writeTestFile(escapePath, externalDataModel(location, secret.size()));
         for (bool mapExternalData : { true, false })
-            EXPECT_THROW(readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData), cv::Exception);
+            expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
+                                       "outside the model directory");
     }
     // remove_all() would follow 'up' back out of the model directory.
     EXPECT_EQ(0, remove(parentLink.c_str()));
