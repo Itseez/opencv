@@ -5,34 +5,107 @@ on:
     branches:
       - 5.x
 
+concurrency:
+  group: PR-5.x-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
+    steps:
+      - name: Check for docs-only PR
+        id: changes
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const isDocsFile = file => {
+              if (/(^|\/)(CMakeLists\.txt|.*\.cmake)$/i.test(file)) {
+                return false;
+              }
+              return /^(doc|docs_sphinx)\//.test(file) ||
+                /^\.github\/(ISSUE_TEMPLATE(\/|\.md$)|PULL_REQUEST_TEMPLATE\.md$|FUNDING\.yml$)/.test(file) ||
+                /^(AGENTS|AI_POLICY|CONTRIBUTING|README|SECURITY)\.md$/i.test(file) ||
+                /^(COPYRIGHT|LICENSE|supporters\.txt)$/.test(file) ||
+                /\.(md|markdown|rst)$/i.test(file);
+            };
+
+            let docsOnly = false;
+            let fileCount = 'unknown';
+            try {
+              const changedFiles = await github.paginate(
+                github.rest.pulls.listFiles,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: context.issue.number,
+                  per_page: 100,
+                }
+              );
+              fileCount = changedFiles.length.toString();
+              const files = changedFiles.flatMap(file =>
+                [file.filename, file.previous_filename].filter(Boolean)
+              );
+              // pulls.listFiles caps at 3000 entries; only classify as docs-only if complete.
+              docsOnly = files.length > 0 && changedFiles.length < 3000 && files.every(isDocsFile);
+            } catch (error) {
+              core.warning(`Unable to inspect changed files, running full CI: ${error.message}`);
+            }
+
+            core.setOutput('docs_only', docsOnly.toString());
+            await core.summary
+              .addHeading('CI selection')
+              .addTable([
+                [{data: 'Mode', header: true}, {data: docsOnly ? 'docs-only' : 'full', header: true}],
+                ['Changed files', fileCount],
+              ])
+              .write();
+
   Linux:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-Linux.yaml@main
     with:
       workflow_branch: 'main'
 
   Linux-no-HAL:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-Linux-NoHAL.yaml@main
 
   Linux-Apline:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-Linux-Alpine.yaml@main
 
   Windows:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-Windows.yaml@main
     with:
       workflow_branch: main
 
   Ubuntu2404-ARM64:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-ARM64.yaml@main
 
   Ubuntu2404-ARM64-Debug:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-ARM64-Debug.yaml@main
 
   Ubuntu2004-x64-OpenVINO:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-U20-OpenVINO.yaml@main
 
   Ubuntu2004-x64-CUDA:
-    if: "${{ contains(github.event.pull_request.labels.*.name, 'category: dnn') || contains(github.event.pull_request.labels.*.name, 'category: dnn (onnx)') || contains(github.event.pull_request.labels.*.name, 'category: gpu/cuda (contrib)') }}"
+    needs: classify
+    if: "${{ needs.classify.outputs.docs_only != 'true' && (contains(github.event.pull_request.labels.*.name, 'category: dnn') || contains(github.event.pull_request.labels.*.name, 'category: dnn (onnx)') || contains(github.event.pull_request.labels.*.name, 'category: gpu/cuda (contrib)')) }}"
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-U20-Cuda.yaml@main
 
 # Vulkan configuration disabled as Vulkan backend for DNN does not support int/int64 for now
@@ -41,24 +114,34 @@ jobs:
 #    uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-W10-Vulkan.yaml@main
 
   macOS-ARM64:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-macOS-ARM64.yaml@main
 
 #  macOS-ARM64-Vulkan:
 #    uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-macOS-ARM64-Vulkan.yaml@main
 
   macOS-x64:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-macOS-x86_64.yaml@main
 
   iOS:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-iOS.yaml@main
 
   Android:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-Android.yaml@main
 
   docs:
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-5.x-docs.yaml@main
 
   Linux-RISC-V-Clang:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
     uses: opencv/ci-gha-workflow/.github/workflows/OCV-PR-RISCV.yaml@main
     with:
       workflow_branch: main
