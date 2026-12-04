@@ -133,11 +133,45 @@ FarnebackPolyExp( const Mat& src, Mat& dst, int n, double sigma )
     dst.create( height, width, CV_32FC(5));
 
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
-    // Universal interleaved stores support up to four channels.
-    // Reuse planar scratch space to assemble the five-channel output.
     const int simdLanes = VTraits<v_float32>::vlanes();
     AutoBuffer<float> polyPlane(simdLanes * 5);
     float* plane = polyPlane.data();
+
+    const int doubleLanes = VTraits<v_float64>::vlanes();
+
+    // These coefficients are independent of both x and y.
+    const v_float32 v_g0 = vx_setall_f32(g[0]);
+    const v_float64 v_zero = vx_setall_f64(0.0);
+    const v_float64 ig11v = vx_setall_f64(ig11);
+    const v_float64 ig03v = vx_setall_f64(ig03);
+    const v_float64 ig33v = vx_setall_f64(ig33);
+    const v_float64 ig55v = vx_setall_f64(ig55);
+
+    // Pre-expand the coefficients indexed by kk.
+    const size_t floatPlaneSize = static_cast<size_t>(n) * simdLanes;
+    const size_t doublePlaneSize = static_cast<size_t>(n) * doubleLanes;
+    AutoBuffer<float> coefficients32(floatPlaneSize * 2);
+    AutoBuffer<double> coefficients64(doublePlaneSize * 2);
+    float* g32Table = coefficients32.data();
+    float* xg32Table = g32Table + floatPlaneSize;
+    double* g64Table = coefficients64.data();
+    double* xxg64Table = g64Table + doublePlaneSize;
+
+    for (int kk = 1; kk <= n; ++kk)
+    {
+        const size_t offset32 = static_cast<size_t>(kk - 1) * simdLanes;
+        const size_t offset64 = static_cast<size_t>(kk - 1) * doubleLanes;
+        std::fill(g32Table + offset32,
+                  g32Table + offset32 + simdLanes, g[kk]);
+        std::fill(xg32Table + offset32,
+                  xg32Table + offset32 + simdLanes, xg[kk]);
+        std::fill(g64Table + offset64,
+                  g64Table + offset64 + doubleLanes,
+                  static_cast<double>(g[kk]));
+        std::fill(xxg64Table + offset64,
+                  xxg64Table + offset64 + doubleLanes,
+                  static_cast<double>(xxg[kk]));
+    }
 #endif
 
     for( y = 0; y < height; y++ )
@@ -186,20 +220,26 @@ FarnebackPolyExp( const Mat& src, Mat& dst, int n, double sigma )
             v_float32 c0, c1, c2;
             v_load_deinterleave(row + x * 3, c0, c1, c2);
 
-            // Multiply in f32 before converting to f64.
-            v_float32 t0 = v_mul(c0, vx_setall_f32(g[0]));
+
+            v_float32 t0 = v_mul(c0, v_g0);
             v_float64 b1_lo = v_cvt_f64(t0), b1_hi = v_cvt_f64_high(t0);
-            v_float32 t1 = v_mul(c1, vx_setall_f32(g[0]));
+            v_float32 t1 = v_mul(c1, v_g0);
             v_float64 b3_lo = v_cvt_f64(t1), b3_hi = v_cvt_f64_high(t1);
-            v_float32 t2 = v_mul(c2, vx_setall_f32(g[0]));
+            v_float32 t2 = v_mul(c2, v_g0);
             v_float64 b5_lo = v_cvt_f64(t2), b5_hi = v_cvt_f64_high(t2);
-            v_float64 zero = vx_setall_f64(0.0);
-            v_float64 b2_lo = zero, b2_hi = zero;
-            v_float64 b4_lo = zero, b4_hi = zero;
-            v_float64 b6_lo = zero, b6_hi = zero;
+            v_float64 b2_lo = v_zero, b2_hi = v_zero;
+            v_float64 b4_lo = v_zero, b4_hi = v_zero;
+            v_float64 b6_lo = v_zero, b6_hi = v_zero;
 
             for (int kk = 1; kk <= n; ++kk)
             {
+                const size_t offset32 = static_cast<size_t>(kk - 1) * simdLanes;
+                const size_t offset64 = static_cast<size_t>(kk - 1) * doubleLanes;
+                const v_float32 g32 = vx_load(g32Table + offset32);
+                const v_float32 xg32 = vx_load(xg32Table + offset32);
+                const v_float64 gk = vx_load(g64Table + offset64);
+                const v_float64 xxgk = vx_load(xxg64Table + offset64);
+
                 v_float32 p0, p1, p2, m0, m1, m2;
                 v_load_deinterleave(row + (x + kk) * 3, p0, p1, p2);
                 v_load_deinterleave(row + (x - kk) * 3, m0, m1, m2);
@@ -207,44 +247,38 @@ FarnebackPolyExp( const Mat& src, Mat& dst, int n, double sigma )
                 // Add in f32 before converting to f64.
                 v_float32 tg = v_add(p0, m0);
                 v_float64 tg_lo = v_cvt_f64(tg), tg_hi = v_cvt_f64_high(tg);
-                v_float64 gk = vx_setall_f64(g[kk]);
-                v_float64 xxgk = vx_setall_f64(xxg[kk]);
                 b1_lo = v_fma(tg_lo, gk, b1_lo);
                 b1_hi = v_fma(tg_hi, gk, b1_hi);
                 b4_lo = v_fma(tg_lo, xxgk, b4_lo);
                 b4_hi = v_fma(tg_hi, xxgk, b4_hi);
 
-                // b2: multiply in f32 before converting to f64.
-                v_float32 d0 = v_mul(v_sub(p0, m0), vx_setall_f32(xg[kk]));
+                // Multiply in f32 before converting to f64.
+                v_float32 d0 = v_mul(v_sub(p0, m0), xg32);
                 b2_lo = v_add(b2_lo, v_cvt_f64(d0));
                 b2_hi = v_add(b2_hi, v_cvt_f64_high(d0));
                 // b3 += (p1 + m1) * g[kk]
-                v_float32 s1 = v_mul(v_add(p1, m1), vx_setall_f32(g[kk]));
+                v_float32 s1 = v_mul(v_add(p1, m1), g32);
                 b3_lo = v_add(b3_lo, v_cvt_f64(s1));
                 b3_hi = v_add(b3_hi, v_cvt_f64_high(s1));
                 // b6 += (p1 - m1) * xg[kk]
-                v_float32 d1 = v_mul(v_sub(p1, m1), vx_setall_f32(xg[kk]));
+                v_float32 d1 = v_mul(v_sub(p1, m1), xg32);
                 b6_lo = v_add(b6_lo, v_cvt_f64(d1));
                 b6_hi = v_add(b6_hi, v_cvt_f64_high(d1));
                 // b5 += (p2 + m2) * g[kk]
-                v_float32 s2 = v_mul(v_add(p2, m2), vx_setall_f32(g[kk]));
+                v_float32 s2 = v_mul(v_add(p2, m2), g32);
                 b5_lo = v_add(b5_lo, v_cvt_f64(s2));
                 b5_hi = v_add(b5_hi, v_cvt_f64_high(s2));
             }
 
-            v_float64 ig11v = vx_setall_f64(ig11);
-            v_float64 ig03v = vx_setall_f64(ig03);
-            v_float64 ig33v = vx_setall_f64(ig33);
-            v_float64 ig55v = vx_setall_f64(ig55);
             v_float32 r0 = v_cvt_f32(v_mul(b3_lo, ig11v), v_mul(b3_hi, ig11v));
             v_float32 r1 = v_cvt_f32(v_mul(b2_lo, ig11v), v_mul(b2_hi, ig11v));
             v_float32 r2 = v_cvt_f32(v_add(v_mul(b1_lo, ig03v), v_mul(b5_lo, ig33v)),
-                                    v_add(v_mul(b1_hi, ig03v), v_mul(b5_hi, ig33v)));
+                                     v_add(v_mul(b1_hi, ig03v), v_mul(b5_hi, ig33v)));
             v_float32 r3 = v_cvt_f32(v_add(v_mul(b1_lo, ig03v), v_mul(b4_lo, ig33v)),
-                                    v_add(v_mul(b1_hi, ig03v), v_mul(b4_hi, ig33v)));
+                                     v_add(v_mul(b1_hi, ig03v), v_mul(b4_hi, ig33v)));
             v_float32 r4 = v_cvt_f32(v_mul(b6_lo, ig55v), v_mul(b6_hi, ig55v));
 
-            // Store the five planes, then interleave them in the output.
+            // Store the five planes, then interleave the output.
             v_store(plane, r0);
             v_store(plane + simdLanes, r1);
             v_store(plane + simdLanes * 2, r2);
@@ -524,15 +558,7 @@ FarnebackUpdateFlow_GaussianBlur( const Mat& _R0, const Mat& _R1,
     for( i = 0; i <= m; i++ )
         kernel[i] = (float)(kernel[i]*s);
 
-#if CV_SIMD128
-    float* simd_kernel = alignPtr(kernel + m+1, 16);
-    {
-        for( i = 0; i <= m; i++ )
-            v_store(simd_kernel + i*4, v_setall_f32(kernel[i]));
-    }
-#endif
-
-#if CV_SIMD_SCALABLE
+#if CV_SIMD || CV_SIMD_SCALABLE
     // Expand each coefficient into contiguous memory once per function call.
     // Both blur passes reuse this buffer through ordinary vector loads.
     const int kernel_lanes = VTraits<v_float32>::vlanes();
@@ -559,9 +585,31 @@ FarnebackUpdateFlow_GaussianBlur( const Mat& _R0, const Mat& _R1,
 
         x = 0;
 
-#if CV_SIMD_SCALABLE
+#if CV_SIMD || CV_SIMD_SCALABLE
         // Load the pre-expanded coefficients from contiguous memory.
         const int lanes = VTraits<v_float32>::vlanes();
+        // Process 4 vectors per iteration and reuse each coefficient load.
+        for (; x <= width * 5 - 4 * lanes; x += 4 * lanes)
+        {
+            const v_float32 centerCoefficient = vx_load(expanded_kernel.data());
+            v_float32 acc0 = v_mul(vx_load(srow[m] + x + 0 * lanes), centerCoefficient);
+            v_float32 acc1 = v_mul(vx_load(srow[m] + x + 1*lanes), centerCoefficient);
+            v_float32 acc2 = v_mul(vx_load(srow[m] + x + 2 * lanes), centerCoefficient);
+            v_float32 acc3 = v_mul(vx_load(srow[m] + x + 3*lanes), centerCoefficient);
+            for (i = 1; i <= m; ++i)
+            {
+                const v_float32 coefficient = vx_load(
+                    expanded_kernel.data() + static_cast<size_t>(i) * kernel_lanes);
+                acc0 = v_fma(v_add(vx_load(srow[m-i] + x + 0 * lanes), vx_load(srow[m+i] + x + 0 * lanes)), coefficient, acc0);
+                acc1 = v_fma(v_add(vx_load(srow[m-i] + x + 1*lanes), vx_load(srow[m+i] + x + 1*lanes)), coefficient, acc1);
+                acc2 = v_fma(v_add(vx_load(srow[m-i] + x + 2 * lanes), vx_load(srow[m+i] + x + 2 * lanes)), coefficient, acc2);
+                acc3 = v_fma(v_add(vx_load(srow[m-i] + x + 3*lanes), vx_load(srow[m+i] + x + 3*lanes)), coefficient, acc3);
+            }
+            v_store(vsum + x + 0 * lanes, acc0);
+            v_store(vsum + x + 1*lanes, acc1);
+            v_store(vsum + x + 2 * lanes, acc2);
+            v_store(vsum + x + 3*lanes, acc3);
+        }
         for (; x <= width*5 - lanes; x += lanes)
         {
             v_float32 acc = v_mul(vx_load(srow[m] + x), vx_load(expanded_kernel.data()));
@@ -572,55 +620,6 @@ FarnebackUpdateFlow_GaussianBlur( const Mat& _R0, const Mat& _R1,
                 acc = v_fma(v_add(vx_load(srow[m-i] + x), vx_load(srow[m+i] + x)), coefficient, acc);
             }
             v_store(vsum + x, acc);
-        }
-#elif CV_SIMD128
-        {
-            for( ; x <= width*5 - 16; x += 16 )
-            {
-                const float *sptr0 = srow[m], *sptr1;
-                v_float32x4 g4 = v_load(simd_kernel);
-                v_float32x4 s0, s1, s2, s3;
-                s0 = v_mul(v_load(sptr0 + x), g4);
-                s1 = v_mul(v_load(sptr0 + x + 4), g4);
-                s2 = v_mul(v_load(sptr0 + x + 8), g4);
-                s3 = v_mul(v_load(sptr0 + x + 12), g4);
-
-                for( i = 1; i <= m; i++ )
-                {
-                    v_float32x4 x0, x1;
-                    sptr0 = srow[m+i], sptr1 = srow[m-i];
-                    g4 = v_load(simd_kernel + i*4);
-                    x0 = v_add(v_load(sptr0 + x), v_load(sptr1 + x));
-                    x1 = v_add(v_load(sptr0 + x + 4), v_load(sptr1 + x + 4));
-                    s0 = v_muladd(x0, g4, s0);
-                    s1 = v_muladd(x1, g4, s1);
-                    x0 = v_add(v_load(sptr0 + x + 8), v_load(sptr1 + x + 8));
-                    x1 = v_add(v_load(sptr0 + x + 12), v_load(sptr1 + x + 12));
-                    s2 = v_muladd(x0, g4, s2);
-                    s3 = v_muladd(x1, g4, s3);
-                }
-
-                v_store(vsum + x, s0);
-                v_store(vsum + x + 4, s1);
-                v_store(vsum + x + 8, s2);
-                v_store(vsum + x + 12, s3);
-            }
-
-            for( ; x <= width*5 - 4; x += 4 )
-            {
-                const float *sptr0 = srow[m], *sptr1;
-                v_float32x4 g4 = v_load(simd_kernel);
-                v_float32x4 s0 = v_mul(v_load(sptr0 + x), g4);
-
-                for( i = 1; i <= m; i++ )
-                {
-                    sptr0 = srow[m+i], sptr1 = srow[m-i];
-                    g4 = v_load(simd_kernel + i*4);
-                    v_float32x4 x0 = v_add(v_load(sptr0 + x), v_load(sptr1 + x));
-                    s0 = v_muladd(x0, g4, s0);
-                }
-                v_store(vsum + x, s0);
-            }
         }
 #endif
         for( ; x < width*5; x++ )
@@ -640,9 +639,25 @@ FarnebackUpdateFlow_GaussianBlur( const Mat& _R0, const Mat& _R1,
 
         // horizontal blur
         x = 0;
-#if CV_SIMD_SCALABLE
+#if CV_SIMD || CV_SIMD_SCALABLE
         // Load the pre-expanded coefficients from contiguous memory.
         const int hlanes = VTraits<v_float32>::vlanes();
+        // Process 2 vectors per iteration and reuse each coefficient load.
+        for (; x <= width * 5 - 2 * hlanes; x += 2 * hlanes)
+        {
+            const v_float32 centerCoefficient = vx_load(expanded_kernel.data());
+            v_float32 acc0 = v_mul(vx_load(vsum + x + 0 * hlanes), centerCoefficient);
+            v_float32 acc1 = v_mul(vx_load(vsum + x + 1*hlanes), centerCoefficient);
+            for (i = 1; i <= m; ++i)
+            {
+                const v_float32 coefficient = vx_load(
+                    expanded_kernel.data() + static_cast<size_t>(i) * kernel_lanes);
+                acc0 = v_fma(v_add(vx_load(vsum + x + 0 * hlanes - i*5), vx_load(vsum + x + 0 * hlanes + i*5)), coefficient, acc0);
+                acc1 = v_fma(v_add(vx_load(vsum + x + 1*hlanes - i*5), vx_load(vsum + x + 1*hlanes + i*5)), coefficient, acc1);
+            }
+            v_store(hsum + x + 0 * hlanes, acc0);
+            v_store(hsum + x + 1*hlanes, acc1);
+        }
         for (; x <= width*5 - hlanes; x += hlanes)
         {
             v_float32 acc = v_mul(vx_load(vsum + x), vx_load(expanded_kernel.data()));
@@ -653,27 +668,6 @@ FarnebackUpdateFlow_GaussianBlur( const Mat& _R0, const Mat& _R1,
                 acc = v_fma(v_add(vx_load(vsum + x - i*5), vx_load(vsum + x + i*5)), coefficient, acc);
             }
             v_store(hsum + x, acc);
-        }
-#elif CV_SIMD128
-        {
-            for( ; x <= width*5 - 8; x += 8 )
-            {
-                v_float32x4 g4 = v_load(simd_kernel);
-                v_float32x4 s0 = v_mul(v_load(vsum + x), g4);
-                v_float32x4 s1 = v_mul(v_load(vsum + x + 4), g4);
-
-                for( i = 1; i <= m; i++ )
-                {
-                    g4 = v_load(simd_kernel + i*4);
-                    v_float32x4 x0 = v_add(v_load(vsum + x - i * 5), v_load(vsum + x + i * 5));
-                    v_float32x4 x1 = v_add(v_load(vsum + x - i * 5 + 4), v_load(vsum + x + i * 5 + 4));
-                    s0 = v_muladd(x0, g4, s0);
-                    s1 = v_muladd(x1, g4, s1);
-                }
-
-                v_store(hsum + x, s0);
-                v_store(hsum + x + 4, s1);
-            }
         }
 #endif
         for( ; x < width*5; x++ )
