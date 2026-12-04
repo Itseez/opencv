@@ -92,7 +92,15 @@ static int ReadNumber(RLByteStream& strm, int maxdigits = 0)
         CV_Assert(val <= INT_MAX && "PXM: ReadNumber(): result is too large");
         digits++;
         if (maxdigits != 0 && digits >= maxdigits) break;
-        code = strm.getByte();
+        // ReadNumber(): input may end right after the last digit (no trailing whitespace).
+        try
+        {
+            code = strm.getByte();
+        }
+        catch (const RBS_THROW_EOS_Exception&)
+        {
+            break;
+        }
     }
     while (isdigit(code));
 
