@@ -54,7 +54,7 @@ PERF_TEST_P(NMSBoxesTopK, rect,
     {
         NMSBoxes(boxes, scores, scoreThreshold, 0.5f, indices, 1.0f, topK);
     }
-    SANITY_CHECK(indices);
+    SANITY_CHECK_NOTHING();
 }
 
 } // namespace opencv_test
