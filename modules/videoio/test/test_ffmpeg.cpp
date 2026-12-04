@@ -1308,4 +1308,53 @@ TEST_P(videoio_ffmpeg_hdr, keep_decoded_values_30955)
 INSTANTIATE_TEST_CASE_P(/**/, videoio_ffmpeg_hdr, testing::Values("hlg", "pq"));
 #endif
 
+// The test requires FFmpeg wrapper rebuild on Windows
+#ifndef _WIN32
+// related issue: https://github.com/opencv/opencv/issues/24570
+TEST(videoio_ffmpeg_writer_options, regression_24570)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG))
+        throw SkipTestException("FFmpeg backend was not found");
+
+    RNG rng(42);
+    std::vector<Mat> frames(10);
+    for (size_t i = 0; i < frames.size(); ++i)
+    {
+        frames[i].create(64, 64, CV_8UC3);
+        rng.fill(frames[i], RNG::UNIFORM, 0, 256);
+    }
+
+    auto setWriterOpts = [](const string& opts) {
+        #ifdef _WIN32
+            _putenv_s("OPENCV_FFMPEG_WRITER_OPTIONS", opts.c_str());
+        #else
+            setenv("OPENCV_FFMPEG_WRITER_OPTIONS", opts.c_str(), 1);
+        #endif
+    };
+
+    auto encodeWithOpts = [&](const string& opts, const string& filename) -> long long {
+        setWriterOpts(opts);
+        VideoWriter writer(filename, CAP_FFMPEG, VideoWriter::fourcc('m', 'p', '4', 'v'), 30.0, Size(64, 64));
+        setWriterOpts("");
+        if (!writer.isOpened())
+        {
+            remove(filename.c_str());
+            throw SkipTestException("mp4v/mp4 codec is not supported - SKIP");
+        }
+        for (size_t i = 0; i < frames.size(); ++i)
+            writer.write(frames[i]);
+        writer.release();
+        long long sz = getFileSize(filename);
+        remove(filename.c_str());
+        return sz;
+    };
+
+    const long long sizeLowQ = encodeWithOpts("qmin;2|qmax;2", tempfile("writer_opts_lowq.mp4"));
+    const long long sizeHighQ = encodeWithOpts("qmin;31|qmax;31", tempfile("writer_opts_highq.mp4"));
+    EXPECT_GT(sizeLowQ, 0);
+    EXPECT_GT(sizeHighQ, 0);
+    EXPECT_GT(sizeLowQ, sizeHighQ);
+}
+#endif
+
 }} // namespace
