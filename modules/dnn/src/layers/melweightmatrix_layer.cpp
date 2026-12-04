@@ -27,14 +27,7 @@ public:
     MelWeightMatrixLayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
-        const int onnxType = params.get<int>("output_datatype", static_cast<int>(ONNX_FLOAT));
-        outputType = onnxDataTypeToCV(static_cast<OnnxDataType>(onnxType));
-        // The spec allows any numeric output (T3): floating-point and 8/16/32/64-bit signed
-        // or unsigned integers, but not bool. onnxDataTypeToCV() maps unknown types to CV_32F,
-        // so CV_32F must also come from ONNX_FLOAT.
-        CV_CheckType(outputType,
-                     outputType == CV_32F ? onnxType == ONNX_FLOAT : outputType != CV_Bool,
-                     "MelWeightMatrix: output_datatype must be a numeric type");
+        outputType = outputTypeFromOnnx(params.get<int>("output_datatype", 1));
     }
 
     bool supportBackend(int backendId) CV_OVERRIDE
@@ -137,6 +130,30 @@ public:
     }
 
 private:
+    // Maps output_datatype to an OpenCV depth. The spec allows any numeric type (T3):
+    // floating-point and 8/16/32/64-bit signed or unsigned integers. The codes are the ONNX
+    // TensorProto ones; onnxDataTypeToCV() is not used, as it maps unknown types to CV_32F.
+    static int outputTypeFromOnnx(int onnxType)
+    {
+        switch (onnxType)
+        {
+        case 1:  return CV_32F;   // FLOAT
+        case 2:  return CV_8U;    // UINT8
+        case 3:  return CV_8S;    // INT8
+        case 4:  return CV_16U;   // UINT16
+        case 5:  return CV_16S;   // INT16
+        case 6:  return CV_32S;   // INT32
+        case 7:  return CV_64S;   // INT64
+        case 10: return CV_16F;   // FLOAT16
+        case 11: return CV_64F;   // DOUBLE
+        case 12: return CV_32U;   // UINT32
+        case 13: return CV_64U;   // UINT64
+        case 16: return CV_16BF;  // BFLOAT16
+        default:
+            CV_Error_(Error::StsNotImplemented, ("MelWeightMatrix: output_datatype must be a numeric ONNX type, got %d", onnxType));
+        }
+    }
+
     static int64_t readCount(const Mat& tensor, const char* inputName)
     {
         CV_Assert(!tensor.empty());
