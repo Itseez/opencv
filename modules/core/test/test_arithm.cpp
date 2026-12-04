@@ -2925,6 +2925,79 @@ TEST(Core_MinMaxIdx, MatND)
     EXPECT_EQ(1, maxIdx[2]);
 }
 
+TEST(Core_MinMaxIdx, empty_mask)
+{
+    const int depths[] = {CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F};
+    for (int depth : depths)
+    {
+        SCOPED_TRACE(cv::format("depth=%d", depth));
+        Mat src(4, 5, depth, Scalar(3)), mask(4, 5, CV_8U, Scalar(0));
+        double minVal = -1, maxVal = -1;
+        int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+        cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, mask);
+        EXPECT_EQ(0, minVal);
+        EXPECT_EQ(0, maxVal);
+        EXPECT_EQ(-1, minIdx[0]);
+        EXPECT_EQ(-1, minIdx[1]);
+        EXPECT_EQ(-1, maxIdx[0]);
+        EXPECT_EQ(-1, maxIdx[1]);
+
+        minVal = maxVal = -1;
+        Point minLoc(77, 77), maxLoc(77, 77);
+        cv::minMaxLoc(src, &minVal, &maxVal, &minLoc, &maxLoc, mask);
+        EXPECT_EQ(0, minVal);
+        EXPECT_EQ(0, maxVal);
+        EXPECT_EQ(Point(-1, -1), minLoc);
+        EXPECT_EQ(Point(-1, -1), maxLoc);
+    }
+
+    // Exercise both RVV helpers on the flattened 3D path.
+    const int sz[3] = {2, 3, 4};
+    const int nd_depths[] = {CV_8U, CV_32F};
+    for (int depth : nd_depths)
+    {
+        SCOPED_TRACE(cv::format("depth=%d", depth));
+        Mat src(3, sz, depth, Scalar(3)), mask(3, sz, CV_8U, Scalar(0));
+        int minIdx[3] = {77, 77, 77}, maxIdx[3] = {77, 77, 77};
+        cv::minMaxIdx(src, NULL, NULL, minIdx, maxIdx, mask);
+        for (int i = 0; i < 3; i++)
+        {
+            EXPECT_EQ(-1, minIdx[i]);
+            EXPECT_EQ(-1, maxIdx[i]);
+        }
+    }
+}
+
+TEST(Core_MinMaxIdx, all_values_at_type_limit)
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const struct { int depth; double v; } cases[] = {
+        {CV_32S, INT_MAX}, {CV_32S, INT_MIN},
+        {CV_32F, inf}, {CV_32F, -inf}, {CV_64F, inf}, {CV_64F, -inf}};
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(cv::format("depth=%d v=%g", c.depth, c.v));
+        Mat src(2, 3, c.depth, Scalar(c.v));
+        Mat mask(src.size(), CV_8U, Scalar(0));
+        const Point selected(2, 1);
+        mask.at<uchar>(selected) = 255;
+        for (bool masked : {false, true})
+        {
+            SCOPED_TRACE(cv::format("masked=%d", masked));
+            double minVal = 0, maxVal = 0;
+            int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+            cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, masked ? mask : Mat());
+            const Point expected = masked ? selected : Point(0, 0);
+            EXPECT_EQ(c.v, minVal);
+            EXPECT_EQ(c.v, maxVal);
+            EXPECT_EQ(expected.y, minIdx[0]);
+            EXPECT_EQ(expected.x, minIdx[1]);
+            EXPECT_EQ(expected.y, maxIdx[0]);
+            EXPECT_EQ(expected.x, maxIdx[1]);
+        }
+    }
+}
+
 TEST(Core_Set, regression_11044)
 {
     Mat testFloat(Size(3, 3), CV_32FC1);
