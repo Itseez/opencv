@@ -54,17 +54,12 @@ PyObject* failmsgp(const char *fmt, ...)
 
 // Error texts can contain bytes that are not valid UTF-8 (for example a file name
 // or an operator name read from a broken model file). Decoding them strictly
-// returns NULL, so replace the bad bytes instead.
+// returns NULL, so replace the bad bytes instead. With "replace" the decoding can
+// only fail on MemoryError, in which case NULL is returned with the error set.
 static PyObject* pyStringFromUtf8Lossy(const std::string& s)
 {
 #if PY_MAJOR_VERSION >= 3
-    PyObject* obj = PyUnicode_DecodeUTF8(s.c_str(), (Py_ssize_t)strlen(s.c_str()), "replace");
-    if (!obj)
-    {
-        PyErr_Clear();
-        obj = PyUnicode_FromString("");
-    }
-    return obj;
+    return PyUnicode_DecodeUTF8(s.c_str(), (Py_ssize_t)strlen(s.c_str()), "replace");
 #else
     return PyString_FromString(s.c_str());
 #endif
@@ -90,6 +85,8 @@ void pyRaiseCVException(const cv::Exception &e)
     setCVErrorAttr("msg", pyStringFromUtf8Lossy(e.msg));
     setCVErrorAttr("err", pyStringFromUtf8Lossy(e.err));
     PyObject* what = pyStringFromUtf8Lossy(e.what());
+    if (!what)
+        return;  // MemoryError is already set
     PyErr_SetObject(opencv_error, what);
     Py_DECREF(what);
 }

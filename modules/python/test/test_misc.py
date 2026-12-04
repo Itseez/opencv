@@ -149,25 +149,11 @@ class Bindings(NewOpenCVTests):
 
     @unittest.skipIf(sys.version_info[0] < 3, 'bytes and str are the same type in Python 2')
     def test_raiseExceptionWithInvalidUtf8Message(self):
-        # The error text contains a file name that is not valid UTF-8. It must be
-        # raised as cv.error and must not crash the interpreter. A subprocess is used
-        # so that a crash is reported as a failure of this test only.
-        import os, subprocess, textwrap
-        code = textwrap.dedent("""
-            import cv2 as cv
-            try:
-                cv.samples.findFile(b'no_such_\\xff_file.png')
-            except cv.error:
-                pass
-            else:
-                raise SystemExit('cv.error was not raised')
-        """)
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
-        p = subprocess.Popen([sys.executable, '-c', code], env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        out, _ = p.communicate()
-        # the log output can contain the invalid byte too, so decode it leniently
-        self.assertEqual(p.returncode, 0, out.decode('utf-8', 'replace'))
+        # The error text contains a file name that is not valid UTF-8. It used to
+        # crash the interpreter; now the bad byte is replaced with U+FFFD.
+        with self.assertRaises(cv.error) as cm:
+            cv.samples.findFile(b'no_such_\xff_file.png')
+        self.assertIn('\ufffd', str(cm.exception))
 
     def test_redirectError(self):
         try:
