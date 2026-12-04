@@ -568,6 +568,26 @@ bool GifEncoder::writeanimation(const Animation& animation, const std::vector<in
     }
     CV_CheckDepthEQ(animation.frames[0].depth(), CV_8U, "GIF encoder supports only 8-bit unsigned images");
 
+    // The encoder works on 3 or 4 channel frames: convert grayscale frames to BGR first,
+    // like the WebP encoder does, instead of failing later in ditheringKernel()/pixel2code().
+    for (const Mat& frame : animation.frames)
+    {
+        if (frame.channels() == 1)
+        {
+            Animation bgr = animation;
+            for (Mat& f : bgr.frames)
+            {
+                if (f.channels() == 1)
+                {
+                    Mat converted;
+                    cvtColor(f, converted, COLOR_GRAY2BGR);
+                    f = converted;
+                }
+            }
+            return writeanimation(bgr, params);
+        }
+    }
+
     if (m_buf) {
         if (!strm.open(*m_buf)) {
             return false;

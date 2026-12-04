@@ -362,6 +362,66 @@ TEST(Imgcodecs_Gif, encode_IMREAD_GRAYSCALE) {
     EXPECT_EQ(decoded.channels(), 1);
 }
 
+// Writing an 8-bit single-channel image used to fail inside the encoder.
+TEST(Imgcodecs_Gif, encode_single_channel_image)
+{
+    Mat src(48, 64, CV_8UC1, Scalar(0));
+    rectangle(src, Rect(16, 12, 32, 24), Scalar(255), FILLED);
+    Mat src_bgr;
+    cvtColor(src, src_bgr, COLOR_GRAY2BGR);
+
+    const vector<vector<int>> params_list = {
+        {},  // default parameters
+        {IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER},
+        {IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256, IMWRITE_GIF_DITHER, 3},
+    };
+    for (size_t i = 0; i < params_list.size(); i++)
+    {
+        SCOPED_TRACE(cv::format("params set %d", (int)i));
+        vector<uchar> buf, buf_bgr;
+        bool ret = false;
+        EXPECT_NO_THROW(ret = imencode(".gif", src, buf, params_list[i]));
+        ASSERT_TRUE(ret);
+        EXPECT_NO_THROW(ret = imencode(".gif", src_bgr, buf_bgr, params_list[i]));
+        ASSERT_TRUE(ret);
+        // a grayscale image is written the same way as the equivalent BGR image
+        EXPECT_EQ(buf_bgr, buf);
+    }
+
+    // with a 256-colour table and no dithering, black and white are kept exactly
+    vector<uchar> buf;
+    ASSERT_TRUE(imencode(".gif", src, buf, params_list[2]));
+    Mat decoded;
+    EXPECT_NO_THROW(decoded = imdecode(buf, IMREAD_GRAYSCALE));
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(0, cvtest::norm(src, decoded, NORM_INF));
+}
+
+TEST(Imgcodecs_Gif, encode_single_channel_animation)
+{
+    Mat frame0(48, 64, CV_8UC1, Scalar(0));
+    rectangle(frame0, Rect(16, 12, 32, 24), Scalar(255), FILLED);
+    Mat frame1;
+    bitwise_not(frame0, frame1);
+
+    Animation anim;
+    anim.frames.push_back(frame0);
+    anim.frames.push_back(frame1);
+    anim.durations.push_back(100);
+    anim.durations.push_back(100);
+
+    vector<uchar> buf;
+    bool ret = false;
+    EXPECT_NO_THROW(ret = imencodeanimation(".gif", anim, buf));
+    ASSERT_TRUE(ret);
+    EXPECT_EQ(CV_8UC1, anim.frames[0].type());  // input is not modified
+
+    Animation decoded;
+    EXPECT_NO_THROW(ret = imdecodeanimation(buf, decoded));
+    ASSERT_TRUE(ret);
+    EXPECT_EQ(2u, decoded.frames.size());
+}
+
 // See https://github.com/opencv/opencv/issues/26924
 TEST(Imgcodecs_Gif, decode_disposal_method)
 {
