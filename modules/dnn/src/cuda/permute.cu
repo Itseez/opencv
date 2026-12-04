@@ -190,7 +190,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         // Vectorized fast path when the innermost axis is unpermuted (e.g. [B,S,N,D] <-> [B,N,S,D])
         if (order[Rank - 1] == Rank - 1) {
-            constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+            constexpr std::size_t Vmax = max_vector_size<T>();
             bool vec_ok = is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
             for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
                 if (outStride[j] % Vmax != 0 || inStride[j] % Vmax != 0)

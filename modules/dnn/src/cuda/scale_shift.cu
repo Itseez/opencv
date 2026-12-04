@@ -27,13 +27,23 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
+        template <bool HasWeights, bool HasBias, class T>
+        __device__ __forceinline__ T apply_scale_shift(T val, const T* w, const T* b)
+        {
+            static_assert(HasWeights || HasBias, "apply_scale_shift requires weights or bias");
+            if (HasWeights && HasBias)
+                return val * (*w) + (*b);
+            if (HasWeights)
+                return val * (*w);
+            return val + (*b);
+        }
+
         template <class T, std::size_t N, bool HasWeights, bool HasBias>
         __global__ void scale_shift_vec(
             Span<T> output, View<T> input,
             fast_divmod inner_dm, fast_divmod param_dm,
             const T* weights, const T* bias)
         {
-            static_assert(HasWeights || HasBias, "scale_shift_vec requires weights or bias");
             using vector_type = get_vector_type_t<T, N>;
 
             auto output_vPtr = vector_type::get_pointer(output.data());
@@ -44,23 +54,12 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 const int param_idx = param_dm.mod(inner_dm.div(i));
                 vector_type vec;
                 v_load(vec, input_vPtr[i]);
-                if (HasWeights && HasBias) {
-                    const T wval = weights[param_idx];
-                    const T bval = bias[param_idx];
+                const T wval = HasWeights ? weights[param_idx] : T{};
+                const T bval = HasBias ? bias[param_idx] : T{};
 #pragma unroll
-                    for (int j = 0; j < static_cast<int>(N); j++)
-                        vec.data[j] = vec.data[j] * wval + bval;
-                } else if (HasWeights) {
-                    const T wval = weights[param_idx];
-#pragma unroll
-                    for (int j = 0; j < static_cast<int>(N); j++)
-                        vec.data[j] = vec.data[j] * wval;
-                } else {
-                    const T bval = bias[param_idx];
-#pragma unroll
-                    for (int j = 0; j < static_cast<int>(N); j++)
-                        vec.data[j] = vec.data[j] + bval;
-                }
+                for (int j = 0; j < static_cast<int>(N); j++)
+                    vec.data[j] = apply_scale_shift<HasWeights, HasBias>(
+                        vec.data[j], HasWeights ? &wval : nullptr, HasBias ? &bval : nullptr);
                 v_store(output_vPtr[i], vec);
             }
         }
@@ -88,7 +87,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const T* weights, const T* bias,
             int rows, int cols_vec)
         {
-            static_assert(HasWeights || HasBias, "scale_shift_inner1_vec requires weights or bias");
             using vector_type = get_vector_type_t<T, N>;
             const int vc = blockIdx.x * blockDim.x + threadIdx.x;
             const int r0 = blockIdx.y * blockDim.y + threadIdx.y;
@@ -107,14 +105,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 vector_type vec;
                 v_load(vec, in_v[idx]);
 #pragma unroll
-                for (int j = 0; j < static_cast<int>(N); ++j) {
-                    if (HasWeights && HasBias)
-                        vec.data[j] = vec.data[j] * wv.data[j] + bv.data[j];
-                    else if (HasWeights)
-                        vec.data[j] = vec.data[j] * wv.data[j];
-                    else
-                        vec.data[j] = vec.data[j] + bv.data[j];
-                }
+                for (int j = 0; j < static_cast<int>(N); ++j)
+                    vec.data[j] = apply_scale_shift<HasWeights, HasBias>(
+                        vec.data[j], HasWeights ? &wv.data[j] : nullptr, HasBias ? &bv.data[j] : nullptr);
                 v_store(out_v[idx], vec);
             }
         }
@@ -159,7 +152,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                    (!HasBias || is_fully_aligned<T>(bias, N));
         };
 
-        constexpr std::size_t V16 = 16 / sizeof(T);
+        // 16-byte cap (8 halfs / 4 floats): inner1 is rank-independent (__half/float only) with a
+        // V16 -> 4 -> 2 -> 1 ladder, unlike the rank-templated kernels that cap at 4 elements.
+        constexpr std::size_t V16 = max_vector_size<T, 16>();
         if (aligned(V16)) {
             launch_scale_shift_inner1<T, V16, HasWeights, HasBias>(stream, output, input, weights, bias);
         } else if (V16 > 4 && aligned(4)) {

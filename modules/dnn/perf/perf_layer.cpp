@@ -393,6 +393,54 @@ PERF_TEST_P_(Layer_Permute, Transpose3D_Batched)
     test_permute(MatShape{48, 256, 256}, {0, 2, 1});
 }
 
+struct Layer_Scale : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    // A chain of Scale-with-bias layers keeps host-device copies from dominating forward().
+    void test_scale_chain(const MatShape& shape, int depth = 60)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        const int C = shape[1];
+        Mat input(shape, CV_32FC1);
+        Mat W(MatShape{C}, CV_32FC1);
+        Mat B(MatShape{C}, CV_32FC1);
+        randu(input, -1.f, 1.f);
+        // Keep per-layer weights near 1 so repeated scaling stays finite in FP16.
+        randu(W, 0.99f, 1.01f);
+        randu(B, -0.01f, 0.01f);
+
+        Net net;
+        for (int i = 0; i < depth; ++i)
+        {
+            LayerParams lp;
+            lp.type = "Scale";
+            lp.name = cv::format("scale%d", i);
+            lp.set("axis", 1);
+            lp.set("bias_term", true);
+            lp.blobs = {W.clone(), B.clone()};
+            net.addLayerToPrev(lp.name, lp.type, lp);
+        }
+
+        net.setInput(input);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_GT(cv::norm(out, NORM_INF), 0);
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_Scale, Inner1_Bias)
+{
+    test_scale_chain(MatShape{4096, 768});
+}
+
 using Layer_Scatter = TestBaseWithParam<tuple<std::vector<int>, std::string, int, tuple<Backend, Target>>>;
 PERF_TEST_P_(Layer_Scatter, scatter) {
     std::vector<int> shape = get<0>(GetParam());
@@ -1121,6 +1169,7 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Scale, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 #ifdef HAVE_CUDA
 INSTANTIATE_TEST_CASE_P(CUDA, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_CUDA, DNN_TARGET_CUDA)));

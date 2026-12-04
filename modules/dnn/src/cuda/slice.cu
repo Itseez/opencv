@@ -115,7 +115,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(inOffset.size() == Rank);
         CV_Assert(inStride[Rank - 1] == 1);
 
-        constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+        constexpr std::size_t Vmax = max_vector_size<T>();
         bool ok = (inOffset[Rank - 1] % Vmax == 0) &&
                   is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
         for (std::size_t j = 0; j + 1 < Rank && ok; ++j) {

@@ -158,7 +158,7 @@ void launch_eltwise_op_bcast(
     CV_Assert(inBcast2.size() == Rank);
     CV_Assert(inStride1[Rank - 1] == 1 && inStride2[Rank - 1] == 1);
 
-    constexpr std::size_t Vmax = (sizeof(T) <= 4) ? 4 : 2;
+    constexpr std::size_t Vmax = max_vector_size<T>();
     const bool xb_last = inBcast1[Rank - 1] != 0;
     const bool yb_last = inBcast2[Rank - 1] != 0;
     bool vec_ok = is_fully_aligned<T>(output, Vmax) &&
