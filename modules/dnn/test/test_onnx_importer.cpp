@@ -1091,6 +1091,7 @@ TEST_P(Test_ONNX_layers, MelWeightMatrix)
     testONNXModels("melweightmatrix_double", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_float16", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_odd_dft_length", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_int32", npy, 0, 0, false, false, 5, false);
     // All inputs are constants, so the layer is folded into a constant when the model is loaded.
     testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
     testONNXModels("melweightmatrix_const_double", npy, 0, 0, false, false);

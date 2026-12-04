@@ -29,12 +29,12 @@ public:
         setParamsFrom(params);
         const int onnxType = params.get<int>("output_datatype", static_cast<int>(ONNX_FLOAT));
         outputType = onnxDataTypeToCV(static_cast<OnnxDataType>(onnxType));
-        // the spec allows only floating-point outputs. onnxDataTypeToCV() maps unknown
-        // types to CV_32F, so CV_32F must also come from ONNX_FLOAT.
+        // The spec allows any numeric output (T3): floating-point and 8/16/32/64-bit signed
+        // or unsigned integers, but not bool. onnxDataTypeToCV() maps unknown types to CV_32F,
+        // so CV_32F must also come from ONNX_FLOAT.
         CV_CheckType(outputType,
-                     (outputType == CV_32F && onnxType == ONNX_FLOAT) || outputType == CV_64F ||
-                     outputType == CV_16F || outputType == CV_16BF,
-                     "MelWeightMatrix: output_datatype must be float, double, float16 or bfloat16");
+                     outputType == CV_32F ? onnxType == ONNX_FLOAT : outputType != CV_Bool,
+                     "MelWeightMatrix: output_datatype must be a numeric type");
     }
 
     bool supportBackend(int backendId) CV_OVERRIDE
@@ -108,6 +108,15 @@ public:
         MatShape shape = outputShape(numMelBins, dftLength);
         Mat weights(shape, CV_64F, Scalar(0));
         fillWeights(weights, (int)numMelBins, dftLength, sampleRate, lowerEdgeHertz, upperEdgeHertz);
+
+        // The reference casts with numpy's astype(), which truncates, while convertTo() rounds.
+        // The weights are in [0, 1], so truncating is floor(): only full weights of 1 stay.
+        if (CV_MAT_DEPTH(outputType) != CV_32F && CV_MAT_DEPTH(outputType) != CV_64F &&
+            CV_MAT_DEPTH(outputType) != CV_16F && CV_MAT_DEPTH(outputType) != CV_16BF)
+        {
+            for (auto it = weights.begin<double>(); it != weights.end<double>(); ++it)
+                *it = std::floor(*it);
+        }
 
         auto kind = outputs_arr.kind();
         if (kind == _InputArray::STD_VECTOR_MAT) {
