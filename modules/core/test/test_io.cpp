@@ -2727,4 +2727,39 @@ TEST(Core_InputOutput, filestorage_int_above_uint64_max_saturates)
     }
 }
 
+TEST(Core_InputOutput, filestorage_yaml_bool_like_strings_roundtrip)
+{
+    // The words true, false and null are read back as a boolean and as an empty node from a YAML
+    // file unless the writer quotes them.
+    const char* words[] = { "true", "false", "null", "yes", "True", "~" };
+    const int formats[] = { FileStorage::FORMAT_YAML, FileStorage::FORMAT_YAML_1_0 };
+    for (int fmt : formats)
+    {
+        FileStorage writer(".yml", FileStorage::WRITE | FileStorage::MEMORY | fmt);
+        for (int i = 0; i < 6; i++)
+            writer << cv::format("k%d", i) << words[i];
+        writer << "seq" << "[";
+        for (int i = 0; i < 6; i++)
+            writer << words[i];
+        writer << "]";
+        const std::string text = writer.releaseAndGetString();
+
+        FileStorage reader(text, FileStorage::READ | FileStorage::MEMORY);
+        ASSERT_TRUE(reader.isOpened());
+        for (int i = 0; i < 6; i++)
+        {
+            FileNode node = reader[cv::format("k%d", i)];
+            ASSERT_TRUE(node.isString()) << "format=" << fmt << " word=" << words[i];
+            EXPECT_EQ(std::string(words[i]), (std::string)node) << "format=" << fmt;
+        }
+        FileNode seq = reader["seq"];
+        ASSERT_EQ(6u, seq.size());
+        for (int i = 0; i < 6; i++)
+        {
+            ASSERT_TRUE(seq[i].isString()) << "format=" << fmt << " word=" << words[i];
+            EXPECT_EQ(std::string(words[i]), (std::string)seq[i]) << "format=" << fmt;
+        }
+    }
+}
+
 }} // namespace

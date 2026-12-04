@@ -1142,7 +1142,13 @@ void FileStorage::Impl::write(const String &key, double value) {
 
 void FileStorage::Impl::write(const String &key, const String &value) {
     CV_Assert(write_mode);
-    getEmitter().write(key.c_str(), value.c_str(), false);
+    // The reader of YAML files turns the bare words true, false and null into a boolean and an empty
+    // node (whatever the header says), so a string with such a text has to be quoted. Booleans are
+    // written through the same emitter call as the bare words, so they must not be quoted.
+    const int format = fmt & FileStorage::FORMAT_MASK;
+    const bool quote = (format == FileStorage::FORMAT_YAML || format == FileStorage::FORMAT_YAML_1_0) &&
+                       (value == "true" || value == "false" || value == "null");
+    getEmitter().write(key.c_str(), value.c_str(), quote);
 }
 
 void FileStorage::Impl::writeRawData(const std::string &dt, const void *_data, size_t len) {
