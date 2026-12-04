@@ -2762,4 +2762,27 @@ TEST(Core_InputOutput, filestorage_yaml_bool_like_strings_roundtrip)
     }
 }
 
+TEST(Core_InputOutput, filestorage_64s_real_values)
+{
+    const char* texts[] = {
+        "%YAML:1.0\n---\nm: !!opencv-matrix\n  rows: 1\n  cols: 4\n  dt: I\n  data: [ -3.5, -1.2, 0.0, 4.7 ]\n",
+        "<?xml version=\"1.0\"?>\n<opencv_storage>\n<m type_id=\"opencv-matrix\">\n  <rows>1</rows>\n  <cols>4</cols>\n  <dt>I</dt>\n  <data>-3.5 -1.2 0.0 4.7</data>\n</m>\n</opencv_storage>\n",
+        "{\n    \"m\": {\n        \"type_id\": \"opencv-matrix\",\n        \"rows\": 1,\n        \"cols\": 4,\n        \"dt\": \"I\",\n        \"data\": [ -3.5, -1.2, 0.0, 4.7 ]\n    }\n}\n"
+    };
+    const int64_t expected[] = { -4, -1, 0, 5 };
+
+    for (const char* text : texts)
+    {
+        FileStorage fs(text, FileStorage::READ | FileStorage::MEMORY);
+        Mat dst;
+        fs["m"] >> dst;
+
+        ASSERT_EQ(CV_64S, dst.type()) << text;
+        ASSERT_EQ(1, dst.rows) << text;
+        ASSERT_EQ(4, dst.cols) << text;
+        for (int i = 0; i < 4; i++)
+            EXPECT_EQ(expected[i], dst.at<int64_t>(0, i)) << text;
+    }
+}
+
 }} // namespace
