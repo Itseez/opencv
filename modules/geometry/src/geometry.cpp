@@ -223,14 +223,13 @@ struct ExactDifference
     double lo;
 };
 
-static ExactDifference twoDiff( float a, float b )
+static ExactDifference twoDiff( float a, float b, double hi )
 {
-    const double x = static_cast<double>(a) - static_cast<double>(b);
-    const double bvirt = static_cast<double>(a) - x;
-    const double avirt = x + bvirt;
+    const double bvirt = static_cast<double>(a) - hi;
+    const double avirt = hi + bvirt;
     const double bround = bvirt - static_cast<double>(b);
     const double around = static_cast<double>(a) - avirt;
-    return ExactDifference{ x, around + bround };
+    return ExactDifference{ hi, around + bround };
 }
 
 static void twoSum( double a, double b, double& x, double& y )
@@ -255,7 +254,6 @@ struct Expansion
         if (value == 0.)
             return;
 
-        double result[32];
         double q = value;
         int resultSize = 0;
         for (int i = 0; i < size; i++)
@@ -263,15 +261,19 @@ struct Expansion
             double sum, error;
             twoSum(q, values[i], sum, error);
             if (error != 0.)
-                result[resultSize++] = error;
+            {
+                CV_Assert(resultSize < 32);
+                values[resultSize++] = error;
+            }
             q = sum;
         }
         if (q != 0.)
-            result[resultSize++] = q;
+        {
+            CV_Assert(resultSize < 32);
+            values[resultSize++] = q;
+        }
 
         size = resultSize;
-        for (int i = 0; i < size; i++)
-            values[i] = result[i];
     }
 
     void addProduct( double a, double b, double sign )
@@ -314,10 +316,10 @@ static int crossSign( Point2f a, Point2f b, Point2f c, Point2f d, double& determ
     if (determinant < -errorBound)
         return -1;
 
-    const ExactDifference exactAbx = twoDiff(b.x, a.x);
-    const ExactDifference exactAby = twoDiff(b.y, a.y);
-    const ExactDifference exactCdx = twoDiff(d.x, c.x);
-    const ExactDifference exactCdy = twoDiff(d.y, c.y);
+    const ExactDifference exactAbx = twoDiff(b.x, a.x, abx);
+    const ExactDifference exactAby = twoDiff(b.y, a.y, aby);
+    const ExactDifference exactCdx = twoDiff(d.x, c.x, cdx);
+    const ExactDifference exactCdy = twoDiff(d.y, c.y, cdy);
 
     Expansion expansion;
     expansion.addProduct(exactAbx.hi, exactCdy.hi, 1.);
@@ -448,7 +450,6 @@ static int intersectConvexConvex_( const Point2f* P, int n, const Point2f* Q, in
     Point2f* result0 = result;
     // P has n vertices, Q has m vertices.
     int     a=0, b=0;       // indices on P and Q (resp.)
-    Point2f Origin(0,0);
     tInFlag inflag=Unknown; // {Pin, Qin, Unknown}: which inside
     int     aa=0, ba=0;     // # advances on a & b indices (after 1st inter.)
     bool    FirstPoint=true;// Is this the first point? (used to initialize).
@@ -463,7 +464,8 @@ static int intersectConvexConvex_( const Point2f* P, int n, const Point2f* Q, in
 
         Point2f A = P[a] - P[a1], B = Q[b] - Q[b1]; // directed edges on P and Q (resp.)
 
-        int cross = areaSign( Origin, A, B );    // sign of z-component of A x B
+        double crossDet;
+        int cross = crossSign( P[a1], P[a], Q[b1], Q[b], crossDet ); // sign of z-component of A x B
         int aHB = areaSign( Q[b1], Q[b], P[a] ); // a in H(b).
         int bHA = areaSign( P[a1], P[a], Q[b] ); // b in H(A);
 

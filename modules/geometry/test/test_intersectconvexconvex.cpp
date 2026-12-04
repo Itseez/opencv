@@ -334,6 +334,21 @@ TEST(Imgproc_IntersectConvexConvex, nonzero_uncertain_segment_denominator)
     EXPECT_NEAR(area, 0.5f, 1e-6f);
 }
 
+TEST(Imgproc_IntersectConvexConvex, exact_zero_uncertain_determinant)
+{
+    const std::vector<cv::Point2f> convex = {
+        {2.f, 2.f},
+        {0.f, 2.f},
+        {0.f, 0.f},
+    };
+
+    std::vector<cv::Point2f> intersection;
+    const float area = cv::intersectConvexConvex(convex, convex, intersection);
+
+    EXPECT_EQ(intersection, convex);
+    EXPECT_NEAR(area, 2.f, std::numeric_limits<float>::epsilon());
+}
+
 // The inputs are not convex and cuased buffer overflow
 // See https://github.com/opencv/opencv/issues/25259
 TEST(Imgproc_IntersectConvexConvex, not_convex)
