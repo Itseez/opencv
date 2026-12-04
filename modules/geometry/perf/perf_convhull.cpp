@@ -163,4 +163,50 @@ INSTANTIATE_TEST_CASE_P(FloatIndices, ConvexHullContourPerfTest,
         testing::Values(false)                                              // returnPoints
     ));
 
+// real land contours, a different start point on every call. (land name, map scale or image size)
+typedef tuple<std::string, std::string> ConvHullRealParams;
+typedef TestBaseWithParam<ConvHullRealParams> ConvexHullRealPerfTest;
+
+PERF_TEST_P_(ConvexHullRealPerfTest, convexHull)
+{
+    const std::string name = get<0>(GetParam());
+    const std::string size = get<1>(GetParam());
+
+    static FileStorage fs(findDataFile("perf/geometry/real_contours_4lands.yml.gz"), FileStorage::READ);
+    ASSERT_TRUE(fs.isOpened());
+    Mat pts;   // CV_32FC2 or CV_32SC2
+    for (const auto& e : fs["contours"])
+        if ((std::string)e["name"] == name && (std::string)e["size"] == size)
+            e["points"] >> pts;
+    ASSERT_FALSE(pts.empty());
+    const int runs = multirun_count(pts.rows);
+
+    // the same contour, starting at a different point
+    std::vector<Mat> inputs(runs);
+    for (int k = 0; k < runs; ++k)
+    {
+        const int s = k * pts.rows / runs;
+        if (s == 0)
+            inputs[k] = pts;
+        else
+            vconcat(pts.rowRange(s, pts.rows), pts.rowRange(0, s), inputs[k]);
+    }
+
+    Mat hull;   // points, the same type as pts
+    declare.runs(runs);
+    PERF_SAMPLE_BEGIN()
+        for (int k = 0; k < runs; ++k)
+            convexHull(inputs[k], hull);
+    PERF_SAMPLE_END()
+
+    SANITY_CHECK_NOTHING();
+}
+
+INSTANTIATE_TEST_CASE_P(Lands, ConvexHullRealPerfTest,
+    testing::Combine(
+        testing::Values("Norway_mainland", "Great_Britain", "Honshu", "Israel"),
+        testing::Values("110m", "50m", "10m",                                       // float lon/lat polygon
+                        "256px", "512px", "1024px", "2048px", "4096px", "8192px")   // int findContours output
+    ));
+
 }} // namespace
