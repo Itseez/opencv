@@ -192,17 +192,19 @@ void depthTo3dNoMask(const cv::Mat& in_depth, const cv::Mat_<T>& K, cv::Mat& poi
             if constexpr (sizeof(T) == 4)
             {
                 depthTo3dRowVec(x_cache_ptr, depth, *y_cache_ptr, point, in_depth.cols);
-                continue;
             }
+            else
 #endif
-            const T* x_cache_ptr_end = x_cache_ptr + in_depth.cols;
-            for (; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
             {
-                T z = *depth;
-                (*point)[0] = (*x_cache_ptr) * z;
-                (*point)[1] = (*y_cache_ptr) * z;
-                (*point)[2] = z;
-                (*point)[3] = 0;
+                const T* x_cache_ptr_end = x_cache_ptr + in_depth.cols;
+                for (; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
+                {
+                    T z = *depth;
+                    (*point)[0] = (*x_cache_ptr) * z;
+                    (*point)[1] = (*y_cache_ptr) * z;
+                    (*point)[2] = z;
+                    (*point)[3] = 0;
+                }
             }
         }
     }, in_depth.total() / static_cast<double>(1 << 16));
