@@ -3926,6 +3926,64 @@ TEST_P(Core_ConvertTo_NegativeZeroToBool, accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ConvertTo_NegativeZeroToBool,
     testing::Values(perf::MatDepth(CV_32F), CV_64F, CV_16F, CV_16BF, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+// cv::sum and cv::mean have had CV_8F kernels since those depths were added, but getSumSqrFunc
+// held a null in both CV_8F slots, so cv::meanStdDev failed the CV_Assert(func != 0) on input
+// the other two accepted. The lengths cross the 1 << 15 partial-sum block boundary, which is
+// what exercises the matching blockSum flush in meanStdDev_.
+typedef testing::TestWithParam< tuple<perf::MatDepth, int, int> > Core_MeanStdDev_FP8;
+
+TEST_P(Core_MeanStdDev_FP8, matches_float_reference)
+{
+    const int depth = get<0>(GetParam());
+    const int len   = get<1>(GetParam());
+    const int cn    = get<2>(GetParam());
+    SCOPED_TRACE(cv::format("len=%d cn=%d", len, cn));
+
+    // every value is exactly representable in E4M3's 3-bit mantissa, so the CV_32F reference
+    // holds the same numbers and any difference is accumulation, not rounding.
+    const float pool[] = { 0.f, 0.5f, 1.f, 1.5f, 2.f, 3.f, -1.f, -2.5f, 4.f, 6.f };
+    const int npool = (int)(sizeof(pool) / sizeof(pool[0]));
+
+    cv::RNG& rng = cv::theRNG();
+    Mat ref(1, len, CV_MAKETYPE(CV_32F, cn));
+    Mat mask(1, len, CV_8U);
+    for (int i = 0; i < len * cn; i++)
+        ref.ptr<float>()[i] = pool[rng.uniform(0, npool)];
+    for (int i = 0; i < len; i++)
+        mask.data[i] = (uchar)(rng.uniform(0, 2) ? 255 : 0);
+
+    Mat src;
+    ref.convertTo(src, CV_MAKETYPE(depth, cn));
+
+    // guard the premise: if the round trip is not exact the comparison below is meaningless
+    Mat back;
+    src.convertTo(back, CV_MAKETYPE(CV_32F, cn));
+    ASSERT_EQ(0.0, cv::norm(ref, back, NORM_INF));
+
+    Scalar m, s, mref, sref;
+    ASSERT_NO_THROW(cv::meanStdDev(src, m, s));
+    cv::meanStdDev(ref, mref, sref);
+    for (int c = 0; c < cn; c++)
+    {
+        EXPECT_NEAR(mref[c], m[c], 1e-5) << "unmasked mean, channel " << c;
+        EXPECT_NEAR(sref[c], s[c], 1e-5) << "unmasked stddev, channel " << c;
+    }
+
+    ASSERT_NO_THROW(cv::meanStdDev(src, m, s, mask));
+    cv::meanStdDev(ref, mref, sref, mask);
+    for (int c = 0; c < cn; c++)
+    {
+        EXPECT_NEAR(mref[c], m[c], 1e-5) << "masked mean, channel " << c;
+        EXPECT_NEAR(sref[c], s[c], 1e-5) << "masked stddev, channel " << c;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MeanStdDev_FP8, testing::Combine(
+    testing::Values(perf::MatDepth(CV_8F_E4M3FN), CV_8F_E4M3FNUZ),
+    testing::Values(1, 7, 1000, (1 << 15) + 1),
+    testing::Values(1, 2, 3, 4)));
+
+
 TEST(Core_MeanStdDev, regression_multichannel)
 {
     {

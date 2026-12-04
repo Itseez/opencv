@@ -352,7 +352,11 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
     double *s = _buf, *sq = s + cn;
     int *sbuf = (int*)s, *sqbuf = (int*)sq;
     bool partialSumIsInt = depth < CV_32S;
-    bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF;
+    // The CV_8F depths accumulate the sum in float, like CV_16F and CV_16BF, so they need the
+    // same block flush. mean_ already lists them; meanStdDev_ did not, which would have left
+    // the new CV_8F kernels writing float into the double accumulator.
+    bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
+                    depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     bool blockSqSum = depth <= CV_8S;
     size_t esz = 0;
 
