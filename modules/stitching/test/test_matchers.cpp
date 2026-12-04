@@ -43,7 +43,7 @@
 
 namespace opencv_test { namespace {
 
-static detail::ImageFeatures makeMatcherTestFeatures(bool translated, bool perturbDescriptors)
+static detail::ImageFeatures makeByteMatcherTestFeatures(bool translated, bool perturbDescriptors)
 {
     const int count = 80;
     detail::ImageFeatures features;
@@ -103,6 +103,15 @@ static detail::ImageFeatures makeFloatMatcherTestFeatures(bool translated)
 
     descriptors.copyTo(features.descriptors);
     return features;
+}
+
+static detail::ImageFeatures makeDeterministicMatcherTestFeatures(int descriptorDepth, bool translated)
+{
+    if (descriptorDepth == CV_8U)
+        return makeByteMatcherTestFeatures(translated, translated);
+
+    CV_Assert(descriptorDepth == CV_32F);
+    return makeFloatMatcherTestFeatures(translated);
 }
 
 static void expectSameMatches(const detail::MatchesInfo& expected, const detail::MatchesInfo& actual)
@@ -198,10 +207,17 @@ TEST(ParallelFeaturesFinder, IsSameWithSerial)
     }
 }
 
-TEST(BestOf2NearestMatcher, RepeatedMatchingIsDeterministic)
+class BestOf2NearestMatcherDeterministicTest : public TestWithParam<int>
+{};
+
+TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
 {
-    const detail::ImageFeatures features1 = makeMatcherTestFeatures(false, false);
-    const detail::ImageFeatures features2 = makeMatcherTestFeatures(true, true);
+    const int descriptorDepth = GetParam();
+    const detail::ImageFeatures features1 = makeDeterministicMatcherTestFeatures(descriptorDepth, false);
+    const detail::ImageFeatures features2 = makeDeterministicMatcherTestFeatures(descriptorDepth, true);
+
+    ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features1.descriptors.type());
+    ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features2.descriptors.type());
 
     detail::BestOf2NearestMatcher matcher(false, 0.3f, 6, 6);
     cv::setRNGSeed(12345);
@@ -245,55 +261,8 @@ TEST(BestOf2NearestMatcher, RepeatedMatchingIsDeterministic)
     }
 }
 
-TEST(BestOf2NearestMatcher, RepeatedFloatMatchingIsDeterministic)
-{
-    const detail::ImageFeatures features1 = makeFloatMatcherTestFeatures(false);
-    const detail::ImageFeatures features2 = makeFloatMatcherTestFeatures(true);
-
-    ASSERT_EQ(CV_32FC1, features1.descriptors.type());
-    ASSERT_EQ(CV_32FC1, features2.descriptors.type());
-
-    detail::BestOf2NearestMatcher matcher(false, 0.3f, 6, 6);
-    cv::setRNGSeed(12345);
-    const auto initialRngState = cv::theRNG().state;
-
-    detail::MatchesInfo expected;
-    matcher(features1, features2, expected);
-    ASSERT_GE(expected.matches.size(), 6u);
-    ASSERT_GE(expected.num_inliers, 6);
-    EXPECT_EQ(initialRngState, cv::theRNG().state);
-
-    for (int i = 0; i < 4; ++i)
-    {
-        detail::MatchesInfo actual;
-        matcher(features1, features2, actual);
-        expectSameMatches(expected, actual);
-        EXPECT_EQ(initialRngState, cv::theRNG().state);
-    }
-
-    std::vector<detail::ImageFeatures> features;
-    features.push_back(features1);
-    features.push_back(features2);
-    features.push_back(features1);
-    features.push_back(features2);
-
-    std::vector<detail::MatchesInfo> pairwiseMatches;
-    matcher(features, pairwiseMatches);
-    const detail::MatchesInfo expectedPair = pairwiseMatches[1];
-    ASSERT_GE(expectedPair.matches.size(), 6u);
-    ASSERT_GE(expectedPair.num_inliers, 6);
-    expectSameMatches(expected, expectedPair);
-    expectSameMatches(expectedPair, pairwiseMatches[3]);
-    expectSameMatches(expectedPair, pairwiseMatches[2 * features.size() + 3]);
-
-    for (int i = 0; i < 4; ++i)
-    {
-        matcher(features, pairwiseMatches);
-        expectSameMatches(expectedPair, pairwiseMatches[1]);
-        expectSameMatches(expectedPair, pairwiseMatches[3]);
-        expectSameMatches(expectedPair, pairwiseMatches[2 * features.size() + 3]);
-    }
-}
+INSTANTIATE_TEST_CASE_P(DescriptorDepth, BestOf2NearestMatcherDeterministicTest,
+        testing::Values(CV_8U, CV_32F));
 
 TEST(RangeMatcher, MatchesRangeOnly)
 {
