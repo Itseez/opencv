@@ -298,7 +298,7 @@ struct Expansion
     }
 };
 
-static int crossSign( Point2f a, Point2f b, Point2f c, Point2f d, double& determinant )
+static int crossSignImpl(Point2f a, Point2f b, Point2f c, Point2f d, double* determinant)
 {
     const double abx = static_cast<double>(b.x) - static_cast<double>(a.x);
     const double aby = static_cast<double>(b.y) - static_cast<double>(a.y);
@@ -306,14 +306,17 @@ static int crossSign( Point2f a, Point2f b, Point2f c, Point2f d, double& determ
     const double cdy = static_cast<double>(d.y) - static_cast<double>(c.y);
     const double left = abx * cdy;
     const double right = aby * cdx;
-    determinant = left - right;
+    const double det = left - right;
+
+    if (determinant)
+        *determinant = det;
 
     const double determinantSum = std::abs(left) + std::abs(right);
     // Conservative bound for the rounded coordinate differences and determinant operations.
     const double errorBound = 8. * std::numeric_limits<double>::epsilon() * determinantSum;
-    if (determinant > errorBound)
+    if (det > errorBound)
         return 1;
-    if (determinant < -errorBound)
+    if (det < -errorBound)
         return -1;
 
     const ExactDifference exactAbx = twoDiff(b.x, a.x, abx);
@@ -331,16 +334,26 @@ static int crossSign( Point2f a, Point2f b, Point2f c, Point2f d, double& determ
     expansion.addProduct(exactAby.lo, exactCdx.hi, -1.);
     expansion.addProduct(exactAby.lo, exactCdx.lo, -1.);
 
-    determinant = expansion.estimate();
+    if (determinant)
+        *determinant = expansion.estimate();
+
     return expansion.sign();
 }
 
-static int areaSign( Point2f a, Point2f b, Point2f c )
+static int crossSign(Point2f a, Point2f b, Point2f c, Point2f d)
 {
-    double determinant;
-    return crossSign(a, b, a, c, determinant);
+    return crossSignImpl(a, b, c, d, nullptr);
 }
 
+static int crossSign(Point2f a, Point2f b, Point2f c, Point2f d, double& determinant)
+{
+    return crossSignImpl(a, b, c, d, &determinant);
+}
+
+static int areaSign(Point2f a, Point2f b, Point2f c)
+{
+    return crossSign(a, b, a, c);
+}
 //---------------------------------------------------------------------
 // Returns true iff point c lies on the closed segment ab.
 // Assumes it is already known that abc are collinear.
@@ -464,8 +477,7 @@ static int intersectConvexConvex_( const Point2f* P, int n, const Point2f* Q, in
 
         Point2f A = P[a] - P[a1], B = Q[b] - Q[b1]; // directed edges on P and Q (resp.)
 
-        double crossDet;
-        int cross = crossSign( P[a1], P[a], Q[b1], Q[b], crossDet ); // sign of z-component of A x B
+        int cross = crossSign(P[a1], P[a], Q[b1], Q[b]); // sign of z-component of A x B
         int aHB = areaSign( Q[b1], Q[b], P[a] ); // a in H(b).
         int bHA = areaSign( P[a1], P[a], Q[b] ); // b in H(A);
 
@@ -1107,10 +1119,9 @@ float intersectConvexConvex( InputArray _p1, InputArray _p2, OutputArray _p12, b
         Mat temp(p.size(), CV_MAKETYPE(CV_32F, p.channels()), dst);
         p.convertTo(temp, CV_32F);
         CV_Assert( temp.ptr<Point2f>() == dst );
-        Point2f diff0 = dst[0] - dst[len-1];
         for( int i = 1; i < len; i++ )
         {
-            double s = diff0.cross(dst[i] - dst[i-1]);
+            int s = crossSign(dst[len-1], dst[0], dst[i-1], dst[i]);
             if( s != 0 )
             {
                 if( s < 0 )
