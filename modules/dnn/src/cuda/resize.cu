@@ -297,12 +297,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                           float extrapolation_value)
     {
         CV_Assert(input.rank() == output.rank() && input.rank() >= 2);
+        // an empty output is a legal no-op; checked first, since the checks below divide by its extents
+        if (output.size() == 0)
+            return;
+        CV_Assert(input.size() != 0);  // every tap reads the input
         const auto out_h = output.get_axis_size(-2), out_w = output.get_axis_size(-1);
         const auto in_h = input.get_axis_size(-2), in_w = input.get_axis_size(-1);
         CV_Assert(input.size() / (in_h * in_w) == output.size() / (out_h * out_w));
         CV_Assert(idx_y.size() == out_h * taps_y && idx_x.size() == out_w * taps_x);
-        if (output.size() == 0)
-            return;
 
         auto launch = [&](decltype(&raw::resize_separable<T, 0>) kernel) {
             auto policy = make_policy(kernel, output.size(), 0, stream);

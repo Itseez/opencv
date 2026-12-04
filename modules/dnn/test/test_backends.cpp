@@ -136,8 +136,8 @@ TEST_P(DNNTestNetwork, YOLOv8n) {
     }
     else if (target == DNN_TARGET_CUDA_FP16)
     {
-        l1 = 7e-3;   // measured 6.31e-3 (full cuDNN), 10 runs
-        lInf = 3.5;  // measured 3.11 (full cuDNN), 2.02 (cuDNN JIT), 10 runs
+        l1 = 7e-3;   // FP16 storage, FP32 accumulation: measured 5.42e-3 (sm_120)
+        lInf = 3.5;  // outputs up to ~640, half steps 0.5: measured 2.49 (sm_120), 2.02 (cuDNN JIT); passes sm_61
     }
     processNet("dnn/onnx/models/yolov8n.onnx", "", Size(640, 640), "output0", l1, lInf);
     expectNoFallbacksFromIE(net);
@@ -365,8 +365,8 @@ TEST_P(DNNTestNetwork, FastNeuralStyle_eccv16)
     }
     else if (target == DNN_TARGET_CUDA_FP16)
     {
-        l1 = 0.9;
-        lInf = 16;
+        l1 = 0.08;   // FP16 storage, FP32 accumulation: measured 0.0618 (sm_120)
+        lInf = 2.8;  // measured 2.25 (sm_120)
     }
     else if (target == DNN_TARGET_CPU_FP16)
     {

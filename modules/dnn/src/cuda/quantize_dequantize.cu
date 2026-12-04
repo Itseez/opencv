@@ -126,6 +126,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     {
         CV_Assert(output.size() == input.size());
         CV_Assert(zero_point.empty() || zero_point.size() == scale.size());
+        // an empty output is a legal no-op, not an error
+        if (output.size() == 0)
+            return;
 
         auto kernel = raw::dequantize_linear<T>;
         auto policy = make_policy(kernel, output.size(), 0, stream);
@@ -141,6 +144,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     {
         CV_Assert(output.size() == input.size());
         CV_Assert(zero_point.empty() || zero_point.size() == scale.size());
+        // an empty output is a legal no-op, not an error
+        if (output.size() == 0)
+            return;
 
         auto kernel = raw::quantize_linear<T>;
         auto policy = make_policy(kernel, output.size(), 0, stream);

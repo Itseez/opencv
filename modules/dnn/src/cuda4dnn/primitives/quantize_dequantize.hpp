@@ -39,7 +39,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             auto scale = csl::viewOf<float>(inputs[1]);
             auto output = csl::spanOf<float>(outputs[0]);
             csl::View<T> zero_point = inputs.size() == 3 ? csl::viewOf<T>(inputs[2]) : csl::View<T>();
-            CV_Assert(zero_point.empty() || zero_point.size() == scale.size());
 
             MatShape inpshape = shape(inputs[0]);
             int ndims = inpshape.dims;
@@ -74,7 +73,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             auto scale = csl::viewOf<float>(inputs[1]);
             auto output = csl::spanOf<T>(outputs[0]);
             csl::View<T> zero_point = inputs.size() == 3 ? csl::viewOf<T>(inputs[2]) : csl::View<T>();
-            CV_Assert(zero_point.empty() || zero_point.size() == scale.size());
 
             MatShape inpshape = shape(inputs[0]);
             int ndims = inpshape.dims;

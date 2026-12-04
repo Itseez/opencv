@@ -41,13 +41,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         template <> struct TopKCompare<std::int32_t> { using type = std::int32_t; };
         template <> struct TopKCompare<std::int64_t> { using type = std::int64_t; };
 
-        /* Starting value that any real element beats: infinity for float types,
-         * and the lowest or highest integer for int32/int64. */
+        /* Starting value that any real element beats (on value, or on its index below the
+         * sentinel's INT_MAX): -inf, or NaN for smallest since NaN orders above +inf, for
+         * float types, and the lowest or highest integer for int32/int64. */
         template <class C>
         __device__ inline C topk_worst(bool largest) {
             using limits = ::cuda::std::numeric_limits<C>;
             if (limits::has_infinity)
-                return largest ? -limits::infinity() : limits::infinity();
+                return largest ? -limits::infinity() : limits::quiet_NaN();
             return largest ? limits::lowest() : limits::max();
         }
 
@@ -61,7 +62,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
          * first, and on an exact tie the smaller index. */
         template <class C>
         __device__ inline bool better_than(const Candidate<C>& a, const Candidate<C>& b, bool largest) {
-            if (a.value == b.value)
+            // NaN orders above every value, so a NaN element is still picked and its index stays valid
+            const bool a_nan = a.value != a.value, b_nan = b.value != b.value;
+            if (a_nan != b_nan)
+                return largest ? a_nan : b_nan;
+            if (a_nan || a.value == b.value)
                 return a.index < b.index;
             return largest ? (a.value > b.value) : (a.value < b.value);
         }
@@ -214,6 +219,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         Span<T> values, Span<std::int64_t> indices, View<T> input,
         int outer, int dim_axis, int inner, int k, bool largest)
     {
+        // an empty output (k == 0 included) is a legal no-op, not an error
+        if (values.size() == 0)
+            return;
         CV_Assert(outer > 0 && dim_axis > 0 && inner > 0);
         CV_Assert(k > 0 && k <= dim_axis);
 
@@ -244,6 +252,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         int outer, int dim_axis, int k, bool largest,
         void* workspace, std::size_t workspace_bytes)
     {
+        // an empty output (k == 0 included) is a legal no-op, not an error
+        if (values.size() == 0)
+            return;
         CV_Assert(outer > 0 && dim_axis > 0);
         CV_Assert(k > 0 && k <= dim_axis);
 

@@ -132,7 +132,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         Span<T> output, View<T> input, View<T> scale,
         std::size_t loops, std::size_t norm_size, float epsilon)
     {
-        CV_Assert(loops > 0 && norm_size > 0);
+        // an empty output is a legal no-op, not an error
+        if (loops == 0 || norm_size == 0)
+            return;
         CV_Assert(scale.size() >= norm_size);
 
         // a row starts aligned only if the row length is a multiple of the vector width

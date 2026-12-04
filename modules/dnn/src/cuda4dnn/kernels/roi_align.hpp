@@ -32,7 +32,7 @@ struct RoiAlignParams {
  * Output is [num_rois, channels, output_height, output_width].
  *
  * Mirrors the CPU RoiAlignForwardInvoker element for element, including its rule that a
- * sample falling fully outside [-1, extent] contributes nothing at all. */
+ * sample falling fully outside [-1, extent] contributes 0, to the sum or to the max. */
 template <class T>
 void roi_align(const csl::Stream& stream,
     csl::Span<T> output, csl::View<T> input, csl::View<float> rois,

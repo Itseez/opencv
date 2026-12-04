@@ -124,7 +124,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         std::size_t outer_size, std::size_t target_size, std::size_t inner_size,
         bool is_prod, bool exclusive, bool reverse)
     {
-        CV_Assert(outer_size > 0 && target_size > 0 && inner_size > 0);
+        // an empty output is a legal no-op, not an error
+        if (outer_size == 0 || target_size == 0 || inner_size == 0)
+            return;
 
         if (inner_size == 1 && target_size >= raw::SCAN_ROW_BLOCK_SIZE) {
             auto kernel = raw::cum_scan_rows<T>;

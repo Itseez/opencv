@@ -101,6 +101,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         {
             CV_UNUSED(workspace);
             CV_Assert(inputs.size() >= 1 && outputs.size() == 1);
+            // an empty output is a legal no-op, and its tables are empty
+            if (outputs[0].total() == 0)
+                return;
             // rank-3 (N,C,W) runs as (N,C,1,W), the shape the tables were built for
             auto fold = [](const UMat& u) {
                 return u.dims == 3 ? u.reshape(1, MatShape({u.size[0], u.size[1], 1, u.size[2]})) : u;
@@ -117,7 +120,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         template <class V>
         static UMat upload(const std::vector<V>& v)
         {
-            CV_Assert(!v.empty());
+            if (v.empty())
+                return UMat();  // an empty output builds empty tables
             Mat host(1, (int)v.size(), DataType<V>::type, const_cast<V*>(v.data()));
             UMat u;
             u.allocator = cv::cuda::getCudaAllocator();

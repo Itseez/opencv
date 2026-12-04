@@ -70,6 +70,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         std::int64_t axis_size_data, std::int64_t inner_size,
         fast_divmod axis_inner_size, fast_divmod inner_size_divmod)
     {
+        // an empty output is a legal no-op, not an error
+        if (output.size() == 0)
+            return;
+
         auto kernel = raw::gather_elements<T>;
         auto policy = make_policy(kernel, output.size(), 0, stream);
         launch_kernel(kernel, policy, output, input, indices, index_element_size,

@@ -40,6 +40,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             MatShape inShape = cv::dnn::shape(inputs[0]);
             CV_Assert(inShape.dims == 4);
+            // the kernel reads one batch index per roi; the CPU path checks the same
+            CV_CheckEQ(inputs[2].total() * 4, inputs[1].total(), "RoiAlign: one batch index per roi");
 
             /* The spatial extents are only known once shapes are resolved, so the
              * per-run fields are filled here and the attribute-derived ones come from

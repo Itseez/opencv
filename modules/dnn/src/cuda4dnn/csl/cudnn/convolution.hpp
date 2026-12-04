@@ -204,16 +204,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
 
             CUDA4DNN_CHECK_CUDNN(cudnnCreateConvolutionDescriptor(&descriptor));
             try {
-                auto computeType = detail::get_data_type<T>();
-                if (std::is_same<T, half>::value) {
-                    // without tensor cores cuDNN accumulates half in FP16, which loses precision; accumulate in FP32 there
-                    constexpr int tensorCoreMajor = 7;
-                    int device = 0, ccMajor = 0;
-                    CUDA4DNN_CHECK_CUDA(cudaGetDevice(&device));
-                    CUDA4DNN_CHECK_CUDA(cudaDeviceGetAttribute(&ccMajor, cudaDevAttrComputeCapabilityMajor, device));
-                    if (ccMajor < tensorCoreMajor)
-                        computeType = CUDNN_DATA_FLOAT;
-                }
+                // half accumulates in FP32, as the JIT conv, cuBLAS and ONNX Runtime do; FP16 accumulation loses precision
+                const cudnnDataType_t computeType = std::is_same<T, half>::value ? CUDNN_DATA_FLOAT : detail::get_data_type<T>();
                 const auto rank = zero_padding.size();
                 if (rank == 2) {
                     CUDA4DNN_CHECK_CUDNN(
