@@ -46,8 +46,8 @@ public:
         CV_CheckLE(scale.size(), x.size(), "RMSNorm: scale rank exceeds input rank");
         const size_t offset = x.size() - scale.size();
         for (size_t i = 0; i < scale.size(); ++i)
-            CV_CheckTrue(scale[i] == 1 || scale[i] == x[offset + i],
-                         "RMSNorm: scale must broadcast to input");
+            CV_Check(scale[i], scale[i] == 1 || scale[i] == x[offset + i],
+                     "RMSNorm: scale must broadcast to input");
 
         outputs.assign(1, inputs[0]);
         return true;
