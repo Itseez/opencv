@@ -760,7 +760,7 @@ struct RemapBilinearVecC1<T, float>
                    const ushort* FXY, const float* wtab, int dx, int X1, int off_y) const
     {
         const int depth = DataType<T>::depth;
-        if (depth != CV_32F && depth != CV_16U && depth != CV_16S)
+        if (depth != CV_32F && depth != CV_16U && depth != CV_16S && !isHalfFloat(depth))
             return 0;
         static const RemapBilinearC1Fn fn = remapBilinearC1_fn();
         return fn(depth, (const uchar*)S0, sstep, (uchar*)D, XY, FXY, wtab, dx, X1, off_y);
@@ -1080,7 +1080,8 @@ struct RemapLanczos4VecC1<T, float>
                    const ushort* FXY, const float* wtab, int dx, int dwidth,
                    unsigned width1, unsigned height1, int off_y) const
     {
-        if constexpr (std::is_same<T, ushort>::value || std::is_same<T, short>::value)
+        if constexpr (std::is_same<T, ushort>::value || std::is_same<T, short>::value ||
+                      std::is_same<T, hfloat>::value || std::is_same<T, bfloat>::value)
         {
             static const RemapWideC1Fn fn = remapLanczos4C1_fn();
             if (!fn)

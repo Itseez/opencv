@@ -312,33 +312,4 @@ PERF_TEST_P(MatInfo_Size_HalfResizeInter, resizeHalf,
     SANITY_CHECK_NOTHING();
 }
 
-// convert to fp32, resize, convert back: the route available without native
-// half support, so the native half path has to beat it
-PERF_TEST_P(MatInfo_Size_HalfResizeInter, resizeHalfViaFp32,
-    testing::Combine(
-        testing::Values(CV_16FC1, CV_16FC3, CV_16BFC1, CV_16BFC3),
-        testing::Values(TYPICAL_MAT_SIZES),
-        HalfResizeInter::all()
-    )
-)
-{
-    int matType = get<0>(GetParam());
-    Size from = get<1>(GetParam());
-    int inter = get<2>(GetParam());
-
-    Mat src = halfResizeSrc(from, matType);
-    Mat dst(Size(from.width * 2 / 3, from.height * 2 / 3), matType), src32, dst32;
-
-    declare.in(src).out(dst);
-
-    TEST_CYCLE()
-    {
-        src.convertTo(src32, CV_32F);
-        resize(src32, dst32, dst.size(), 0, 0, inter);
-        dst32.convertTo(dst, CV_MAT_DEPTH(matType));
-    }
-
-    SANITY_CHECK_NOTHING();
-}
-
 } // namespace

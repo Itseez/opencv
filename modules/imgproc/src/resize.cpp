@@ -1203,12 +1203,13 @@ static inline v_float32 vresizeVecChain(const float** S, const float* beta, int 
         return v_muladd(s, bK, vresizeVecChain<K + 1, N, Aligned>(S, beta, x));
 }
 
-struct VPackF32
+struct VPackF32  // 32f, and 16f / 16bf rounded once on store
 {
-    typedef float DT;
     enum { groups = 1 };
     static int step() { return VTraits<v_float32>::vlanes(); }
-    static void store(DT* dst, const v_float32& a0) { v_store(dst, a0); }
+    static void store(float* dst, const v_float32& a0) { v_store(dst, a0); }
+    static void store(hfloat* dst, const v_float32& a0) { v_pack_store(dst, a0); }
+    static void store(bfloat* dst, const v_float32& a0) { v_pack_store(dst, a0); }
 };
 
 template <typename DT_, bool Unsigned>
@@ -1221,8 +1222,8 @@ struct VPack16  // 16u (v_pack_u) / 16s (v_pack) - selected at compile time
     static void store_low(DT* dst, const v_int32& t0) { if constexpr (Unsigned) v_store_low(dst, v_pack_u(t0, t0)); else v_store_low(dst, v_pack(t0, t0)); }
 };
 
-template <int N, typename Pack, bool Aligned>
-static inline void vresizeVecStore(typename Pack::DT* dst, const float** src, const float* beta, int x)
+template <int N, typename Pack, bool Aligned, typename DT>
+static inline void vresizeVecStore(DT* dst, const float** src, const float* beta, int x)
 {
     if constexpr (Pack::groups == 1)
         Pack::store(dst, vresizeVecChain<0, N, Aligned>(src, beta, x));
@@ -1234,7 +1235,8 @@ static inline void vresizeVecStore(typename Pack::DT* dst, const float** src, co
 template <int N, typename Pack>
 struct VResizeVec_32f
 {
-    int operator()(const float** src, typename Pack::DT* dst, const float* beta, int width) const
+    template <typename DT>
+    int operator()(const float** src, DT* dst, const float* beta, int width) const
     {
         int x = 0;
         const int step = Pack::step();
@@ -1823,6 +1825,39 @@ static inline int clip(int x, int a, int b)
 }
 
 static const int MAX_ESIZE=16;
+
+// widens 16f / 16bf source rows to float once, then runs the float horizontal kernel
+template<typename T, class HResizeF>
+struct HResizeHalf
+{
+    typedef T value_type;
+    typedef float buf_type;
+    typedef float alpha_type;
+
+    void operator()(const T** src, float** dst, int count,
+                    const int* xofs, const float* alpha,
+                    int swidth, int dwidth, int cn, int xmin, int xmax ) const
+    {
+        const float* rows[MAX_ESIZE];
+        buf.allocate((size_t)swidth*count);
+        for( int k = 0; k < count; k++ )
+        {
+            const T* S = src[k];
+            float* D = buf.data() + (size_t)swidth*k;
+            int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; x <= swidth - VTraits<v_float32>::vlanes(); x += VTraits<v_float32>::vlanes() )
+                v_store(D + x, vx_load_expand(S + x));
+#endif
+            for( ; x < swidth; x++ )
+                D[x] = (float)S[x];
+            rows[k] = D;
+        }
+        HResizeF()(rows, dst, count, xofs, alpha, swidth, dwidth, cn, xmin, xmax);
+    }
+
+    mutable AutoBuffer<float> buf;
+};
 
 template <typename HResize, typename VResize>
 class resizeGeneric_Invoker :
@@ -3700,15 +3735,15 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             VResizeLinear<double, double, float, Cast<double, double>,
                 VResizeNoVec> >,
         resizeGeneric_<
-            HResizeLinear<hfloat, float, float, 1,
-                HResizeNoVec>,
+            HResizeHalf<hfloat, HResizeLinear<float, float, float, 1,
+                HResizeLinearVec_32f> >,
             VResizeLinear<hfloat, float, float, Cast<float, hfloat>,
-                VResizeNoVec> >,
+                VResizeLinearVec_32f> >,
         resizeGeneric_<
-            HResizeLinear<bfloat, float, float, 1,
-                HResizeNoVec>,
+            HResizeHalf<bfloat, HResizeLinear<float, float, float, 1,
+                HResizeLinearVec_32f> >,
             VResizeLinear<bfloat, float, float, Cast<float, bfloat>,
-                VResizeNoVec> >,
+                VResizeLinearVec_32f> >,
         0
     };
 
@@ -3738,13 +3773,13 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             VResizeCubic<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
         resizeGeneric_<
-            HResizeCubic<hfloat, float, float>,
+            HResizeHalf<hfloat, HResizeCubic<float, float, float> >,
             VResizeCubic<hfloat, float, float, Cast<float, hfloat>,
-            VResizeNoVec> >,
+            VResizeCubicVec_32f> >,
         resizeGeneric_<
-            HResizeCubic<bfloat, float, float>,
+            HResizeHalf<bfloat, HResizeCubic<float, float, float> >,
             VResizeCubic<bfloat, float, float, Cast<float, bfloat>,
-            VResizeNoVec> >,
+            VResizeCubicVec_32f> >,
             0
     };
 
@@ -3768,12 +3803,12 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         resizeGeneric_<HResizeLanczos4<double, double, float>,
             VResizeLanczos4<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
-        resizeGeneric_<HResizeLanczos4<hfloat, float, float>,
+        resizeGeneric_<HResizeHalf<hfloat, HResizeLanczos4<float, float, float> >,
             VResizeLanczos4<hfloat, float, float, Cast<float, hfloat>,
-            VResizeNoVec> >,
-        resizeGeneric_<HResizeLanczos4<bfloat, float, float>,
+            VResizeLanczos4Vec_32f> >,
+        resizeGeneric_<HResizeHalf<bfloat, HResizeLanczos4<float, float, float> >,
             VResizeLanczos4<bfloat, float, float, Cast<float, bfloat>,
-            VResizeNoVec> >,
+            VResizeLanczos4Vec_32f> >,
         0
     };
 

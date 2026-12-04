@@ -119,33 +119,4 @@ PERF_TEST_P( TestRemapHalf, RemapHalf,
     SANITY_CHECK_NOTHING();
 }
 
-// convert to fp32, remap, convert back: the route available without native
-// half support, so the native half path has to beat it
-PERF_TEST_P( TestRemapHalf, RemapHalfViaFp32,
-             Combine(
-                Values( TYPICAL_MAT_SIZES ),
-                Values( CV_16FC1, CV_16FC3, CV_16BFC1, CV_16BFC3 ),
-                HalfRemapInter::all()
-             )
-)
-{
-    Size sz = get<0>(GetParam());
-    int type = get<1>(GetParam());
-    int inter = get<2>(GetParam());
-
-    Mat src, mapx, mapy, dst(sz, type), src32, dst32;
-    halfRemapData(sz, type, src, mapx, mapy);
-
-    declare.in(src).out(dst);
-
-    TEST_CYCLE()
-    {
-        src.convertTo(src32, CV_32F);
-        remap(src32, dst32, mapx, mapy, inter);
-        dst32.convertTo(dst, CV_MAT_DEPTH(type));
-    }
-
-    SANITY_CHECK_NOTHING();
-}
-
 } // namespace

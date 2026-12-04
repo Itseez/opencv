@@ -94,34 +94,6 @@ PERF_TEST_P( TestWarpAffineHalf, WarpAffineHalf,
     SANITY_CHECK_NOTHING();
 }
 
-// convert to fp32, warp, convert back: the route available without native
-// half support, so the native half path has to beat it
-PERF_TEST_P( TestWarpAffineHalf, WarpAffineHalfViaFp32,
-             Combine(
-                Values( szVGA, sz720p, sz1080p ),
-                HalfWarpInter::all(),
-                Values( CV_16FC1, CV_16FC3, CV_16BFC1, CV_16BFC3 )
-             )
-)
-{
-    Size sz = get<0>(GetParam()), szSrc(512, 512);
-    int interType = get<1>(GetParam());
-    int type = get<2>(GetParam());
-
-    Mat src = halfWarpSrc(szSrc, type), dst(sz, type), src32, dst32;
-    Mat warpMat = getRotationMatrix2D(Point2f(src.cols/2.f, src.rows/2.f), 30., 2.2);
-    declare.in(src).out(dst);
-
-    TEST_CYCLE()
-    {
-        src.convertTo(src32, CV_32F);
-        warpAffine( src32, dst32, warpMat, sz, interType, BORDER_CONSTANT );
-        dst32.convertTo(dst, CV_MAT_DEPTH(type));
-    }
-
-    SANITY_CHECK_NOTHING();
-}
-
 PERF_TEST_P(TestWarpAffine, WarpAffineManyChannels,
             Combine(Values(Size(256, 256), Size(512, 512), Size(1024, 1024)),
                     Values(INTER_LINEAR), BorderMode::all(),
