@@ -1282,24 +1282,32 @@ TEST(Core_Reduce, int8_signed_extremes)
 }
 
 // The 2D reduce has no lookup-table kernels for these depths, so it hands them to the n-D path.
-typedef testing::TestWithParam<testing::tuple<int, int, int> > Core_ReduceNewDepths;
+typedef testing::TestWithParam<testing::tuple<int, int, int, int> > Core_ReduceNewDepths;
 
 TEST_P(Core_ReduceNewDepths, matches_double_reference)
 {
     const int depth = get<0>(GetParam());
     const int dim = get<1>(GetParam());
     const int op = get<2>(GetParam());
+    const int channels = get<3>(GetParam());
     // CV_64S and CV_16BF are signed, so they also get negative values.
     const bool isSigned = depth == CV_64S || depth == CV_16BF;
-    const double vals[6] = { 1, isSigned ? -5. : 5., 2, 7, 0, isSigned ? -3. : 3. };
-    Mat src;
-    Mat(2, 3, CV_64F, (void*)vals).convertTo(src, depth);
+    Mat1d values(9, 11 * channels);
+    for (int row = 0; row < values.rows; ++row)
+        for (int col = 0; col < values.cols; ++col)
+        {
+            const int v = (row * 11 + col) % 49;
+            values(row, col) = depth == CV_Bool ? v % 2 : isSigned ? v - 24 : v;
+        }
+    Mat storage;
+    values.reshape(channels).convertTo(storage, depth);
+    Mat src = storage(Rect(1, 1, 9, 7));
 
     const bool extrema = op == REDUCE_MIN || op == REDUCE_MAX;
     const int dtype = extrema ? depth : CV_64F;
     Mat dst, wide, expected;
     ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, dtype));
-    ASSERT_EQ(dst.type(), dtype);
+    ASSERT_EQ(dst.type(), CV_MAKETYPE(dtype, channels));
     src.convertTo(wide, CV_64F);
     cv::reduce(wide, expected, dim, op, CV_64F);
     dst.convertTo(dst, CV_64F);
@@ -1309,7 +1317,8 @@ TEST_P(Core_ReduceNewDepths, matches_double_reference)
 INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceNewDepths,
                         testing::Combine(testing::Values(CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S),
                                          testing::Values(0, 1),
-                                         testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX)));
+                                         testing::Values(REDUCE_SUM, REDUCE_AVG, REDUCE_SUM2, REDUCE_MIN, REDUCE_MAX),
+                                         testing::Values(1, 3)));
 
 // MIN and MAX must keep 64-bit values exact; going through double would round these.
 TEST(Core_Reduce, min_max_keep_64bit_extremes)
