@@ -130,7 +130,7 @@ CV_ALWAYS_INLINE v_float32 v_load_f32(const uchar* in)
 }
 #endif
 
-#if CV_SSE2
+#if (CV_SIMD || CV_SIMD_SCALABLE)
 CV_ALWAYS_INLINE void addw_short_store(short* out, const v_int32& c1, const v_int32& c2)
 {
     vx_store(out, v_pack(c1, c2));
@@ -238,7 +238,7 @@ CV_ALWAYS_INLINE int addw_simd(const SRC*, const SRC*, float*,
     //Cases when dst type is float are successfully vectorized with compiler.
     return 0;
 }
-#endif  // CV_SSE2
+#endif  // CV_SIMD || CV_SIMD_SCALABLE
 
 template<typename DST, typename SRC1, typename SRC2>
 static void run_addweighted(Buffer &dst, const View &src1, const View &src2,
@@ -260,7 +260,7 @@ static void run_addweighted(Buffer &dst, const View &src1, const View &src2,
     auto _gamma = static_cast<float>( gamma );
 
     int x = 0;
-#if CV_SSE2
+#if (CV_SIMD || CV_SIMD_SCALABLE)
     x = addw_simd(in1, in2, out, _alpha, _beta, _gamma, length);
 #endif
 
