@@ -1649,7 +1649,7 @@ TEST_P(Imgproc_BoxFilterInplaceROI, accuracy)
 }
 
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BoxFilterInplaceROI, testing::Combine(
-    testing::Values(CV_32F, CV_64F), testing::Values(1, 3, 5),
+    testing::Values(CV_32F, CV_64F, CV_16F, CV_16BF), testing::Values(1, 3, 5),
     testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101)));
 
 typedef testing::TestWithParam<tuple<int, int> > Imgproc_BoxFilter_HalfFloat;

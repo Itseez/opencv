@@ -116,21 +116,9 @@ template<> struct StackBlurWork<hfloat> : StackBlurHalfWork<hfloat>
     static void store(const float* buf, hfloat* dst, int len) { hal::cvt32f16f(buf, dst, len); }
 };
 
-// hal::cvt16bf32f is declared but not defined, so bf16 widening stays here
 template<> struct StackBlurWork<bfloat> : StackBlurHalfWork<bfloat>
 {
-    static const float* load(const bfloat* src, float* buf, int len)
-    {
-        int i = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-        const int VECSZ = VTraits<v_float32>::vlanes();
-        for (; i <= len - VECSZ; i += VECSZ)
-            v_store(buf + i, vx_load_expand(src + i));
-#endif
-        for (; i < len; i++)
-            buf[i] = (float)src[i];
-        return buf;
-    }
+    static const float* load(const bfloat* src, float* buf, int len) { hal::cvt16bf32f(src, buf, len); return buf; }
     static void store(const float* buf, bfloat* dst, int len) { hal::cvt32f16bf(buf, dst, len); }
 };
 

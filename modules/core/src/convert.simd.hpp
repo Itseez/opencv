@@ -79,6 +79,27 @@ void cvt32f16f( const float* src, hfloat* dst, int len )
         dst[j] = hfloat(src[j]);
 }
 
+void cvt16bf32f( const bfloat* src, float* dst, int len )
+{
+    CV_INSTRUMENT_REGION();
+    int j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int VECSZ = VTraits<v_float32>::vlanes();
+    for( ; j < len; j += VECSZ )
+    {
+        if( j > len - VECSZ )
+        {
+            if( j == 0 )
+                break;
+            j = len - VECSZ;
+        }
+        v_store(dst + j, vx_load_expand(src + j));
+    }
+#endif
+    for( ; j < len; j++ )
+        dst[j] = (float)src[j];
+}
+
 void cvt32f16bf( const float* src, bfloat* dst, int len )
 {
     CV_INSTRUMENT_REGION();

@@ -121,7 +121,7 @@ static bool ocl_boxFilter( InputArray _src, OutputArray _dst, int ddepth,
     if (ddepth < 0)
         ddepth = sdepth;
 
-    if (cn > 4 || isHalfFloat(sdepth) || isHalfFloat(ddepth) ||
+    if (cn > 4 || sdepth == CV_16F || sdepth == CV_16BF || ddepth == CV_16F || ddepth == CV_16BF ||
         (!doubleSupport && (sdepth == CV_64F || ddepth == CV_64F)) ||
         _src.offset() % esz != 0 || _src.step() % esz != 0)
         return false;
@@ -416,7 +416,7 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
     Size size = _src.size();
 
     if( ddepth < 0 )
-        ddepth = isHalfFloat(sdepth) || sdepth < CV_32F ? CV_32F : CV_64F;
+        ddepth = sdepth == CV_16F || sdepth == CV_16BF || sdepth < CV_32F ? CV_32F : CV_64F;
 
     if( borderType != BORDER_CONSTANT && normalize )
     {

@@ -23,6 +23,12 @@ void cvt32f16f(const float* src, hfloat* dst, int len)
     CV_CPU_DISPATCH(cvt32f16f, (src, dst, len),
         CV_CPU_DISPATCH_MODES_ALL);
 }
+void cvt16bf32f(const bfloat* src, float* dst, int len)
+{
+    CV_INSTRUMENT_REGION();
+    CV_CPU_DISPATCH(cvt16bf32f, (src, dst, len),
+        CV_CPU_DISPATCH_MODES_ALL);
+}
 void cvt32f16bf(const float* src, bfloat* dst, int len)
 {
     CV_INSTRUMENT_REGION();
