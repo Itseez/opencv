@@ -74,8 +74,6 @@
 "test_split_to_sequence_1",
 "test_split_to_sequence_2",
 "test_split_to_sequence_nokeepdims",
-"test_stft",
-"test_stft_with_window",
 "test_string_concat",
 "test_string_concat_broadcasting",
 "test_string_concat_empty_string",

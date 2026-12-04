@@ -1769,6 +1769,12 @@ CV__DNN_INLINE_NS_BEGIN
         static Ptr<DFTLayer> create(const LayerParams &params);
     };
 
+    class CV_EXPORTS STFTLayer : public Layer
+    {
+    public:
+        static Ptr<STFTLayer> create(const LayerParams &params);
+    };
+
     class CV_EXPORTS Resize2Layer : public Layer
     {
     public:

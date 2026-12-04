@@ -3173,6 +3173,10 @@ CASE(test_squeeze)
     SKIP;
 CASE(test_squeeze_negative_axes)
     SKIP;
+CASE(test_stft)
+    SKIP;
+CASE(test_stft_with_window)
+    SKIP;
 CASE(test_strnormalizer_export_monday_casesensintive_lower)
     // no filter
 CASE(test_strnormalizer_export_monday_casesensintive_nochangecase)

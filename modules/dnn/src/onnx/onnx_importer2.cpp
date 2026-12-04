@@ -267,6 +267,7 @@ protected:
     void parseIsInf                (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseOneHot               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseDFT                  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSTFT                 (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseDet                  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseEyeLike              (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseReverseSequence      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -2494,6 +2495,14 @@ void ONNXImporter2::parseDFT(LayerParams& layerParams, const opencv_onnx::NodePr
         layerParams.set("axis", -2);
     addLayer(layerParams, node_proto);
 }
+void ONNXImporter2::parseSTFT(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    CV_CheckGE(node_proto.input_size(), 2, "STFT: signal and frame_step are required");
+    CV_CheckLE(node_proto.input_size(), 4, "STFT: at most 4 inputs");
+    layerParams.type = "STFT";
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseGridSample(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "GridSample";
@@ -3832,6 +3841,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["CenterCropPad"] = &ONNXImporter2::parseCenterCropPad;
     dispatch["OneHot"] = &ONNXImporter2::parseOneHot;
     dispatch["DFT"] = &ONNXImporter2::parseDFT;
+    dispatch["STFT"] = &ONNXImporter2::parseSTFT;
     dispatch["Det"] = &ONNXImporter2::parseDet;
     dispatch["BitCast"] = &ONNXImporter2::parseBitCast;
     dispatch["EyeLike"] = &ONNXImporter2::parseEyeLike;

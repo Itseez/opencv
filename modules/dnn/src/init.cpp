@@ -146,6 +146,7 @@ void initializeLayerFactory()
     CV_DNN_REGISTER_LAYER_CLASS(HammingWindow,  HammingWindowLayer);
     CV_DNN_REGISTER_LAYER_CLASS(CenterCropPad,  CenterCropPadLayer);
     CV_DNN_REGISTER_LAYER_CLASS(DFT,            DFTLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(STFT,           STFTLayer);
     CV_DNN_REGISTER_LAYER_CLASS(BitShift,       BitShiftLayer);
     CV_DNN_REGISTER_LAYER_CLASS(TensorScatter,  TensorScatterLayer);
     CV_DNN_REGISTER_LAYER_CLASS(GridSample,     GridSampleLayer);
