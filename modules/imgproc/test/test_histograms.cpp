@@ -408,7 +408,7 @@ TEST(Imgproc_Hist_Compare, dense_intersection_and_bhattacharyya_randomized)
     // Leave three bins after the full SIMD blocks.
     const int bins = 1027;
     Mat first(1, bins, CV_32F), second(1, bins, CV_32F);
-    RNG rng(42);
+    RNG& rng = theRNG();
     rng.fill(first, RNG::UNIFORM, 1.f, 100.f);
     rng.fill(second, RNG::UNIFORM, 1.f, 100.f);
 
