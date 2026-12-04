@@ -360,22 +360,18 @@ class ReduceR_Invoker : public ParallelLoopBody
 {
 public:
   ReduceR_Invoker(const Mat& aSrcmat, Mat& aDstmat, Op& aOp, OpInit& aOpInit)
-                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit)
+                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit),buffer(srcmat.size().width*srcmat.channels())
   {
   }
   void operator()(const Range& range) const CV_OVERRIDE
   {
-    const int len = range.end - range.start;
-    const T* src = srcmat.ptr<T>() + range.start;
+    const T* src = srcmat.ptr<T>();
     const size_t srcstep = srcmat.step/sizeof(src[0]);
-    // Private to this call: one accumulator shared between stripes puts two threads on the
-    // same cache line wherever a stripe boundary falls mid-line, once per source row.
-    AutoBuffer<WT> buffer(len);
     WT* buf = buffer.data();
-    ST* dst = dstmat.ptr<ST>() + range.start;
+    ST* dst = dstmat.ptr<ST>();
     int i = 0;
 
-    for( i = 0 ; i < len; i++ )
+    for( i = range.start ; i < range.end; i++ )
         buf[i] = opInit(src[i]);
 
     int height = srcmat.size().height;
@@ -383,9 +379,9 @@ public:
     {
         src += srcstep;
         ReduceR_SIMD<T, WT, Op> simd_op;
-        i = simd_op(src, 0, len, buf, op);
-        #if CV_ENABLE_UNROLLED
-        for(; i <= len - 4; i += 4 )
+        i = simd_op(src, range.start, range.end, buf, op);
+    #if CV_ENABLE_UNROLLED
+        for(; i <= range.end - 4; i += 4 )
         {
             WT s0, s1;
             s0 = op(buf[i], (WT)src[i]);
@@ -396,12 +392,12 @@ public:
             s1 = op(buf[i+3], (WT)src[i+3]);
             buf[i+2] = s0; buf[i+3] = s1;
         }
-        #endif
-        for( ; i < len; i++ )
+    #endif
+        for( ; i < range.end; i++ )
             buf[i] = op(buf[i], (WT)src[i]);
     }
 
-    for( i = 0 ; i < len; i++ )
+    for( i = range.start ; i < range.end; i++ )
         dst[i] = (ST)buf[i];
   }
 private:
@@ -409,6 +405,7 @@ private:
   Mat& dstmat;
   Op& op;
   OpInit& opInit;
+  mutable AutoBuffer<WT> buffer;
 };
 
 template<typename T, typename ST, class Op, class OpInit = OpNop<ST> > static void
@@ -1002,6 +999,127 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 namespace cv
 {
 
+static const int HIST_SORT_MIN_LEN_8  = 16;
+static const int HIST_SORT_MIN_LEN_16 = 256;
+
+static void histSort(uchar* ptr, int len, bool desc)
+{
+    int hist[256] = {};
+    for (int j = 0; j < len; j++) hist[ptr[j]]++;
+    int k = 0;
+    if (!desc)
+        for (int v = 0;   v < 256; v++)   { memset(ptr+k, v, hist[v]); k += hist[v]; }
+    else
+        for (int v = 255; v >= 0;  v--)   { memset(ptr+k, v, hist[v]); k += hist[v]; }
+}
+
+static void histSort(schar* ptr, int len, bool desc)
+{
+    int hist[256] = {};
+    for (int j = 0; j < len; j++) hist[(uchar)ptr[j]]++;
+    int k = 0;
+    if (!desc)
+    {
+        for (int v = 128; v < 256; v++) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+        for (int v = 0;   v < 128; v++) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+    }
+    else
+    {
+        for (int v = 127; v >= 0;   v--) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+        for (int v = 255; v >= 128; v--) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+    }
+}
+
+static void histSort(ushort* ptr, ushort* tmp, int len, bool desc)
+{
+    int h[256], off[256];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)ptr[j]]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) tmp[off[(uchar)ptr[j]]++] = ptr[j];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)((ushort)tmp[j] >> 8)]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) ptr[off[(uchar)((ushort)tmp[j] >> 8)]++] = tmp[j];
+    if (desc) std::reverse(ptr, ptr+len);
+}
+
+static void histSort(short* ptr, short* tmp, int len, bool desc)
+{
+    int h[256], off[256];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)ptr[j]]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) tmp[off[(uchar)ptr[j]]++] = ptr[j];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)((ushort)tmp[j] >> 8)]++;
+    off[0x80] = 0;
+    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + h[v-1];
+    off[0x00] = off[0xFF] + h[0xFF];
+    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) ptr[off[(uchar)((ushort)tmp[j] >> 8)]++] = tmp[j];
+    if (desc) std::reverse(ptr, ptr+len);
+}
+
+static void histSortIdx(const uchar* src, int* iptr, int len, bool desc)
+{
+    int hist[256] = {};
+    for (int j = 0; j < len; j++) hist[src[j]]++;
+    int off[256]; off[0] = 0;
+    for (int v = 1; v < 256; v++) off[v] = off[v-1] + hist[v-1];
+    for (int j = 0; j < len; j++) iptr[off[src[j]]++] = j;
+    if (desc) std::reverse(iptr, iptr+len);
+}
+
+static void histSortIdx(const schar* src, int* iptr, int len, bool desc)
+{
+    int hist[256] = {};
+    for (int j = 0; j < len; j++) hist[(uchar)src[j]]++;
+    int off[256];
+    off[0x80] = 0;
+    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + hist[v-1];
+    off[0x00] = off[0xFF] + hist[0xFF];
+    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + hist[v-1];
+    for (int j = 0; j < len; j++) iptr[off[(uchar)src[j]]++] = j;
+    if (desc) std::reverse(iptr, iptr+len);
+}
+
+static void histSortIdx(const ushort* src, int* iptr, int* tmp_idx, int len, bool desc)
+{
+    int h[256], off[256];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)src[j]]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) tmp_idx[off[(uchar)src[j]]++] = j;
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) iptr[off[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++] = tmp_idx[j];
+    if (desc) std::reverse(iptr, iptr+len);
+}
+
+static void histSortIdx(const short* src, int* iptr, int* tmp_idx, int len, bool desc)
+{
+    int h[256], off[256];
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)src[j]]++;
+    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) tmp_idx[off[(uchar)src[j]]++] = j;
+    memset(h, 0, sizeof(h));
+    for (int j = 0; j < len; j++) h[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++;
+    off[0x80] = 0;
+    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + h[v-1];
+    off[0x00] = off[0xFF] + h[0xFF];
+    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + h[v-1];
+    for (int j = 0; j < len; j++) iptr[off[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++] = tmp_idx[j];
+    if (desc) std::reverse(iptr, iptr+len);
+}
+
+template<typename T> static void histSort(T*, int, bool) {}
+template<typename T> static void histSort(T*, T*, int, bool) {}
+template<typename T> static void histSortIdx(const T*, int*, int, bool) {}
+template<typename T> static void histSortIdx(const T*, int*, int*, int, bool) {}
+
 template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
 {
     int n, len;
@@ -1019,6 +1137,12 @@ template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
         if( !sortRows )
             buf.allocate(len);
         T* bptr = buf.data();
+
+        const bool use_hist8  = (std::is_same<T, uchar>::value || std::is_same<T, schar>::value) && len >= HIST_SORT_MIN_LEN_8;
+        const bool use_hist16 = (std::is_same<T, ushort>::value || std::is_same<T, short>::value) && len >= HIST_SORT_MIN_LEN_16;
+        AutoBuffer<T> htmp;
+        if (use_hist16)
+            htmp.allocate(len);
 
         for( int i = range.start; i < range.end; i++ )
         {
@@ -1039,11 +1163,18 @@ template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
                     ptr[j] = src.ptr<T>(j)[i];
             }
 
-            std::sort( ptr, ptr + len );
-            if( sortDescending )
+            if (use_hist8)
+                histSort(ptr, len, sortDescending);
+            else if (use_hist16)
+                histSort(ptr, htmp.data(), len, sortDescending);
+            else
             {
-                for( int j = 0; j < len/2; j++ )
-                    std::swap(ptr[j], ptr[len-1-j]);
+                std::sort( ptr, ptr + len );
+                if( sortDescending )
+                {
+                    for( int j = 0; j < len/2; j++ )
+                        std::swap(ptr[j], ptr[len-1-j]);
+                }
             }
 
             if( !sortRows )
@@ -1175,6 +1306,12 @@ template<typename T> static void sortIdxRange_( const Mat& src, Mat& dst, int fl
     T* bptr = buf.data();
     int* _iptr = ibuf.data();
 
+    const bool use_hist8  = (std::is_same<T, uchar>::value || std::is_same<T, schar>::value) && len >= HIST_SORT_MIN_LEN_8;
+    const bool use_hist16 = (std::is_same<T, ushort>::value || std::is_same<T, short>::value) && len >= HIST_SORT_MIN_LEN_16;
+    AutoBuffer<int> idx_tmp;
+    if (use_hist16)
+        idx_tmp.allocate(len);
+
     for( int i = range.start; i < range.end; i++ )
     {
         T* ptr = bptr;
@@ -1190,14 +1327,21 @@ template<typename T> static void sortIdxRange_( const Mat& src, Mat& dst, int fl
             for( int j = 0; j < len; j++ )
                 ptr[j] = src.ptr<T>(j)[i];
         }
-        for( int j = 0; j < len; j++ )
-            iptr[j] = j;
 
-        std::sort( iptr, iptr + len, LessThanIdx<T>(ptr) );
-        if( sortDescending )
+        if (use_hist8)
+            histSortIdx(ptr, iptr, len, sortDescending);
+        else if (use_hist16)
+            histSortIdx(ptr, iptr, idx_tmp.data(), len, sortDescending);
+        else
         {
-            for( int j = 0; j < len/2; j++ )
-                std::swap(iptr[j], iptr[len-1-j]);
+            for( int j = 0; j < len; j++ )
+                iptr[j] = j;
+            std::sort( iptr, iptr + len, LessThanIdx<T>(ptr) );
+            if( sortDescending )
+            {
+                for( int j = 0; j < len/2; j++ )
+                    std::swap(iptr[j], iptr[len-1-j]);
+            }
         }
 
         if( !sortRows )

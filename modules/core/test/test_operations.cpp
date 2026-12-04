@@ -1474,6 +1474,7 @@ PARAM_TEST_CASE(sortIdx, MatDepth, SortRowCol, SortOrder, Size, bool)
             {
             case CV_8U: check_<uchar>(values_row, idx_row); break;
             case CV_8S: check_<char>(values_row, idx_row); break;
+            case CV_16U: check_<ushort>(values_row, idx_row); break;
             case CV_16S: check_<short>(values_row, idx_row); break;
             case CV_32S: check_<int>(values_row, idx_row); break;
             case CV_32F: check_<float>(values_row, idx_row); break;
@@ -1496,10 +1497,96 @@ TEST_P(sortIdx, simple)
 }
 
 INSTANTIATE_TEST_CASE_P(Core, sortIdx, Combine(
-        Values(CV_8U, CV_8S, CV_16S, CV_32S, CV_32F, CV_64F), // depth
+        Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F), // depth
         Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
         Values(SORT_ASCENDING, SORT_DESCENDING),
-        Values(Size(3, 3), Size(16, 8)),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5)),
+        ::testing::Bool()
+));
+
+
+typedef tuple<int, int, int, Size, bool> sort_accuracy_params;
+
+struct sort_accuracy : public ::testing::TestWithParam<sort_accuracy_params>
+{
+    int depth, sortDir, sortOrder;
+    Size sz;
+    bool useRoi;
+    cv::Mat src, dst;
+
+    void SetUp() override
+    {
+        depth = get<0>(GetParam());
+        sortDir = get<1>(GetParam());
+        sortOrder = get<2>(GetParam());
+        sz = get<3>(GetParam());
+        useRoi = get<4>(GetParam());
+    }
+
+    void generateData()
+    {
+        cv::RNG rng(cvtest::TS::ptr()->get_rng());
+        src.create(sz, depth);
+        cvtest::randUni(rng, src, Scalar::all(0), Scalar::all(256));
+    }
+
+    template<typename T>
+    void validate()
+    {
+        int flags = sortDir | sortOrder;
+        bool isRow = (flags & SORT_EVERY_COLUMN) == 0;
+        int len  = isRow ? src.cols : src.rows;
+        int nseq = isRow ? src.rows : src.cols;
+
+        for (int i = 0; i < nseq; i++)
+        {
+            std::vector<T> ref(len);
+            if (isRow)
+                for (int j = 0; j < len; j++) ref[j] = src.at<T>(i, j);
+            else
+                for (int j = 0; j < len; j++) ref[j] = src.at<T>(j, i);
+
+            if ((flags & SORT_DESCENDING) == SORT_DESCENDING)
+                std::sort(ref.begin(), ref.end(), std::greater<T>());
+            else
+                std::sort(ref.begin(), ref.end());
+
+            for (int j = 0; j < len; j++)
+            {
+                T got = isRow ? dst.at<T>(i, j) : dst.at<T>(j, i);
+                ASSERT_EQ(ref[j], got) << "row/col=" << i << " pos=" << j
+                    << " depth=" << depth << " flags=" << flags;
+            }
+        }
+    }
+};
+
+TEST_P(sort_accuracy, simple)
+{
+    for (int iter = 0; iter < 5; iter++)
+    {
+        generateData();
+        int flags = sortDir | sortOrder;
+        cv::sort(src, dst, flags);
+        switch (depth)
+        {
+        case CV_8U:  validate<uchar>();  break;
+        case CV_8S:  validate<schar>();  break;
+        case CV_16U: validate<ushort>(); break;
+        case CV_16S: validate<short>();  break;
+        case CV_32S: validate<int>();    break;
+        case CV_32F: validate<float>();  break;
+        case CV_64F: validate<double>(); break;
+        default: ASSERT_FALSE(true) << "Unsupported depth: " << depth;
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Core, sort_accuracy, Combine(
+        Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F),
+        Values(SORT_EVERY_COLUMN, SORT_EVERY_ROW),
+        Values(SORT_ASCENDING, SORT_DESCENDING),
+        Values(Size(3, 3), Size(16, 8), Size(100, 10), Size(300, 5)),
         ::testing::Bool()
 ));
 
