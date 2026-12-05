@@ -3615,6 +3615,77 @@ static std::string serialize(const Model& m)
     return model;
 }
 
+enum { UINT8 = 2, INT32 = 6, INT64 = 7, DOUBLE = 11 };
+
+// raw_data payload of `values` in little-endian byte order.
+template <typename T> static std::string rawData(const std::vector<T>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < values.size(); i++)
+    {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &values[i], sizeof(T));
+        for (size_t b = 0; b < sizeof(T); b++)
+            out.push_back((char)((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+// AttributeProto: name=1, s=4, t=5, ints=8, type=20.
+static std::string attrString(const std::string& name, const std::string& value)
+{
+    return bytesField(1, name) + bytesField(4, value) + varintField(20, 3);
+}
+
+static std::string attrTensor(const std::string& name, const std::string& value)
+{
+    return bytesField(1, name) + bytesField(5, value) + varintField(20, 4);
+}
+
+static std::string attrInts(const std::string& name, const std::vector<int64_t>& values)
+{
+    std::string out = bytesField(1, name);
+    for (size_t i = 0; i < values.size(); i++)
+        out += varintField(8, values[i]);
+    return out + varintField(20, 7);
+}
+
+// NodeProto: input=1, output=2, op_type=4, attribute=5.
+static std::string node(const std::string& opType, const std::vector<std::string>& inputs,
+                        const std::string& output, const std::vector<std::string>& attrs = std::vector<std::string>())
+{
+    std::string out;
+    for (size_t i = 0; i < inputs.size(); i++)
+        out += bytesField(1, inputs[i]);
+    out += bytesField(2, output) + bytesField(4, opType);
+    for (size_t i = 0; i < attrs.size(); i++)
+        out += bytesField(5, attrs[i]);
+    return out;
+}
+
+// A graph of several nodes. `nodes`, `initializers`, `inputs` and `outputs` hold serialized
+// NodeProto, TensorProto and ValueInfoProto messages.
+struct Graph
+{
+    std::string graphName;
+    std::vector<std::string> nodes, initializers, inputs, outputs;
+    int opset;
+};
+
+static std::string serialize(const Graph& g)
+{
+    std::string graph = bytesField(2, g.graphName);
+    for (size_t i = 0; i < g.nodes.size(); i++)
+        graph += bytesField(1, g.nodes[i]);
+    for (size_t i = 0; i < g.initializers.size(); i++)
+        graph += bytesField(5, g.initializers[i]);
+    for (size_t i = 0; i < g.inputs.size(); i++)
+        graph += bytesField(11, g.inputs[i]);
+    for (size_t i = 0; i < g.outputs.size(); i++)
+        graph += bytesField(12, g.outputs[i]);
+    return varintField(1, 8) + bytesField(7, graph) + bytesField(8, varintField(2, g.opset));
+}
+
 static Model quantizeLinear(int scaleType, const std::string& scaleRaw, const std::vector<int>& scaleDims,
                             int zeroPointType, const std::string& zeroPointRaw)
 {
@@ -3709,6 +3780,246 @@ static void expectONNXScaleImportRejected(const onnx_fixture::Model& model, cons
     {
         EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
     }
+}
+
+// OpenCV 5.x imports Pad through ONNXImporter2. These tests stay on the 4.x ONNXImporter::parsePad
+// path and share the onnx_fixture encoder above.
+
+// Pad node in constant mode with the given inputs and output name.
+static std::string padNode(const std::vector<std::string>& inputs, const std::string& output)
+{
+    return onnx_fixture::node("Pad", inputs, output,
+                              std::vector<std::string>(1, onnx_fixture::attrString("mode", "constant")));
+}
+
+// Constant node publishing `tensorProto` (a serialized TensorProto) as `cval`.
+static std::string constantNode(const std::string& tensorProto)
+{
+    return onnx_fixture::node("Constant", std::vector<std::string>(), "cval",
+                              std::vector<std::string>(1, onnx_fixture::attrTensor("value", tensorProto)));
+}
+
+// Scalar (rank-0) TensorProto with the given data type and raw_data payload.
+static std::string scalarTensor(int type, const std::string& raw)
+{
+    return onnx_fixture::tensor("", std::vector<int>(), type, raw);
+}
+
+// A graph of `nodes` and `initializers` with a FLOAT 1x1x2x2 input `data` and a FLOAT 1x1x3x3
+// output `out`.
+static onnx_fixture::Graph padModel(const std::vector<std::string>& nodes,
+                                    const std::vector<std::string>& initializers, int opset = 11)
+{
+    onnx_fixture::Graph g;
+    g.graphName = "pad";
+    g.nodes = nodes;
+    g.initializers = initializers;
+    g.inputs.push_back(onnx_fixture::valueInfo("data", onnx_fixture::FLOAT, std::vector<int>{1, 1, 2, 2}));
+    g.outputs.push_back(onnx_fixture::valueInfo("out", onnx_fixture::FLOAT, std::vector<int>{1, 1, 3, 3}));
+    g.opset = opset;
+    return g;
+}
+
+// The valid `pads` initializer: one pixel at the end of each spatial axis.
+static std::string validPads()
+{
+    return onnx_fixture::tensor("pads", std::vector<int>{8}, onnx_fixture::INT64,
+                                onnx_fixture::rawData<int64_t>({0, 0, 1, 0, 0, 0, 0, 1}));
+}
+
+// Pad(data, pads, cval) on float data; a Constant node publishes `constantValue` as `cval`.
+static onnx_fixture::Graph floatPad(const std::string& constantValue)
+{
+    return padModel({constantNode(constantValue), padNode({"data", "pads", "cval"}, "out")}, {validPads()});
+}
+
+// Pad between QuantizeLinear and DequantizeLinear, which imports it as int8 Padding.
+static onnx_fixture::Graph int8Pad(const std::string& constantValue)
+{
+    return padModel(
+        {onnx_fixture::node("QuantizeLinear", {"data", "q_scale", "q_zp"}, "q_data"),
+         constantNode(constantValue),
+         padNode({"q_data", "pads", "cval"}, "q_out"),
+         onnx_fixture::node("DequantizeLinear", {"q_out", "q_scale", "q_zp"}, "out")},
+        {onnx_fixture::scalarFloat("q_scale", 1.0f), onnx_fixture::scalarInt8("q_zp"), validPads()});
+}
+
+static void expectPadImportRejected(const onnx_fixture::Graph& model, const char* reason, const char* label)
+{
+    SCOPED_TRACE(label);
+    const std::string data = onnx_fixture::serialize(model);
+    try
+    {
+        (void)readNetFromONNX(data.data(), data.size());
+        FAIL() << "ONNX model with an invalid Pad node was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+    }
+}
+
+// Imports `model` and runs it on `input` with the CPU backend.
+static Mat runPadModel(const onnx_fixture::Graph& model, const Mat& input)
+{
+    const std::string data = onnx_fixture::serialize(model);
+    Net net = readNetFromONNX(data.data(), data.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    net.setInput(input);
+    return net.forward();
+}
+
+TEST(Test_ONNX_Importer, PadValidControls)
+{
+    using namespace onnx_fixture;
+
+    const int inpDims[4] = {1, 1, 2, 2};
+    Mat inp(4, inpDims, CV_32F);
+    float* inpData = inp.ptr<float>();
+    for (int i = 0; i < 4; i++)
+        inpData[i] = (float)(i + 1);
+
+    // 1. FLOAT scalar constant_value = 7.5f from a Constant node.
+    {
+        Mat out = runPadModel(floatPad(scalarTensor(FLOAT, floats({7.5f}))), inp);
+        ASSERT_EQ(out.dims, 4);
+        ASSERT_EQ(out.size[2], 3);
+        ASSERT_EQ(out.size[3], 3);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], 7.5f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[0], 1.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[1], 2.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[2], 7.5f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 2)[0], 3.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 2)[1], 4.0f);
+    }
+
+    // 2. Third input named "" (an omitted optional input): constant_value defaults to 0.
+    {
+        Mat out = runPadModel(padModel({padNode({"data", "pads", ""}, "out")}, {validPads()}), inp);
+        ASSERT_EQ(out.dims, 4);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], 0.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[0], 1.0f);
+    }
+
+    // 3. Two inputs: constant_value defaults to 0.
+    {
+        Mat out = runPadModel(padModel({padNode({"data", "pads"}, "out")}, {validPads()}), inp);
+        ASSERT_EQ(out.dims, 4);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], 0.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 2)[1], 4.0f);
+    }
+
+    // 4. DOUBLE scalar constant_value, converted to CV_32F by getMatFromTensor.
+    {
+        Mat out = runPadModel(floatPad(scalarTensor(DOUBLE, rawData<double>({3.25}))), inp);
+        ASSERT_EQ(out.dims, 4);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], 3.25f);
+    }
+
+    // 5. INT8 scalar constant_value on int8 Padding.
+    {
+        Mat out = runPadModel(int8Pad(scalarTensor(INT8, bytes({12}))), inp);
+        ASSERT_EQ(out.dims, 4);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 0)[0], 12.0f);
+        EXPECT_FLOAT_EQ(out.ptr<float>(0, 0, 1)[0], 1.0f);
+    }
+}
+
+TEST(Test_ONNX_Importer, PadConstantValueEmptyAndTypeBounds)
+{
+    using namespace onnx_fixture;
+    const char* notEmpty = "Pad 'constant_value' tensor must not be empty";
+    const char* oneElement = "Pad 'constant_value' tensor must have 1 element";
+    const char* floatType = "Pad 'constant_value' tensor must be CV_32FC1";
+    const char* int8Type = "Pad 'constant_value' tensor must be CV_8SC1 for int8 Padding";
+
+    // Empty payload and a zero dimension on a float Pad.
+    expectPadImportRejected(floatPad(scalarTensor(FLOAT, std::string())), notEmpty,
+                            "float_constant_value_no_payload");
+    expectPadImportRejected(floatPad(tensor("", std::vector<int>{0}, FLOAT, floats({1.0f}))), notEmpty,
+                            "float_constant_value_zero_dim");
+
+    // More than one element.
+    expectPadImportRejected(floatPad(tensor("", std::vector<int>{2}, FLOAT, floats({1.0f, 2.0f}))), oneElement,
+                            "float_constant_value_two_elements");
+
+    // Element types other than FLOAT on a float Pad: a 1-byte INT8 or UINT8 scalar was read as a
+    // 4-byte float, and INT32 and INT64 were reinterpreted.
+    expectPadImportRejected(floatPad(scalarTensor(INT8, bytes({5}))), floatType, "float_pad_int8_constant_value");
+    expectPadImportRejected(floatPad(scalarTensor(UINT8, bytes({5}))), floatType, "float_pad_uint8_constant_value");
+    expectPadImportRejected(floatPad(scalarTensor(INT32, rawData<int32_t>({1}))), floatType,
+                            "float_pad_int32_constant_value");
+    expectPadImportRejected(floatPad(scalarTensor(INT64, rawData<int64_t>({1}))), floatType,
+                            "float_pad_int64_constant_value");
+
+    // Empty payload and more than one element on int8 Padding.
+    expectPadImportRejected(int8Pad(scalarTensor(INT8, std::string())), notEmpty, "int8_constant_value_no_payload");
+    expectPadImportRejected(int8Pad(tensor("", std::vector<int>{2}, INT8, bytes({1, 2}))), oneElement,
+                            "int8_constant_value_two_elements");
+
+    // Element types other than INT8 on int8 Padding.
+    expectPadImportRejected(int8Pad(scalarTensor(FLOAT, floats({1.0f}))), int8Type, "int8_pad_float_constant_value");
+    expectPadImportRejected(int8Pad(scalarTensor(INT32, rawData<int32_t>({1}))), int8Type,
+                            "int8_pad_int32_constant_value");
+}
+
+TEST(Test_ONNX_Importer, PadPadsTensorAndArityBounds)
+{
+    using namespace onnx_fixture;
+    const char* padsType = "Pad 'pads' tensor must be CV_32SC1";
+    const char* padsEmpty = "Pad 'pads' tensor must not be empty";
+    const char* padsRank = "Pad 'pads' tensor must be 1D";
+
+    // Pad(data, pads) with a `badPads` initializer and no constant_value.
+    const auto padOnly = [&](const std::string& badPads) {
+        return padModel({padNode({"data", "pads"}, "out")}, {badPads});
+    };
+
+    // INT8 and FLOAT pads tensors were read as int.
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>{8}, INT8, bytes({0, 0, 1, 0, 0, 0, 0, 1}))),
+                            padsType, "pads_int8_type");
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>{8}, FLOAT, floats(std::vector<float>(8, 0.0f)))),
+                            padsType, "pads_float_type");
+
+    // No payload, a zero dimension, and a 2x0 header.
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>(), INT64, std::string())), padsEmpty,
+                            "pads_no_payload");
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>{0}, INT64, rawData<int64_t>({0}))), padsEmpty,
+                            "pads_zero_dim");
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>{2, 0}, INT64, rawData<int64_t>({0}))), padsEmpty,
+                            "pads_2x0_empty");
+
+    // 2D and 3D pads tensors.
+    expectPadImportRejected(
+        padOnly(tensor("pads", std::vector<int>{2, 4}, INT64, rawData<int64_t>(std::vector<int64_t>(8, 0)))),
+        padsRank, "pads_2d_2x4");
+    expectPadImportRejected(
+        padOnly(tensor("pads", std::vector<int>{2, 2, 2}, INT64, rawData<int64_t>(std::vector<int64_t>(8, 0)))),
+        padsRank, "pads_3d_2x2x2");
+
+    // Odd length, and more than 2 * CV_MAX_DIM elements.
+    expectPadImportRejected(padOnly(tensor("pads", std::vector<int>{3}, INT64, rawData<int64_t>({0, 1, 0}))),
+                            "Pad 'pads' tensor length must be even", "pads_odd_length");
+    const int oversized = 2 * CV_MAX_DIM + 2;
+    expectPadImportRejected(
+        padOnly(tensor("pads", std::vector<int>{oversized}, INT64,
+                      rawData<int64_t>(std::vector<int64_t>(oversized, 0)))),
+        "Pad 'pads' tensor rank exceeds CV_MAX_DIM", "pads_exceeds_max_dim");
+
+    // 4-input Pad (the opset-18 axes input) with a legacy pads attribute.
+    expectPadImportRejected(
+        padModel({node("Pad", {"data", "pads", "", "axes"}, "out",
+                       {attrString("mode", "constant"), attrInts("pads", {0, 0, 1, 0, 0, 0, 0, 1})})},
+                 {validPads(), tensor("axes", std::vector<int>{1}, INT64, rawData<int64_t>({2}))}, 18),
+        "Pad node supports at most 3 inputs", "pad_four_inputs");
+
+    // Pad node without inputs.
+    expectPadImportRejected(
+        padModel({node("Pad", std::vector<std::string>(), "out",
+                       {attrString("mode", "constant"), attrInts("pads", {0, 0, 1, 0, 0, 0, 0, 1})})},
+                 std::vector<std::string>()),
+        "Pad node must have at least 1 input", "pad_zero_inputs");
 }
 
 TEST(Test_ONNX_Importer, QuantizationScaleTypes)
