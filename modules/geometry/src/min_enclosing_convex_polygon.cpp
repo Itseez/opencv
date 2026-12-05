@@ -1025,7 +1025,17 @@ double cv::minEnclosingConvexPolygon(cv::InputArray points, cv::OutputArray poly
     CV_CheckGE(k, 3, "k must be 3 or higher");
 
     std::vector<cv::Point2f> ngon, kgon;
-    cv::convexHull(points, ngon, true);
+    if (points.depth() == CV_32F)
+    {
+        cv::convexHull(points, ngon, true);
+    }
+    else
+    {
+        cv::Mat hull;
+        cv::convexHull(points, hull, true, true);
+        if (!hull.empty())
+            hull.convertTo(ngon, CV_32F);
+    }
 
     n = (int)ngon.size();
 
