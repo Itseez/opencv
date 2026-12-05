@@ -622,6 +622,15 @@ static int sqsum64s( const int64* src, const uchar* mask, double* sum, double* s
 static int sqsum32u( const unsigned* src, const uchar* mask, double* sum, double* sqsum, int len, int cn )
 { CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
 
+// The 8-bit float depths accumulate the sum in float and the sum of squares in double, the
+// same split sqsum16f and sqsum16bf use. cv::sum and cv::mean have had CV_8F kernels since
+// the depths were added; getSumSqrFunc was left with a null in both slots.
+static int sqsum8f( const fp8_t* src, const uchar* mask, float* sum, double* sqsum, int len, int cn )
+{ CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
+
+static int sqsum8fnuz( const fp8a_t* src, const uchar* mask, float* sum, double* sqsum, int len, int cn )
+{ CV_INSTRUMENT_REGION(); return sumsqr_(src, mask, sum, sqsum, len, cn); }
+
 SumSqrFunc getSumSqrFunc(int depth)
 {
     CV_INSTRUMENT_REGION();
@@ -633,7 +642,8 @@ SumSqrFunc getSumSqrFunc(int depth)
         sumSqrWrap<double, double, double, sqsum64f>,
         sumSqrWrap<hfloat, float, double, sqsum16f>, sumSqrWrap<bfloat, float, double, sqsum16bf>, 0,
         sumSqrWrap<uint64, double, double, sqsum64u>, sumSqrWrap<int64, double, double, sqsum64s>,
-        sumSqrWrap<unsigned, double, double, sqsum32u>, 0
+        sumSqrWrap<unsigned, double, double, sqsum32u>,
+        sumSqrWrap<fp8_t, float, double, sqsum8f>, sumSqrWrap<fp8a_t, float, double, sqsum8fnuz>
     };
 
     return sumSqrTab[depth];
