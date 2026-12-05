@@ -442,28 +442,25 @@ void convexityDefects( InputArray _points, InputArray _hull, OutputArray _defect
 }
 
 
-template<typename _Tp>
+template<typename _Tp, typename _DotTp>
 static bool isContourConvex_( const Point_<_Tp>* p, int n )
 {
     Point_<_Tp> prev_pt = p[(n-2+n) % n];
     Point_<_Tp> cur_pt = p[n-1];
 
-    _Tp dx0 = cur_pt.x - prev_pt.x;
-    _Tp dy0 = cur_pt.y - prev_pt.y;
+    _DotTp dx0 = (_DotTp)cur_pt.x - prev_pt.x;
+    _DotTp dy0 = (_DotTp)cur_pt.y - prev_pt.y;
     int orientation = 0;
 
     for( int i = 0; i < n; i++ )
     {
-        _Tp dxdy0, dydx0;
-        _Tp dx, dy;
-
         prev_pt = cur_pt;
         cur_pt = p[i];
 
-        dx = cur_pt.x - prev_pt.x;
-        dy = cur_pt.y - prev_pt.y;
-        dxdy0 = dx * dy0;
-        dydx0 = dy * dx0;
+        _DotTp dx = (_DotTp)cur_pt.x - prev_pt.x;
+        _DotTp dy = (_DotTp)cur_pt.y - prev_pt.y;
+        _DotTp dxdy0 = dx * dy0;
+        _DotTp dydx0 = dy * dx0;
 
         // find orientation
         // orient = -dy0 * dx + dx0 * dy;
@@ -490,8 +487,8 @@ bool isContourConvex( InputArray _contour )
         return false;
 
     return depth == CV_32S ?
-    isContourConvex_(contour.ptr<Point>(), total ) :
-    isContourConvex_(contour.ptr<Point2f>(), total );
+    isContourConvex_<int, int64>(contour.ptr<Point>(), total ) :
+    isContourConvex_<float, double>(contour.ptr<Point2f>(), total );
 }
 
 }

@@ -1392,6 +1392,23 @@ INSTANTIATE_TEST_CASE_P(Imgproc, convexHull_monotonous,
         testing::Bool()
 ));
 
+TEST(Imgproc_isContourConvex, large_int_coordinates)
+{
+    // Coordinates > sqrt(INT_MAX) (~46340) overflow 32-bit int cross products dx * dy0
+    const int s = 50000;
+    std::vector<Point> convexCCW = { Point(0, 0), Point(s, 0), Point(s, s), Point(0, s) };
+    std::vector<Point> convexCW  = { Point(0, 0), Point(0, s), Point(s, s), Point(s, 0) };
+    std::vector<Point> nonConvex = { Point(0, 0), Point(s, 0), Point(s / 2, s / 2), Point(s, s), Point(0, s) };
+    EXPECT_TRUE(cv::isContourConvex(convexCCW));
+    EXPECT_TRUE(cv::isContourConvex(convexCW));
+    EXPECT_FALSE(cv::isContourConvex(nonConvex));
+
+    // Also verify float precision path and edge cases
+    std::vector<Point2f> convexFloat = { Point2f(0.f, 0.f), Point2f(50000.f, 0.f), Point2f(50000.f, 50000.f), Point2f(0.f, 50000.f) };
+    EXPECT_TRUE(cv::isContourConvex(convexFloat));
+    EXPECT_FALSE(cv::isContourConvex(std::vector<Point>{ Point(0, 0), Point(s, 0), Point(2 * s, 0) }));
+}
+
 }} // namespace
 
 /* End of file. */
