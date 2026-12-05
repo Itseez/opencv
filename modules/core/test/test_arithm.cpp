@@ -5632,6 +5632,59 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_CompareBool_nonCanonical,
 INSTANTIATE_TEST_CASE_P(/**/, Core_CompareBool_scalarAgreement,
     testing::Values(CMP_EQ, CMP_NE, CMP_GT, CMP_GE, CMP_LT, CMP_LE));
 
+// https://github.com/opencv/opencv/issues/31385
+typedef testing::TestWithParam< tuple<perf::MatDepth, int> > Core_CompareFP8;
+
+TEST_P(Core_CompareFP8, matrix_matrix_and_nan_signed_zero)
+{
+    const int depth = get<0>(GetParam());
+    const int op = get<1>(GetParam());
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+
+    const float aVals[8] = { -4.0f, -0.0f, +0.0f, 0.125f, 2.0f, 3.5f, qnan, 240.0f };
+    const float bVals[8] = { -2.0f, +0.0f, -0.0f, 0.25f,  2.0f, 1.5f, 1.0f, qnan   };
+    Mat a, b, a32f, b32f;
+    Mat(1, 8, CV_32F, const_cast<float*>(aVals)).convertTo(a, depth);
+    Mat(1, 8, CV_32F, const_cast<float*>(bVals)).convertTo(b, depth);
+    if (depth == CV_8F_E4M3FN)
+    {
+        a.ptr()[1] = 0x80; // raw -0.0 in E4M3FN
+        b.ptr()[2] = 0x80; // raw -0.0 in E4M3FN
+    }
+    a.convertTo(a32f, CV_32F);
+    b.convertTo(b32f, CV_32F);
+
+    Mat got, want;
+    ASSERT_NO_THROW(cv::compare(a, b, got, op));
+    cv::compare(a32f, b32f, want, op);
+    EXPECT_EQ(0, cv::norm(got, want, NORM_INF));
+
+    // Row broadcast check
+    Mat a2x4(2, 4, depth);
+    a.colRange(0, 4).copyTo(a2x4.row(0));
+    a.colRange(4, 8).copyTo(a2x4.row(1));
+    Mat bRow = b.colRange(0, 4);
+    Mat a2x4_32f, bRow_32f;
+    a2x4.convertTo(a2x4_32f, CV_32F);
+    bRow.convertTo(bRow_32f, CV_32F);
+
+    Mat gotBc, wantBc;
+    ASSERT_NO_THROW(cv::compare(a2x4, bRow, gotBc, op));
+    cv::compare(a2x4_32f, bRow_32f, wantBc, op);
+    EXPECT_EQ(0, cv::norm(gotBc, wantBc, NORM_INF));
+
+    // Matrix/matrix must agree with matrix/scalar
+    Mat fromMat, fromScalar;
+    Mat rhsScalarMat(a.size(), depth, Scalar(2.0));
+    cv::compare(a, rhsScalarMat, fromMat, op);
+    cv::compare(a, Scalar(2.0), fromScalar, op);
+    EXPECT_EQ(0, cv::norm(fromMat, fromScalar, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CompareFP8, testing::Combine(
+    testing::Values(perf::MatDepth(CV_8F_E4M3FN), perf::MatDepth(CV_8F_E4M3FNUZ)),
+    testing::Values(CMP_EQ, CMP_NE, CMP_GT, CMP_GE, CMP_LT, CMP_LE)));
+
 TEST(SanityTest, MinMat) {
   cv::Mat1b a(2, 2, uchar{10});
   cv::Mat1b b(2, 2, uchar{20});

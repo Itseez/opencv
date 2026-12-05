@@ -1393,7 +1393,9 @@ static KernelFunc compareByType(int T)
     case CV_16BF: return vecCompareKernel<bfloat,   v_float32, v_uint32, Cmp>;   // widen bf16->f32 (no native)
     // CV_Bool is logical, not a one-byte integer: compare it as (x != 0), so a non-canonical
     // byte compares equal to 1 rather than above it.
-    case CV_Bool: return scalarCompareKernel<uchar,    uchar,    Cmp, true>;
+    case CV_Bool:        return scalarCompareKernel<uchar,    uchar,    Cmp, true>;
+    case CV_8F_E4M3FN:   return scalarCompareKernel<fp8_t,    float,    Cmp>;
+    case CV_8F_E4M3FNUZ: return scalarCompareKernel<fp8a_t,   float,    Cmp>;
     case CV_64U:  return scalarCompareKernel<uint64_t, uint64_t, Cmp>;
     case CV_64S:  return scalarCompareKernel<int64_t,  int64_t,  Cmp>;
     #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
