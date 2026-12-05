@@ -1206,9 +1206,23 @@ CV_EXPORTS_W void reshape(InputArray src, OutputArray dst, const std::vector<int
  * @param src input arrays
  * @param axis axis to concatenate along; -dims <= axis < dims
  * @param dst output array
- * @sa split, hconcat, vconcat
+ * @sa split, stack, hconcat, vconcat
  */
 CV_EXPORTS_W void concat(InputArrayOfArrays src, int axis, OutputArray dst);
+
+/** @brief Joins a sequence of n-dimensional arrays along a new axis.
+ *
+ * All the input arrays must have the same type and the same shape (including 0-dimensional scalar
+ * arrays). The @p axis parameter specifies the index of the new axis in the dimensions of the
+ * result, with negative values counting from the end of the output shape.
+ * The arrays may be multi-channel and non-continuous; the channels of each element are kept
+ * together, so @p axis refers to the array dimensions, not to the channels.
+ * @param src non-empty sequence of input arrays of the same type and shape
+ * @param axis position of the new axis in the output array; -(src[0].dims + 1) <= axis <= src[0].dims
+ * @param dst output array of rank src[0].dims + 1 with size src.size() along @p axis
+ * @sa concat, split, unsqueeze
+ */
+CV_EXPORTS_W void stack(InputArrayOfArrays src, int axis, OutputArray dst);
 
 /** @brief Splits an n-dimensional array into several arrays along the given axis.
  *

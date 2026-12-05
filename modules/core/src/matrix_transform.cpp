@@ -1223,6 +1223,63 @@ void concat(InputArrayOfArrays _src, int axis, OutputArray _dst)
     nd::copyBatch(sv.data(), dv.data(), ninputs);
 }
 
+void stack(InputArrayOfArrays _src, int axis, OutputArray _dst)
+{
+    CV_INSTRUMENT_REGION();
+
+    std::vector<Mat> src;
+    _src.getMatVector(src);
+    CV_Assert(!src.empty());
+
+    const Mat& src0 = src[0];
+    const int ndims = src0.dims, type = src0.type(), ninputs = (int)src.size();
+    CV_Assert(!(ndims == 0 && src0.empty()));
+    const int outDims = ndims + 1;
+    CV_CheckLE(outDims, std::min((int)CV_MAX_DIM, (int)MatShape::MAX_DIMS), "stack: too many dimensions");
+    CV_CheckGE(axis, -outDims, "stack: axis is out of range");
+    CV_CheckLT(axis, outDims, "stack: axis is out of range");
+    if (axis < 0)
+        axis += outDims;
+
+    for (int k = 1; k < ninputs; k++)
+    {
+        const Mat& m = src[k];
+        CV_CheckEQ(m.type(), type, "stack: all the input arrays must have the same type");
+        CV_CheckEQ(m.dims, ndims, "stack: all the input arrays must have the same number of dimensions");
+        CV_Assert(!(m.dims == 0 && m.empty()));
+        for (int i = 0; i < ndims; i++)
+            CV_CheckEQ(m.size[i], src0.size[i], "stack: all the input arrays must have the same shape");
+    }
+
+    int outShape[CV_MAX_DIM];
+    for (int i = 0, j = 0; i < outDims; i++)
+        outShape[i] = (i == axis) ? ninputs : src0.size[j++];
+
+    _dst.create(outDims, outShape, type);
+    Mat dst = _dst.getMat();
+    if (dst.total() == 0)
+        return;
+
+    AutoBuffer<nd::View, 4> sv(ninputs), dv(ninputs);
+    const nd::View dst0 = nd::viewOf(dst);
+    for (int k = 0; k < ninputs; k++)
+    {
+        sv[k] = nd::viewOf(src[k]);
+        dv[k].data = dst0.data + (ptrdiff_t)k*dst0.step[axis];
+        dv[k].dims = ndims;
+        dv[k].esz = dst0.esz;
+        for (int i = 0, j = 0; i < outDims; i++)
+        {
+            if (i == axis)
+                continue;
+            dv[k].size[j] = dst0.size[i];
+            dv[k].step[j] = dst0.step[i];
+            j++;
+        }
+    }
+    nd::copyBatch(sv.data(), dv.data(), ninputs);
+}
+
 void split(InputArray _src, int axis, const std::vector<int>& sizes, OutputArrayOfArrays _dst)
 {
     CV_INSTRUMENT_REGION();

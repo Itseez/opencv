@@ -38,6 +38,11 @@ class nd_transform_test(NewOpenCVTests):
         np.testing.assert_array_equal(parts[1], b[:, 2:])
         np.testing.assert_array_equal(cv.concat(parts, 1), b)
 
+    def test_stack(self):
+        parts = [self.nd((2, 3, 4)) + k for k in range(3)]
+        for axis in range(-4, 4):
+            np.testing.assert_array_equal(cv.stack(parts, axis), np.stack(parts, axis=axis))
+
     def test_repeat(self):
         a = np.arange(6, dtype=np.float32).reshape(2, 3)
         np.testing.assert_array_equal(cv.repeat(a, 2, 3), np.tile(a, (2, 3)))

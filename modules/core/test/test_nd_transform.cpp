@@ -155,6 +155,33 @@ static Mat refConcat(const std::vector<Mat>& src, int axis)
     return dst;
 }
 
+static Mat refStack(const std::vector<Mat>& src, int axis)
+{
+    const int ndims = src[0].dims;
+    const int outDims = ndims + 1;
+    std::vector<int> outShape(outDims);
+    for (int i = 0, j = 0; i < outDims; i++)
+        outShape[i] = (i == axis) ? (int)src.size() : src[0].size[j++];
+    Mat dst(outShape, src[0].type());
+    std::vector<int> didx(outDims);
+    for (int k = 0; k < (int)src.size(); k++)
+    {
+        const Mat& m = src[k];
+        if (ndims == 0)
+        {
+            memcpy(dst.ptr(&k), m.ptr(), m.elemSize());
+            continue;
+        }
+        forEachIndex(shapeOf(m), [&](const int* idx)
+        {
+            for (int i = 0, j = 0; i < outDims; i++)
+                didx[i] = (i == axis) ? k : idx[j++];
+            memcpy(dst.ptr(didx.data()), m.ptr(idx), m.elemSize());
+        });
+    }
+    return dst;
+}
+
 static Mat refTile(const Mat& src, const std::vector<int>& repeats)
 {
     std::vector<int> outShape(src.dims);
@@ -419,6 +446,106 @@ TEST(Core_ConcatND, input_aliases_dst)
     Mat expected;
     cv::vconcat(std::vector<Mat>{ other.clone(), src[1].clone() }, expected);
     cv::concat(src, 0, dst);
+    EXPECT_SAME(expected, dst);
+}
+
+TEST(Core_StackND, random)
+{
+    RNG& rng = theRNG();
+    for (int iter = 0; iter < 200; iter++)
+    {
+        int dims = rng.uniform(1, 6), type = randomType(rng);
+        int axis = rng.uniform(0, dims + 1);
+        std::vector<int> shape = randomShape(rng, dims, dims <= 3 ? 20 : 5);
+        if (rng.uniform(0, 10) == 0)
+            shape[rng.uniform(0, dims)] = 0;
+        int n = rng.uniform(1, 6);
+        std::vector<Mat> src(n);
+        for (int k = 0; k < n; k++)
+            src[k] = randomArray(rng, shape, type, rng.uniform(0, 2) != 0);
+        Mat dst;
+        cv::stack(src, axis - (rng.uniform(0, 2) ? dims + 1 : 0), dst);
+        SCOPED_TRACE(describe(src[0]) + cv::format(" x%d axis %d", n, axis));
+        EXPECT_SAME(refStack(src, axis), dst);
+    }
+}
+
+TEST(Core_StackND, matches_unsqueeze_concat)
+{
+    RNG& rng = theRNG();
+    std::vector<Mat> src = { randomArray(rng, {4, 5, 6}, CV_16UC3, true),
+                             randomArray(rng, {4, 5, 6}, CV_16UC3, false),
+                             randomArray(rng, {4, 5, 6}, CV_16UC3, true) };
+    for (int axis = -4; axis <= 3; axis++)
+    {
+        Mat stacked;
+        cv::stack(src, axis, stacked);
+
+        std::vector<Mat> expanded(src.size());
+        for (size_t k = 0; k < src.size(); k++)
+            cv::unsqueeze(src[k], expanded[k], {axis});
+        Mat concated;
+        cv::concat(expanded, axis, concated);
+        EXPECT_SAME(concated, stacked);
+    }
+}
+
+TEST(Core_StackND, large)
+{
+    RNG& rng = theRNG();
+    std::vector<Mat> src = { randomArray(rng, {64, 40, 40}, CV_32F, false),
+                             randomArray(rng, {64, 40, 40}, CV_32F, true),
+                             randomArray(rng, {64, 40, 40}, CV_32F, false) };
+    Mat dst;
+    cv::stack(src, 1, dst);
+    EXPECT_SAME(refStack(src, 1), dst);
+}
+
+TEST(Core_StackND, scalar)
+{
+    Mat a(0, nullptr, CV_32FC2), b(0, nullptr, CV_32FC2);
+    a.at<Vec2f>(0) = Vec2f(1.5f, -2.25f);
+    b.at<Vec2f>(0) = Vec2f(3.75f, 4.5f);
+    for (int axis : {0, -1})
+    {
+        Mat dst;
+        cv::stack(std::vector<Mat>{a, b}, axis, dst);
+        ASSERT_EQ(1, dst.dims);
+        ASSERT_EQ(2, dst.size[0]);
+        EXPECT_EQ(Vec2f(1.5f, -2.25f), dst.at<Vec2f>(0));
+        EXPECT_EQ(Vec2f(3.75f, 4.5f), dst.at<Vec2f>(1));
+    }
+}
+
+TEST(Core_StackND, invalid)
+{
+    Mat a({2, 3, 4}, CV_32F, Scalar(0)), b({2, 5, 4}, CV_32F, Scalar(0)),
+        c({2, 3, 4}, CV_8U, Scalar(0)), d({2, 3}, CV_32F, Scalar(0)), out;
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{Mat(), Mat()}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, Mat()}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, b}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, c}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, d}, 0, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, a}, 4, out));
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{a, a}, -5, out));
+    std::vector<int> maxShape(std::min((int)CV_MAX_DIM, (int)MatShape::MAX_DIMS), 1);
+    Mat mmax(maxShape, CV_8U);
+    EXPECT_ANY_THROW(cv::stack(std::vector<Mat>{mmax, mmax}, 0, out));
+    EXPECT_NO_THROW(cv::stack(std::vector<Mat>{a, a}, -4, out));
+    EXPECT_NO_THROW(cv::stack(std::vector<Mat>{a, a}, 3, out));
+}
+
+TEST(Core_StackND, input_aliases_dst)
+{
+    RNG& rng = theRNG();
+    Mat dst = randomArray(rng, {3, 4, 5}, CV_32F, false);
+    Mat other = randomArray(rng, {4, 5}, CV_32F, false);
+    Mat plane0({4, 5}, CV_32F, dst.ptr(0));
+    Mat plane1({4, 5}, CV_32F, dst.ptr(1));
+    std::vector<Mat> src = { other, plane0, plane1 };
+    Mat expected = refStack(std::vector<Mat>{ other.clone(), plane0.clone(), plane1.clone() }, 0);
+    cv::stack(src, 0, dst);
     EXPECT_SAME(expected, dst);
 }
 

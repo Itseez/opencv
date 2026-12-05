@@ -86,6 +86,24 @@ PERF_TEST_P_(ConcatNDPerf, split)
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P_(ConcatNDPerf, stack)
+{
+    const std::vector<int> shape = get<0>(GetParam());
+    const int axis = get<1>(GetParam()), n = get<2>(GetParam());
+    std::vector<Mat> src(n);
+    for (int k = 0; k < n; k++)
+    {
+        src[k].create(shape, CV_32F);
+        fillRandom(src[k]);
+    }
+    Mat dst;
+    cv::stack(src, axis, dst);
+
+    TEST_CYCLE() cv::stack(src, axis, dst);
+
+    SANITY_CHECK_NOTHING();
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, ConcatNDPerf, testing::Values(
     make_tuple(std::vector<int>{1, 64, 80, 80}, 1, 4),
     make_tuple(std::vector<int>{1, 64, 80, 80}, 3, 2),
