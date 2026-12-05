@@ -3759,6 +3759,19 @@ TEST(Core_Arithm, multi_channel_mat_scalar)
     bitwise_xor(src, Scalar(3, 5, 9), expected);
     EXPECT_EQ(0.0, cv::norm(actual, expected, NORM_INF));
 
+    // UMat output allows the OpenCL implementation to process the Mat scalar.
+    UMat usrc, uactual;
+    src.copyTo(usrc);
+    bitwise_and(usrc, value, uactual);
+    bitwise_and(src, Scalar(3, 5, 9), expected);
+    EXPECT_EQ(0.0, cv::norm(uactual.getMat(ACCESS_READ), expected, NORM_INF));
+    bitwise_or(usrc, value, uactual);
+    bitwise_or(src, Scalar(3, 5, 9), expected);
+    EXPECT_EQ(0.0, cv::norm(uactual.getMat(ACCESS_READ), expected, NORM_INF));
+    bitwise_xor(usrc, value, uactual);
+    bitwise_xor(src, Scalar(3, 5, 9), expected);
+    EXPECT_EQ(0.0, cv::norm(uactual.getMat(ACCESS_READ), expected, NORM_INF));
+
     Mat floatDst(3, 4, CV_32FC3, Scalar::all(0));
     Mat floatValue(1, 1, CV_32FC3, Scalar(1.5, 2.5, 3.5));
     Mat mask(3, 4, CV_8U, Scalar::all(1));
