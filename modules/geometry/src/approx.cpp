@@ -242,7 +242,7 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
         successive_inner_product = (pt.x - start_pt.x) * (end_pt.x - pt.x) +
         (pt.y - start_pt.y) * (end_pt.y - pt.y);
 
-        if( dist * dist <= 0.5*eps*(dx*dx + dy*dy) && dx != 0 && dy != 0 &&
+        if( dist * dist <= 0.5*eps*(dx*dx + dy*dy) && ( dx != 0 || dy != 0 ) &&
            successive_inner_product >= 0 )
         {
             new_count--;
@@ -261,6 +261,11 @@ approxPolyDP_( const Point_<T>* src_contour, int count0, Point_<T>* dst_contour,
         dst_contour[wpos] = pt;
 
     return new_count;
+
+    #undef PUSH_SLICE
+    #undef READ_PT
+    #undef READ_DST_PT
+    #undef WRITE_PT
 }
 
 }
@@ -287,19 +292,22 @@ void cv::approxPolyDP( InputArray _curve, OutputArray _approxCurve,
         return;
     }
 
-    AutoBuffer<Point> _buf(npoints);
     AutoBuffer<Range> _stack(npoints);
-    Point* buf = _buf.data();
-    int nout = 0;
 
     if( depth == CV_32S )
-        nout = approxPolyDP_(curve.ptr<Point>(), npoints, buf, closed, epsilon, _stack);
+    {
+        AutoBuffer<Point> _buf(npoints);
+        int nout = approxPolyDP_(curve.ptr<Point>(), npoints, _buf.data(), closed, epsilon, _stack);
+        Mat(nout, 1, CV_32SC2, _buf.data()).copyTo(_approxCurve);
+    }
     else if( depth == CV_32F )
-        nout = approxPolyDP_(curve.ptr<Point2f>(), npoints, (Point2f*)buf, closed, epsilon, _stack);
+    {
+        AutoBuffer<Point2f> _buf(npoints);
+        int nout = approxPolyDP_(curve.ptr<Point2f>(), npoints, _buf.data(), closed, epsilon, _stack);
+        Mat(nout, 1, CV_32FC2, _buf.data()).copyTo(_approxCurve);
+    }
     else
         CV_Error( cv::Error::StsUnsupportedFormat, "" );
-
-    Mat(nout, 1, CV_MAKETYPE(depth, 2), buf).copyTo(_approxCurve);
 }
 
 enum class PointStatus : int8_t

@@ -126,6 +126,46 @@ TEST(Geometry_ApproxPoly, distance_between_point_and_segment)
     ASSERT_EQ(result, expectedResult);
 }
 
+TEST(Geometry_ApproxPoly, cleanup_horizontal_segment)
+{
+    const std::vector<Point> curve = {
+        {5, -1},
+        {10, 0},
+        {5, 20},
+        {0, 0}
+    };
+    std::vector<Point> approx_curve;
+
+    approxPolyDP(curve, approx_curve, 1.5, true);
+
+    const std::vector<Point> expected = {
+        {10, 0},
+        {5, 20},
+        {0, 0}
+    };
+    EXPECT_EQ(expected, approx_curve);
+}
+
+TEST(Geometry_ApproxPoly, cleanup_vertical_segment)
+{
+    const std::vector<Point> curve = {
+        {-1, 5},
+        {0, 10},
+        {20, 5},
+        {0, 0}
+    };
+    std::vector<Point> approx_curve;
+
+    approxPolyDP(curve, approx_curve, 1.5, true);
+
+    const std::vector<Point> expected = {
+        {0, 10},
+        {20, 5},
+        {0, 0}
+    };
+    EXPECT_EQ(expected, approx_curve);
+}
+
 struct ApproxPolyN: public testing::Test
 {
     void SetUp()
