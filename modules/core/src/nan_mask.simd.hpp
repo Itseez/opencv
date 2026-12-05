@@ -571,6 +571,12 @@ template <int cn>
 inline v_uint8 finiteLanes8(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask);
 
 template <>
+inline v_uint8 finiteLanes8<1>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
+{
+    return v_ne(v_and(vx_load(src), vposMask), vnanMask);
+}
+
+template <>
 inline v_uint8 finiteLanes8<2>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
 {
     v_uint8 v0, v1;
