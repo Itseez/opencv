@@ -45,18 +45,6 @@
 
 namespace cv{
 
-    class AddFloatToCharScaled{
-        public:
-            AddFloatToCharScaled(double scale):_scale(scale){}
-            inline double operator()(double a,uchar b){
-                return a+_scale*((double)b);
-            }
-        private:
-            double _scale;
-    };
-
-    using std::transform;
-
     void denoise_TVL1(const std::vector<Mat>& observations,Mat& result, double lambda, int niters){
 
         CV_Assert(observations.size()>0 && niters>0 && lambda>0);
@@ -130,12 +118,14 @@ namespace cv{
                 const v_float64 step = vx_setall_f64(sigma);
                 const v_float64 upper = vx_setall_f64(clambda);
                 const v_float64 lower = vx_setall_f64(-clambda);
+#endif
                 for (int row = 0; row < rows; ++row)
                 {
                     double* residual = Rs[count].ptr<double>(row);
                     const double* estimate = X.ptr<double>(row);
                     const uchar* observed = observations[count].ptr<uchar>(row);
                     int column = 0;
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
                     for (; column <= cols - 2 * lanes; column += 2 * lanes)
                     {
                         // Both widening conversions are exact for 8-bit samples.
@@ -148,6 +138,7 @@ namespace cv{
                         value = v_add(value, v_mul(step, vx_load(estimate + column + lanes)));
                         vx_store(residual + column + lanes, v_max(v_min(value, upper), lower));
                     }
+#endif
                     for (; column < cols; ++column)
                     {
                         // Compute the observation update before adding the scaled estimate.
@@ -157,14 +148,6 @@ namespace cv{
                         residual[column] = std::max(std::min(value, clambda), -clambda);
                     }
                 }
-#else
-                transform<MatIterator_<double>,MatConstIterator_<uchar>,MatIterator_<double>,AddFloatToCharScaled>(
-                        Rs[count].begin(),Rs[count].end(),observations[count].begin<uchar>(),
-                        Rs[count].begin(),AddFloatToCharScaled(-sigma/255.0));
-                Rs[count]+=sigma*X;
-                min(Rs[count],clambda,Rs[count]);
-                max(Rs[count],-clambda,Rs[count]);
-#endif
             }
 
             for( y = 0; y < rows; y++ )
