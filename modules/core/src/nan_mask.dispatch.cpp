@@ -59,7 +59,8 @@ static PatchNanFunc getPatchNanFunc(int depth)
 void patchNaNs( InputOutputArray _a, double _val )
 {
     CV_INSTRUMENT_REGION();
-    CV_Assert( _a.depth() == CV_16F || _a.depth() == CV_16BF || _a.depth() == CV_32F || _a.depth() == CV_64F);
+    CV_Assert( _a.depth() == CV_16F || _a.depth() == CV_16BF || _a.depth() == CV_32F || _a.depth() == CV_64F ||
+               _a.depth() == CV_8F_E4M3FN || _a.depth() == CV_8F_E4M3FNUZ );
 
     CV_OCL_RUN(_a.isUMat() && _a.dims() <= 2,
                ocl_patchNaNs(_a, _val))
@@ -122,7 +123,8 @@ void finiteMask(InputArray _src, OutputArray _mask)
     int channels = _src.channels();
     int depth = _src.depth();
     CV_Assert( channels > 0 && channels <= 4);
-    CV_Assert( depth == CV_16F || depth == CV_16BF || depth == CV_32F || depth == CV_64F );
+    CV_Assert( depth == CV_16F || depth == CV_16BF || depth == CV_32F || depth == CV_64F ||
+               depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ );
     std::vector<int> vsz(_src.dims());
     _src.sizend(vsz.data());
     _mask.create(_src.dims(), vsz.data(), CV_8UC1);
