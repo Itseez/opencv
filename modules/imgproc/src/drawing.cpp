@@ -2191,12 +2191,26 @@ void cv::drawContours( InputOutputArray _image, InputArrayOfArrays _contours,
     }
     else
     {
+        // The hierarchy is given by the caller. It needs a record for every contour that is looked at, every
+        // link in it has to point to a record, and the links must not form a loop. Otherwise the code below
+        // reads outside of the hierarchy or never ends. In a valid hierarchy every record is put on the stack
+        // at most once, which limits the number of steps.
+        const size_t nh = hierarchy.total();
+        CV_Assert(nh >= (size_t)end);
+        size_t pushed = 0;
         std::stack<int> indexes;
+        auto push = [&](int idx)
+        {
+            CV_Assert((size_t)idx < nh);
+            ++pushed;
+            CV_Assert(pushed <= nh);
+            indexes.push(idx);
+        };
         for (; i != end; ++i)
         {
             // either all from the top level or a single contour
             if (hierarchy(i)[3] < 0 || contourIdx >= 0)
-                indexes.push(i);
+                push(i);
         }
         while (!indexes.empty())
         {
@@ -2209,8 +2223,10 @@ void cv::drawContours( InputOutputArray _image, InputArrayOfArrays _contours,
             int par = cur;
             while (par >= 0)
             {
+                CV_Assert((size_t)par < nh);
                 par = hierarchy(par)[3]; // parent
                 ++curLevel;
+                CV_Assert((size_t)curLevel < nh);
             }
             if (curLevel <= maxLevel)
             {
@@ -2220,7 +2236,7 @@ void cv::drawContours( InputOutputArray _image, InputArrayOfArrays _contours,
             int next = hierarchy(cur)[2]; // first child
             while (next > 0)
             {
-                indexes.push(next);
+                push(next);
                 next = hierarchy(next)[0]; // next sibling
             }
         }
