@@ -18,17 +18,6 @@
 #include <queue>
 #include <limits>
 
-#if OPENCV_HAVE_FILESYSTEM_SUPPORT && defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#undef NOMINMAX
-#define NOMINMAX  // this file has a variable named 'min'
-#include <windows.h>  // CreateFileW(), GetFinalPathNameByHandleW()
-#elif OPENCV_HAVE_FILESYSTEM_SUPPORT
-#include <stdlib.h>  // realpath()
-#endif
-
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
@@ -1940,89 +1929,15 @@ static bool isPathInsideDir(const std::string& dir, const std::string& path)
     return path[len] == '/' || path[len] == '\\' || dir[len - 1] == '/' || dir[len - 1] == '\\';
 }
 
-#if OPENCV_HAVE_FILESYSTEM_SUPPORT
-
-#ifdef _WIN32
-// utils::fs::canonical() is _fullpath() here, which normalizes a path lexically and leaves every
-// reparse point in it alone, so a junction or a directory symlink below the model directory would
-// survive a containment check made on its result. The final name of an opened handle is the path
-// the open landed on, which is what realpath() reports on POSIX. False when that name cannot be
-// established: the lexical result is not a substitute, since its reparse points are still in place.
-static bool resolveReparsePoints(const std::string& path, std::string& result)
-{
-    const int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                             path.c_str(), (int)path.size(), NULL, 0);
-    if (wide_len <= 0)
-        return false;
-    std::wstring wide((size_t)wide_len, L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), (int)path.size(),
-                        &wide[0], wide_len);
-
-    // No access requested: the handle is only asked for its name. FILE_FLAG_BACKUP_SEMANTICS so
-    // that the model directory opens as well as the weight file.
-    HANDLE h = CreateFileW(wide.c_str(), 0,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE)
-        return false;
-    // Short of room, the call reports the size it wants, counting the terminator.
-    std::wstring real((size_t)MAX_PATH, L'\0');
-    DWORD len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
-                                          FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (len >= real.size())
-    {
-        real.assign((size_t)len, L'\0');
-        len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
-                                        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    }
-    CloseHandle(h);
-    if (len == 0 || len >= real.size())
-        return false;
-    real.resize((size_t)len);
-
-    const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(),
-                                             NULL, 0, NULL, NULL);
-    if (utf8_len <= 0)
-        return false;
-    result.assign((size_t)utf8_len, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, real.c_str(), (int)real.size(), &result[0], utf8_len,
-                        NULL, NULL);
-    // The name comes back in "\\?\" form, which not every consumer of a path accepts.
-    if (result.compare(0, 8, "\\\\?\\UNC\\") == 0)
-        result = "\\\\" + result.substr(8);
-    else if (result.compare(0, 4, "\\\\?\\") == 0)
-        result = result.substr(4);
-    return true;
-}
-#endif
-
-// The path with every link in it resolved, i.e. the name the open will land on. False when that
-// name cannot be established, a missing file included.
-static bool canonicalPath(const std::string& path, std::string& result)
-{
-#ifdef _WIN32
-    return resolveReparsePoints(utils::fs::canonical(path), result);
-#else
-    // utils::fs::canonical() hands the path back as given when realpath() fails, which cannot be
-    // told from a path that was canonical already, so realpath() is asked directly.
-    char* real = realpath(path.c_str(), NULL);
-    if (real == NULL)
-        return false;
-    result = real;
-    free(real);
-    return true;
-#endif
-}
-
-#endif  // OPENCV_HAVE_FILESYSTEM_SUPPORT
-
 // The file an external tensor's "location" names, or an exception when that file would sit
 // outside the model's own directory. The returned path is canonical, so the name the copy path
 // and the mmap path each open has every symlink already resolved and cannot be redirected out
-// of the model directory by a symlinked component, final or intermediate.
+// of the model directory by a symlinked component, final or intermediate. 'cache' carries the
+// model's already resolved paths, when the caller keeps one.
 static std::string resolveExternalDataPath(const std::string& base_path,
                                            const std::string& location,
-                                           const std::string& tensor_name)
+                                           const std::string& tensor_name,
+                                           ExternalDataCache* cache)
 {
     if (base_path.empty())
         CV_Error(Error::StsBadArg,
@@ -2034,23 +1949,40 @@ static std::string resolveExternalDataPath(const std::string& base_path,
                  format("DNN/ONNX: external data location '%s' of tensor '%s' must be a relative "
                         "path inside the model directory", location.c_str(), tensor_name.c_str()));
 
-    std::string full_path = utils::fs::join(base_path, location);
 #if OPENCV_HAVE_FILESYSTEM_SUPPORT
+    ResolvedExternalPaths own;
+    ResolvedExternalPaths& resolved = cache ? cache->paths : own;
+    std::map<std::string, std::string>::const_iterator known = resolved.locations.find(location);
+    if (known != resolved.locations.end())
+        return known->second;
+
+    if (resolved.baseState == ResolvedExternalPaths::BASE_UNRESOLVED)
+        resolved.baseState = canonicalPath(base_path, resolved.base)
+                           ? ResolvedExternalPaths::BASE_OK : ResolvedExternalPaths::BASE_FAILED;
+    if (resolved.baseState == ResolvedExternalPaths::BASE_FAILED)
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: the directory '%s' of the model that declares tensor '%s' "
+                        "cannot be resolved to a canonical path",
+                        base_path.c_str(), tensor_name.c_str()));
+
     // A name that cannot be canonicalized, a missing file among them, is rejected rather than
     // compared as it is: the check would then run on a path whose links were never resolved.
-    std::string real_path, real_base;
-    if (!canonicalPath(full_path, real_path) || !canonicalPath(base_path, real_base))
+    std::string real_path;
+    if (!canonicalPath(utils::fs::join(base_path, location), real_path))
         CV_Error(Error::StsBadArg,
                  format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be "
                         "resolved to a canonical path", location.c_str(), tensor_name.c_str()));
-    if (!isPathInsideDir(real_base, real_path))
+    if (!isPathInsideDir(resolved.base, real_path))
         CV_Error(Error::StsBadArg,
                  format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
                         "outside the model directory", location.c_str(), tensor_name.c_str(),
                         real_path.c_str()));
-    full_path = real_path;
+    resolved.locations[location] = real_path;
+    return real_path;
+#else
+    CV_UNUSED(cache);
+    return utils::fs::join(base_path, location);
 #endif
-    return full_path;
 }
 
 // The directory an external "location" resolves against: the one that holds the model file.
@@ -2064,13 +1996,13 @@ std::string getExternalDataBasePath(const std::string& model_path)
 // Resolves an external tensor's file path, byte offset and declared length. `length` is
 // size_t(-1) when unspecified, i.e. the payload runs to the end of the file; 0 is a real length.
 static bool resolveExternalData(const opencv_onnx::TensorProto& tensor_proto,
-                                const std::string& base_path,
+                                const std::string& base_path, ExternalDataCache* cache,
                                 std::string& full_path, size_t& offset, size_t& length)
 {
     std::string location_path = getExternalDataValue(tensor_proto, "location");
     if (location_path.empty())
         return false;
-    full_path = resolveExternalDataPath(base_path, location_path, tensor_proto.name());
+    full_path = resolveExternalDataPath(base_path, location_path, tensor_proto.name(), cache);
     offset = 0;
     std::string offset_str = getExternalDataValue(tensor_proto, "offset");
     if (!offset_str.empty())
@@ -2084,7 +2016,8 @@ static bool resolveExternalData(const opencv_onnx::TensorProto& tensor_proto,
 
 static char* getTensorRAWData(const opencv_onnx::TensorProto& tensor_proto,
                               std::vector<int64_t>& tensor_data, size_t& raw_data_size,
-                              const std::string& base_path = "")
+                              const std::string& base_path = "",
+                              ExternalDataCache* cache = nullptr)
 {
     raw_data_size = 0;
     if (tensor_proto.has_data_location() && tensor_proto.data_location() == opencv_onnx::TensorProto::EXTERNAL) {
@@ -2092,7 +2025,7 @@ static char* getTensorRAWData(const opencv_onnx::TensorProto& tensor_proto,
         CV_Assert(tensor_proto.has_data_location() && tensor_proto.data_location() == opencv_onnx::TensorProto::EXTERNAL);
         std::string full_path;
         size_t offset = 0, declared_length = 0;
-        CV_CheckTrue(resolveExternalData(tensor_proto, base_path, full_path,
+        CV_CheckTrue(resolveExternalData(tensor_proto, base_path, cache, full_path,
                                          offset, declared_length),
                      "External tensor data location is not specified");
 
@@ -2160,7 +2093,7 @@ static bool mapExternalTensor(const opencv_onnx::TensorProto& tensor_proto, bool
 
     std::string full_path;
     size_t offset = 0, length = 0;
-    if (!resolveExternalData(tensor_proto, base_path, full_path, offset, length))
+    if (!resolveExternalData(tensor_proto, base_path, &cache, full_path, offset, length))
         return false;
 
     const size_t size_max = std::numeric_limits<size_t>::max();
@@ -2282,7 +2215,8 @@ Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToI
     // read binary data, should be just empty in case it is set in <DTYPE>_data field
     std::vector<int64_t> external_tensor_data;
     size_t raw_data_size = 0;
-    char* rawdata = getTensorRAWData(tensor_proto, external_tensor_data, raw_data_size, base_path);
+    char* rawdata = getTensorRAWData(tensor_proto, external_tensor_data, raw_data_size,
+                                     base_path, cache);
 
     int datatype = tensor_proto.data_type();
     Mat blob;

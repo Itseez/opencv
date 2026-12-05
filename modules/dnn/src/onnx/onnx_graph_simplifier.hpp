@@ -36,6 +36,19 @@ void convertInt64ToInt32(const T1& src, T2& dst, int size)
     }
 }
 
+// Canonical paths already resolved for one model: its own directory, and every external
+// "location" that passed the containment check. A model has a single base path, so the weights
+// file most of its tensors share is canonicalized once, and the mmap path falling back to the
+// copy path does not canonicalize it a second time.
+struct ResolvedExternalPaths
+{
+    enum BaseState { BASE_UNRESOLVED = 0, BASE_OK, BASE_FAILED };
+
+    BaseState baseState = BASE_UNRESOLVED;
+    std::string base;
+    std::map<std::string, std::string> locations;
+};
+
 // Per-model state for mapping external initializers.
 struct ExternalDataCache
 {
@@ -45,6 +58,7 @@ struct ExternalDataCache
     bool mappingEnabled = true;
 
     std::map<std::string, Ptr<MappedSource> > files;
+    ResolvedExternalPaths paths;
 };
 
 /** @brief converts tensor to Mat, preserving the tensor data type
