@@ -40,6 +40,7 @@
 //M*/
 #include "precomp.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include <cmath>
 
 namespace cv
 {
@@ -259,13 +260,15 @@ double cv::arcLength( InputArray _curve, bool is_closed )
     const Point* pti = curve.ptr<Point>();
     const Point2f* ptf = curve.ptr<Point2f>();
 
-    Point2f prev = is_float ? ptf[last] : Point2f((float)pti[last].x,(float)pti[last].y);
+    Point2d prev = is_float ? Point2d(ptf[last].x, ptf[last].y)
+                            : Point2d(pti[last].x, pti[last].y);
 
     for( i = 0; i < count; i++ )
     {
-        Point2f p = is_float ? ptf[i] : Point2f((float)pti[i].x,(float)pti[i].y);
-        float dx = p.x - prev.x, dy = p.y - prev.y;
-        perimeter += std::sqrt(dx*dx + dy*dy);
+        Point2d p = is_float ? Point2d(ptf[i].x, ptf[i].y)
+                             : Point2d(pti[i].x, pti[i].y);
+
+        perimeter += std::hypot(p.x - prev.x, p.y - prev.y);
 
         prev = p;
     }
@@ -1223,10 +1226,7 @@ cvArcLength( const void *array, CvSlice slice, int is_closed )
 {
     double perimeter = 0;
 
-    int i, j = 0, count;
-    const int N = 16;
-    float buf[N];
-    CvMat buffer = cvMat( 1, N, CV_32F, buf );
+    int i, count;
     CvSeqReader reader;
     CvContour contour_header;
     CvSeq* contour = 0;
@@ -1264,23 +1264,23 @@ cvArcLength( const void *array, CvSlice slice, int is_closed )
 
         for( i = 0; i < count; i++ )
         {
-            float dx, dy;
+            double dx, dy;
 
             if( !is_float )
             {
                 CvPoint* pt = (CvPoint*)reader.ptr;
                 CvPoint* prev_pt = (CvPoint*)reader.prev_elem;
 
-                dx = (float)pt->x - (float)prev_pt->x;
-                dy = (float)pt->y - (float)prev_pt->y;
+                dx = (double)pt->x - (double)prev_pt->x;
+                dy = (double)pt->y - (double)prev_pt->y;
             }
             else
             {
                 CvPoint2D32f* pt = (CvPoint2D32f*)reader.ptr;
                 CvPoint2D32f* prev_pt = (CvPoint2D32f*)reader.prev_elem;
 
-                dx = pt->x - prev_pt->x;
-                dy = pt->y - prev_pt->y;
+                dx = (double)pt->x - (double)prev_pt->x;
+                dy = (double)pt->y - (double)prev_pt->y;
             }
 
             reader.prev_elem = reader.ptr;
@@ -1290,14 +1290,7 @@ cvArcLength( const void *array, CvSlice slice, int is_closed )
             if( is_closed && i == count - 2 )
                 cvSetSeqReaderPos( &reader, slice.start_index );
 
-            buffer.data.fl[j] = dx * dx + dy * dy;
-            if( ++j == N || i == count - 1 )
-            {
-                buffer.cols = j;
-                cvPow( &buffer, &buffer, 0.5 );
-                for( ; j > 0; j-- )
-                    perimeter += buffer.data.fl[j-1];
-            }
+            perimeter += std::hypot(dx, dy);
         }
     }
 

@@ -41,6 +41,7 @@
 
 #include "test_precomp.hpp"
 #include <opencv2/highgui.hpp>
+#include <cmath>
 
 namespace opencv_test { namespace {
 
@@ -606,6 +607,122 @@ TEST(Imgproc_Moments, degenerateContours)
     c2.push_back(cv::Point(10,10));
     cv::Moments m2 = cv::moments(c2, false);
     EXPECT_EQ(m2.m00, 0);
+}
+
+TEST(Imgproc_ArcLength, large_float_coordinates)
+{
+    std::vector<Point2f> curve;
+    curve.push_back(Point2f(0.0f, 0.0f));
+    curve.push_back(Point2f(1e20f, 0.0f));
+
+    EXPECT_DOUBLE_EQ(static_cast<double>(1e20f), cv::arcLength(curve, false));
+}
+
+TEST(Imgproc_ArcLength, large_float_multi_segment_open_curve)
+{
+    std::vector<Point2f> curve;
+    curve.push_back(Point2f(0.0f, 0.0f));
+    curve.push_back(Point2f(1e20f, 0.0f));
+    curve.push_back(Point2f(1e20f, 1e20f));
+
+    const double expected =
+        std::hypot(static_cast<double>(curve[1].x) - static_cast<double>(curve[0].x),
+                   static_cast<double>(curve[1].y) - static_cast<double>(curve[0].y)) +
+        std::hypot(static_cast<double>(curve[2].x) - static_cast<double>(curve[1].x),
+                   static_cast<double>(curve[2].y) - static_cast<double>(curve[1].y));
+    const double actual = cv::arcLength(curve, false);
+
+    EXPECT_TRUE(std::isfinite(actual));
+    EXPECT_DOUBLE_EQ(expected, actual);
+}
+
+TEST(Imgproc_ArcLength, large_float_closed_curve)
+{
+    std::vector<Point2f> curve;
+    curve.push_back(Point2f(0.0f, 0.0f));
+    curve.push_back(Point2f(1e20f, 0.0f));
+    curve.push_back(Point2f(1e20f, 1e20f));
+
+    const double expected =
+        std::hypot(static_cast<double>(curve[0].x) - static_cast<double>(curve[2].x),
+                   static_cast<double>(curve[0].y) - static_cast<double>(curve[2].y)) +
+        std::hypot(static_cast<double>(curve[1].x) - static_cast<double>(curve[0].x),
+                   static_cast<double>(curve[1].y) - static_cast<double>(curve[0].y)) +
+        std::hypot(static_cast<double>(curve[2].x) - static_cast<double>(curve[1].x),
+                   static_cast<double>(curve[2].y) - static_cast<double>(curve[1].y));
+    const double actual = cv::arcLength(curve, true);
+
+    EXPECT_TRUE(std::isfinite(actual));
+    EXPECT_DOUBLE_EQ(expected, actual);
+}
+
+TEST(Imgproc_ArcLength, large_integer_coordinates)
+{
+    std::vector<Point> curve;
+    curve.push_back(Point(INT_MIN, 0));
+    curve.push_back(Point(INT_MAX, 0));
+
+    EXPECT_DOUBLE_EQ(4294967295.0, cv::arcLength(curve, false));
+}
+
+TEST(Imgproc_ArcLength, legacy_float_coordinates)
+{
+    CvPoint2D32f points[] =
+    {
+        cvPoint2D32f(0.0f, 0.0f),
+        cvPoint2D32f(1e20f, 0.0f)
+    };
+
+    CvMat curve = cvMat(1, 2, CV_32FC2, points);
+
+    EXPECT_DOUBLE_EQ(static_cast<double>(1e20f),
+                     cvArcLength(&curve, CV_WHOLE_SEQ, 0));
+}
+
+TEST(Imgproc_ArcLength, legacy_integer_coordinates)
+{
+    CvPoint points[] =
+    {
+        cvPoint(INT_MIN, 0),
+        cvPoint(INT_MAX, 0)
+    };
+
+    CvMat curve = cvMat(1, 2, CV_32SC2, points);
+
+    EXPECT_DOUBLE_EQ(4294967295.0,
+                     cvArcLength(&curve, CV_WHOLE_SEQ, 0));
+}
+
+TEST(Imgproc_ArcLength, legacy_closed_sequence_slice)
+{
+    const float scale = 1e20f;
+    CvPoint2D32f points[] =
+    {
+        cvPoint2D32f(-scale, -scale),
+        cvPoint2D32f(0.0f, 0.0f),
+        cvPoint2D32f(scale, 0.0f),
+        cvPoint2D32f(scale, scale),
+        cvPoint2D32f(0.0f, scale)
+    };
+
+    CvSeq curve;
+    CvSeqBlock block;
+    cvMakeSeqHeaderForArray(CV_SEQ_KIND_CURVE | CV_SEQ_FLAG_CLOSED | CV_32FC2,
+                            sizeof(CvSeq), sizeof(CvPoint2D32f),
+                            points, 5, &curve, &block);
+
+    const CvSlice slice = cvSlice(1, 4); // Selects points 1, 2, and 3.
+    const double expected =
+        std::hypot(static_cast<double>(points[2].x) - static_cast<double>(points[1].x),
+                   static_cast<double>(points[2].y) - static_cast<double>(points[1].y)) +
+        std::hypot(static_cast<double>(points[3].x) - static_cast<double>(points[2].x),
+                   static_cast<double>(points[3].y) - static_cast<double>(points[2].y)) +
+        std::hypot(static_cast<double>(points[1].x) - static_cast<double>(points[3].x),
+                   static_cast<double>(points[1].y) - static_cast<double>(points[3].y));
+    const double actual = cvArcLength(&curve, slice, -1);
+
+    EXPECT_TRUE(std::isfinite(actual));
+    EXPECT_DOUBLE_EQ(expected, actual);
 }
 
 }} // namespace
