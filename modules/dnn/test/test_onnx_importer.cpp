@@ -1299,6 +1299,354 @@ TEST_P(Test_ONNX_layers, Split_EltwiseMax)
     testONNXModels("split_max");
 }
 
+#if CV_VERSION_MAJOR < 5
+namespace split_onnx_fixture {
+
+enum { DT_FLOAT = 1, DT_INT8 = 3, DT_INT32 = 6, DT_INT64 = 7 };
+enum { ATTR_FLOAT = 1, ATTR_INT = 2, ATTR_INTS = 7 };
+
+static std::string varint(uint64_t value)
+{
+    std::string out;
+    while (value > 127)
+    {
+        out.push_back((char)((value & 0x7f) | 0x80));
+        value >>= 7;
+    }
+    out.push_back((char)value);
+    return out;
+}
+
+static std::string varintField(int number, int64_t value)
+{
+    return varint((uint64_t)number << 3) + varint((uint64_t)value);
+}
+
+static std::string fixed32Field(int number, float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    std::string out = varint(((uint64_t)number << 3) | 5);
+    for (int b = 0; b < 4; ++b)
+        out.push_back((char)((bits >> (8 * b)) & 0xff));
+    return out;
+}
+
+static std::string bytesField(int number, const std::string& value)
+{
+    return varint(((uint64_t)number << 3) | 2) + varint(value.size()) + value;
+}
+
+static std::string attrInt(const std::string& name, int64_t value)
+{
+    return bytesField(1, name) + varintField(3, value) + varintField(20, ATTR_INT);
+}
+
+static std::string attrFloat(const std::string& name, float value)
+{
+    return bytesField(1, name) + fixed32Field(2, value) + varintField(20, ATTR_FLOAT);
+}
+
+static std::string attrInts(const std::string& name, const std::vector<int64_t>& values)
+{
+    std::string out = bytesField(1, name);
+    for (size_t i = 0; i < values.size(); ++i)
+        out += varintField(8, values[i]);
+    out += varintField(20, ATTR_INTS);
+    return out;
+}
+
+static std::string tensorInt32(const std::string& name, const std::vector<int>& dims,
+                               const std::vector<int32_t>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); ++i)
+        out += varintField(1, dims[i]);
+    out += varintField(2, DT_INT32);
+    for (size_t i = 0; i < values.size(); ++i)
+        out += varintField(5, values[i]);
+    out += bytesField(8, name);
+    return out;
+}
+
+static std::string tensorInt64(const std::string& name, const std::vector<int>& dims,
+                               const std::vector<int64_t>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); ++i)
+        out += varintField(1, dims[i]);
+    out += varintField(2, DT_INT64);
+    for (size_t i = 0; i < values.size(); ++i)
+        out += varintField(7, values[i]);
+    out += bytesField(8, name);
+    return out;
+}
+
+static std::string tensorRaw(const std::string& name, const std::vector<int>& dims,
+                             int dataType, const std::string& raw)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); ++i)
+        out += varintField(1, dims[i]);
+    out += varintField(2, dataType) + bytesField(8, name);
+    if (!raw.empty())
+        out += bytesField(9, raw);
+    return out;
+}
+
+static std::string valueInfo(const std::string& name, const std::vector<int>& dims)
+{
+    std::string shape;
+    for (size_t i = 0; i < dims.size(); ++i)
+        shape += bytesField(1, varintField(1, dims[i]));
+    const std::string tensorType = varintField(1, DT_FLOAT) + bytesField(2, shape);
+    return bytesField(1, name) + bytesField(2, bytesField(1, tensorType));
+}
+
+static std::string buildSplitGraph(const std::vector<std::string>& splitInputs,
+                                   int numOutputs,
+                                   const std::vector<std::string>& splitAttrs,
+                                   const std::vector<std::string>& initializers,
+                                   int opsetVersion = 7,
+                                   bool addConcat = true)
+{
+    std::vector<std::string> splitOutputs;
+    for (int i = 0; i < numOutputs; ++i)
+        splitOutputs.push_back("s" + std::to_string(i));
+
+    std::string splitNode;
+    for (size_t i = 0; i < splitInputs.size(); ++i)
+        splitNode += bytesField(1, splitInputs[i]);
+    for (size_t i = 0; i < splitOutputs.size(); ++i)
+        splitNode += bytesField(2, splitOutputs[i]);
+    splitNode += bytesField(3, "Split0") + bytesField(4, "Split");
+    for (size_t i = 0; i < splitAttrs.size(); ++i)
+        splitNode += bytesField(5, splitAttrs[i]);
+
+    std::string graph = bytesField(1, splitNode);
+    std::string graphOutput = splitOutputs[0];
+    if (addConcat)
+    {
+        std::string concatNode;
+        for (size_t i = 0; i < splitOutputs.size(); ++i)
+            concatNode += bytesField(1, splitOutputs[i]);
+        concatNode += bytesField(2, "out") + bytesField(3, "Concat0") + bytesField(4, "Concat");
+        concatNode += bytesField(5, attrInt("axis", 1));
+        graph += bytesField(1, concatNode);
+        graphOutput = "out";
+    }
+    graph += bytesField(2, "split_test");
+    for (size_t i = 0; i < initializers.size(); ++i)
+        graph += bytesField(5, initializers[i]);
+    graph += bytesField(11, valueInfo("tensor", {1, 10}));
+    graph += bytesField(12, valueInfo(graphOutput, {1, 10}));
+
+    return varintField(1, 7) + bytesField(7, graph) + bytesField(8, varintField(2, opsetVersion));
+}
+
+static void expectSplitRejected(const std::string& modelBytes, const char* expectedMsg)
+{
+    SCOPED_TRACE(expectedMsg);
+    try
+    {
+        (void)readNetFromONNX(modelBytes.data(), modelBytes.size());
+        FAIL() << "Invalid ONNX Split model was accepted; expected: " << expectedMsg;
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(expectedMsg), std::string::npos) << e.what();
+    }
+}
+
+static void expectSplitForwardIdentity(const std::string& modelBytes)
+{
+    Net net;
+    ASSERT_NO_THROW(net = readNetFromONNX(modelBytes.data(), modelBytes.size()));
+    ASSERT_FALSE(net.empty());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    Mat inp(1, 10, CV_32F);
+    for (int i = 0; i < 10; ++i)
+        inp.at<float>(0, i) = static_cast<float>(i + 1);
+    net.setInput(inp);
+    Mat out = net.forward();
+    ASSERT_EQ(out.dims, 2);
+    ASSERT_EQ(out.rows, 1);
+    ASSERT_EQ(out.cols, 10);
+    EXPECT_DOUBLE_EQ(cv::norm(out, inp, NORM_INF), 0.0);
+}
+
+}  // namespace split_onnx_fixture
+
+TEST(Test_ONNX_Importer, SplitAttributeAndInputControls)
+{
+    using namespace split_onnx_fixture;
+
+    // Attribute splits (positive axis, negative axis, single split).
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor"}, 3, {attrInt("axis", 1), attrInts("split", {2, 3, 5})}, {}, 7));
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", -1), attrInts("split", {2, 2, 2, 2, 2})}, {}, 7));
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor"}, 1, {attrInt("axis", 1), attrInts("split", {10})}, {}, 7));
+
+    // Zero-length split and exact INT_MAX cumulative sum are accepted on import without UB.
+    {
+        const std::string zeroSplit = buildSplitGraph(
+            {"tensor"}, 2, {attrInt("axis", 1), attrInts("split", {0, 10})}, {}, 7, false);
+        EXPECT_NO_THROW(readNetFromONNX(zeroSplit.data(), zeroSplit.size()));
+    }
+    {
+        const std::string maxNoOverflow = buildSplitGraph(
+            {"tensor"}, 5, {attrInt("axis", 1), attrInts("split", {2, 2147483639, 2, 2, 2})}, {}, 7, false);
+        EXPECT_NO_THROW(readNetFromONNX(maxNoOverflow.data(), maxNoOverflow.size()));
+    }
+
+    // Opset >= 13 constant second-input splits (INT32, INT64, and single-element INT32).
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorInt32("splits", {2}, {4, 6})}, 13));
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorInt64("splits", {2}, {3, 7})}, 13));
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor", "splits"}, 1, {attrInt("axis", 1)},
+        {tensorInt32("splits", {1}, {10})}, 13));
+
+    // Equal split without explicit split attribute or second input.
+    expectSplitForwardIdentity(buildSplitGraph(
+        {"tensor"}, 2, {attrInt("axis", 1)}, {}, 13));
+}
+
+TEST(Test_ONNX_Importer, SplitCumulativeOverflowRejected)
+{
+    using namespace split_onnx_fixture;
+    const char* kOverflow = "Split cumulative size overflows int32";
+    const int64_t kIntMax = std::numeric_limits<int>::max();
+
+    // Attribute path: int64 2^32, overflow-by-one at i=2, INT_MAX first, trailing overflow,
+    // and raw int64 > INT_MAX that would otherwise saturate to INT_MAX.
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", -1), attrInts("split", {2, (int64_t)1 << 32, 2, 2, 2})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", 1), attrInts("split", {2, 2147483645, 2, 2, 2})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", 1), attrInts("split", {kIntMax, 2, 2, 2, 2})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", 1), attrInts("split", {2, 2147483640, 2, 2, 2})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 2, {attrInt("axis", 1), attrInts("split", {2, kIntMax})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 1, {attrInt("axis", 1), attrInts("split", {(int64_t)1 << 32})}, {}, 7),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 2, {attrInt("axis", 1), attrInts("split", {0, (int64_t)1 << 32})}, {}, 7),
+        kOverflow);
+
+    // Opset >= 13 constant second-input path (INT32 and INT64 initializers).
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 5, {attrInt("axis", 1)},
+        {tensorInt32("splits", {5}, {2, std::numeric_limits<int>::max(), 2, 2, 2})}, 13),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorInt32("splits", {2}, {2, std::numeric_limits<int>::max()})}, 13),
+        kOverflow);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 5, {attrInt("axis", 1)},
+        {tensorInt64("splits", {5}, {2, (int64_t)1 << 32, 2, 2, 2})}, 13),
+        kOverflow);
+}
+
+TEST(Test_ONNX_Importer, SplitNegativeAndMalformedInputsRejected)
+{
+    using namespace split_onnx_fixture;
+    const char* kNonNeg = "Split lengths must be non-negative";
+
+    // Negative split lengths on attribute path (mid, single, trailing, and INT_MIN underflow).
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 5, {attrInt("axis", 1), attrInts("split", {2, -2048, 2, 2, 2})}, {}, 7),
+        kNonNeg);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 1, {attrInt("axis", 1), attrInts("split", {-1})}, {}, 7),
+        kNonNeg);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 2, {attrInt("axis", 1), attrInts("split", {2, -5})}, {}, 7),
+        kNonNeg);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 3, {attrInt("axis", 1), attrInts("split", {std::numeric_limits<int>::min(), -1, 2})}, {}, 7),
+        kNonNeg);
+
+    // Negative split lengths on opset >= 13 constant-input path.
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 3, {attrInt("axis", 1)},
+        {tensorInt32("splits", {3}, {2, -1, 2})}, 13),
+        kNonNeg);
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 1, {attrInt("axis", 1)},
+        {tensorInt32("splits", {1}, {-1})}, 13),
+        kNonNeg);
+
+    // Non-integer 'split' and 'axis' attributes.
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 2, {attrInt("axis", 1), attrFloat("split", 1e30f)}, {}, 7),
+        "Split 'split' attribute must contain integers");
+    expectSplitRejected(buildSplitGraph(
+        {"tensor"}, 2, {attrFloat("axis", 1e30f), attrInts("split", {5, 5})}, {}, 7),
+        "Split 'axis' attribute must be a scalar integer");
+
+    // Empty, wrong-type (INT8 / FLOAT), and multi-dimensional (2D / 3D) second-input split tensors.
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorRaw("splits", {0}, DT_INT32, "")}, 13),
+        "Split sizes tensor must not be empty");
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorRaw("splits", {2}, DT_INT8, std::string("\x02\x08", 2))}, 13),
+        "Split sizes tensor must be CV_32SC1");
+    {
+        std::string fraw;
+        const float fvals[2] = {5.0f, 5.0f};
+        for (int i = 0; i < 2; ++i)
+        {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &fvals[i], sizeof(bits));
+            for (int b = 0; b < 4; ++b)
+                fraw.push_back((char)((bits >> (8 * b)) & 0xff));
+        }
+        expectSplitRejected(buildSplitGraph(
+            {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+            {tensorRaw("splits", {2}, DT_FLOAT, fraw)}, 13),
+            "Split sizes tensor must be CV_32SC1");
+    }
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 4, {attrInt("axis", 1)},
+        {tensorInt32("splits", {2, 2}, {2, 3, 2, 3})}, 13),
+        "Split sizes tensor must be 1D");
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits"}, 2, {attrInt("axis", 1)},
+        {tensorInt32("splits", {1, 2, 1}, {5, 5})}, 13),
+        "Split sizes tensor must be 1D");
+
+    // Input arity and missing input shape guards.
+    expectSplitRejected(buildSplitGraph(
+        {}, 2, {attrInt("axis", 1)}, {}, 7),
+        "Split node must have at least 1 input");
+    expectSplitRejected(buildSplitGraph(
+        {"tensor", "splits", "extra"}, 2, {attrInt("axis", 1)},
+        {tensorInt32("splits", {2}, {5, 5})}, 13),
+        "Split node must have at most 2 inputs");
+    expectSplitRejected(buildSplitGraph(
+        {"missing_tensor"}, 2, {attrInt("axis", 1)}, {}, 7),
+        "Split input shape is unknown");
+}
+#endif
+
 TEST_P(Test_ONNX_layers, LSTM_Activations)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_EQ(2022010000)

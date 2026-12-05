@@ -1347,51 +1347,106 @@ void ONNXImporter::parseSlice(LayerParams& layerParams, const opencv_onnx::NodeP
     addLayer(layerParams, node_proto);
 }
 
+static void setSplitLayerParams(LayerParams& layerParams, const std::vector<int64_t>& splitLengths)
+{
+    CV_CheckGE(splitLengths.size(), (size_t)1, "DNN/ONNX: Split lengths must not be empty");
+    CV_CheckLE(splitLengths.size(), (size_t)std::numeric_limits<int>::max(),
+               "DNN/ONNX: Split lengths count exceeds int32 range");
+
+    const int numSplits = static_cast<int>(splitLengths.size());
+    std::vector<int> slicePoints;
+    if (numSplits > 1)
+        slicePoints.resize(numSplits - 1);
+
+    int cumulative = 0;
+    for (int i = 0; i < numSplits; ++i)
+    {
+        const int64_t splitVal = splitLengths[i];
+        if (splitVal < 0)
+            CV_Error(Error::StsOutOfRange, "DNN/ONNX: Split lengths must be non-negative");
+        if (splitVal > static_cast<int64_t>(std::numeric_limits<int>::max() - cumulative))
+            CV_Error(Error::StsOutOfRange, "DNN/ONNX: Split cumulative size overflows int32");
+        cumulative += static_cast<int>(splitVal);
+        if (i + 1 < numSplits)
+            slicePoints[i] = cumulative;
+    }
+
+    if (numSplits == 1)
+    {
+        layerParams.set("num_split", 1);
+    }
+    else
+    {
+        layerParams.set("slice_point", DictValue::arrayInt(slicePoints.data(), static_cast<int>(slicePoints.size())));
+    }
+}
+
 void ONNXImporter::parseSplit(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
+    CV_CheckGE(node_proto.input_size(), 1, "DNN/ONNX: Split node must have at least 1 input");
+    CV_CheckLE(node_proto.input_size(), 2, "DNN/ONNX: Split node must have at most 2 inputs");
+
+    if (layerParams.has("axis"))
+    {
+        const DictValue& axisVal = layerParams.get("axis");
+        CV_CheckTrue(axisVal.isInt() && axisVal.size() == 1,
+                     "DNN/ONNX: Split 'axis' attribute must be a scalar integer");
+    }
     int axis = layerParams.get<int>("axis", 0);
-    MatShape inpShape = outShapes[node_proto.input(0)];
+    IterShape_t shapeIt = outShapes.find(node_proto.input(0));
+    CV_CheckTrue(shapeIt != outShapes.end(), "DNN/ONNX: Split input shape is unknown");
+    const MatShape& inpShape = shapeIt->second;
     axis = normalize_axis(axis, inpShape.size());
 
     if (layerParams.has("split"))
     {
-        DictValue splits = layerParams.get("split");
-        const int numSplits = splits.size();
+        const DictValue& splits = layerParams.get("split");
+        CV_CheckTrue(splits.isInt(), "DNN/ONNX: Split 'split' attribute must contain integers");
 
-        if (numSplits == 1)
+        const opencv_onnx::AttributeProto* splitAttr = nullptr;
+        for (int i = 0; i < node_proto.attribute_size(); ++i)
         {
-            layerParams.set("num_split", 1);
+            if (node_proto.attribute(i).name() == "split")
+                splitAttr = &node_proto.attribute(i);
+        }
+
+        std::vector<int64_t> splitLengths;
+        if (splitAttr != nullptr && splitAttr->has_i())
+        {
+            splitLengths.push_back(splitAttr->i());
+        }
+        else if (splitAttr != nullptr && splitAttr->ints_size() > 0)
+        {
+            splitLengths.reserve(splitAttr->ints_size());
+            for (int i = 0; i < splitAttr->ints_size(); ++i)
+                splitLengths.push_back(splitAttr->ints(i));
         }
         else
         {
-            CV_Assert(numSplits >= 1);
-
-            std::vector<int> slicePoints(numSplits - 1, splits.get<int>(0));
-            for (int i = 1; i < splits.size() - 1; ++i)
-            {
-                slicePoints[i] = slicePoints[i - 1] + splits.get<int>(i);
-            }
-            layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
+            CV_Error(Error::StsBadArg, "DNN/ONNX: Split 'split' attribute must contain integers");
         }
+        setSplitLayerParams(layerParams, splitLengths);
     }
     else if (node_proto.input_size() == 2) // opset >= 13, the split will be stored at the second input, instead of the attribute.
     {
         CV_Assert(constBlobs.find(node_proto.input(1)) != constBlobs.end());
         Mat splitsBlob = getBlob(node_proto, 1);
-        int splitSize = splitsBlob.total();
-        if (splitSize == 1)
-        {
-            layerParams.set("num_split", 1);
-        }
-        else
-        {
-            std::vector<int> slicePoints(splitSize - 1, splitsBlob.at<int>(0));
-            for (int i = 1; i < splitSize - 1; ++i)
-            {
-                slicePoints[i] = slicePoints[i - 1] + splitsBlob.at<int>(i);
-            }
-            layerParams.set("slice_point", DictValue::arrayInt(&slicePoints[0], slicePoints.size()));
-        }
+        const size_t splitTotal = splitsBlob.total();
+        CV_CheckGE(splitTotal, (size_t)1, "DNN/ONNX: Split sizes tensor must not be empty");
+        CV_CheckLE(splitTotal, (size_t)std::numeric_limits<int>::max(),
+                   "DNN/ONNX: Split sizes tensor is too large");
+        CV_CheckTypeEQ(splitsBlob.type(), CV_32SC1, "DNN/ONNX: Split sizes tensor must be CV_32SC1");
+        CV_Assert(splitsBlob.isContinuous());
+        CV_CheckTrue(splitsBlob.dims == 1 ||
+                     (splitsBlob.dims == 2 && (splitsBlob.rows == 1 || splitsBlob.cols == 1)),
+                     "DNN/ONNX: Split sizes tensor must be 1D");
+
+        const int splitSize = static_cast<int>(splitTotal);
+        const int* splitData = splitsBlob.ptr<int>();
+        std::vector<int64_t> splitLengths(splitSize);
+        for (int i = 0; i < splitSize; ++i)
+            splitLengths[i] = splitData[i];
+        setSplitLayerParams(layerParams, splitLengths);
     }
     else
     {
