@@ -410,6 +410,42 @@ TEST(Imgcodecs_Gif, decode_disposal_method)
     }
 }
 
+// The extreme colours must survive a GIF round trip: white must stay white (it used to become 252 in
+// the red and green channels because the quantization step was truncated to an integer).
+TEST(Imgcodecs_Gif, encode_keeps_pure_white_and_primary_colors)
+{
+    const Scalar colors[] = { Scalar(255, 255, 255), Scalar(0, 0, 0), Scalar(0, 0, 255),
+                              Scalar(0, 255, 0), Scalar(255, 0, 0) };
+    const std::vector<std::vector<int> > paramSets = {
+        {},                                                      // default (fast, 3:3:2 palette)
+        { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER },
+        { IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256 } // octree palette
+    };
+    for (const Scalar& color : colors)
+    {
+        const Mat src(16, 16, CV_8UC3, color);
+        for (const std::vector<int>& params : paramSets)
+        {
+            std::vector<uchar> buf;
+            ASSERT_TRUE(imencode(".gif", src, buf, params));
+            const Mat dst = imdecode(buf, IMREAD_COLOR);
+            ASSERT_EQ(src.size(), dst.size());
+            EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF)) << "color = " << color;
+        }
+    }
+}
+
+// Dithering with fewer than one bit per channel used to divide by zero.
+TEST(Imgcodecs_Gif, encode_low_quality_without_dither_does_not_crash)
+{
+    Mat src(16, 16, CV_8UC3);
+    randu(src, 0, 256);
+    std::vector<uchar> buf;
+    const std::vector<int> params = { IMWRITE_GIF_QUALITY, 3, IMWRITE_GIF_DITHER, -1 };
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    EXPECT_EQ(src.size(), imdecode(buf, IMREAD_COLOR).size());
+}
+
 // See https://github.com/opencv/opencv/issues/26970
 typedef testing::TestWithParam<int> Imgcodecs_Gif_loop_count;
 TEST_P(Imgcodecs_Gif_loop_count, imwriteanimation)
