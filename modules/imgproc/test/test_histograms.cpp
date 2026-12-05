@@ -428,6 +428,35 @@ TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareSparseChiSquare,
                        testing::Combine(testing::Values(2, 3), testing::Bool()));
 
+TEST(Imgproc_Hist_CompareSparseKLDiv, explicit_zero_bins)
+{
+    const float h1Data[4] = { 0.0f, 2.0f, 0.0f, 4.0f };
+    const float h2Data[4] = { 1.0f, 0.0f, 0.0f, 3.0f };
+    const Mat dense1(2, 2, CV_32FC1, (void*)h1Data);
+    const Mat dense2(2, 2, CV_32FC1, (void*)h2Data);
+
+    for (bool explicitZeros : { false, true })
+    {
+        SparseMat sparse1(dense1), sparse2(dense2);
+        if (explicitZeros)
+        {
+            for (int r = 0; r < 2; ++r)
+            {
+                for (int c = 0; c < 2; ++c)
+                {
+                    sparse1.ref<float>(r, c) = dense1.at<float>(r, c);
+                    sparse2.ref<float>(r, c) = dense2.at<float>(r, c);
+                }
+            }
+        }
+
+        EXPECT_DOUBLE_EQ(compareHist(dense1, dense2, HISTCMP_KL_DIV),
+                         compareHist(sparse1, sparse2, HISTCMP_KL_DIV));
+        EXPECT_DOUBLE_EQ(compareHist(dense2, dense1, HISTCMP_KL_DIV),
+                         compareHist(sparse2, sparse1, HISTCMP_KL_DIV));
+    }
+}
+
 // The numbers of tiles are used as divisors, so a tile grid with a zero in it used to end in a division by zero
 // and a crash. A negative size used to be rejected only by accident, when a matrix of negative size was created.
 TEST(Imgproc_CLAHE, regression_invalid_tile_grid)
