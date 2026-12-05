@@ -1143,112 +1143,49 @@ TEST(Calib3d_initInverseRectificationMap, regression_20165)
     EXPECT_LE(cvtest::norm(dst, mapxy, NORM_INF), 2e-1);
 }
 
-TEST(Imgproc_Undistort, wide_angle_proj_map_distcoeffs_order)
+TEST(Calib3d_initWideAngleProjMap, issue_30744)
 {
-    // Regression test for issue #30744: initWideAngleProjMap must unpack
-    // distCoeffs in the standard (k1, k2, p1, p2, k3, ...) order.
-    Mat K = Mat::eye(3, 3, CV_64F);
-    K.at<double>(0, 0) = 500.0;
-    K.at<double>(1, 1) = 500.0;
+    // initWideAngleProjMap must read distCoeffs in the standard
+    // (k1, k2, p1, p2, k3, ...) order, use the rational radial model and
+    // the real principal point from the camera matrix.
+    // https://github.com/opencv/opencv/issues/30744
+    Mat K(Matx33d(500, 0, 320, 0, 500, 240, 0, 0, 1));
 
-    // Case 1: p1 = 0.1 at index 2
+    // 8 coefficients in standard order: k1, k2, p1, p2, k3, k4, k5, k6
+    Mat dist(Matx<double, 8, 1>(0.10, -0.05, 0.02, -0.01, 0.03, 0.01, -0.02, 0.005));
+
+    Mat mapxy;
+    float scale = initWideAngleProjMap(K, dist, Size(640, 480), 640, CV_32FC2,
+                                       mapxy, noArray(), PROJ_SPHERICAL_EQRECT, 0.0);
+
+    // Round-trip: undistort the map points back and compare against the
+    // spherical projection of the dest pixels, computed independently
+    // (analytic inverse of mapPointSpherical for alpha = 0, EQRECT).
+    Mat dst;
+    undistortPoints(mapxy.reshape(2, (int)mapxy.total()), dst, K, dist, noArray(), K);
+    dst = dst.reshape(2, mapxy.rows);
+
+    Point2f dcenter((mapxy.cols - 1) * 0.5f, (mapxy.rows - 1) * 0.5f);
+    for (int y = 0; y < mapxy.rows; y += 25)
     {
-        Mat dist = Mat::zeros(5, 1, CV_64F);
-        dist.at<double>(2) = 0.1;
-
-        Mat map1, map2;
-        initWideAngleProjMap(K, dist, Size(640, 480), 640, CV_32FC1,
-                             map1, map2, PROJ_SPHERICAL_EQRECT, 0.0);
-
-        EXPECT_NEAR(map1.at<float>(350, 450), 227.979f, 1e-2f);
-        EXPECT_NEAR(map2.at<float>(350, 450), 228.751f, 1e-2f);
+        for (int x = 0; x < mapxy.cols; x += 25)
+        {
+            double px = (x - dcenter.x) / scale, py = (y - dcenter.y) / scale;
+            double sx = std::sin(px), sy = std::sin(py);
+            double s = 1.0 / std::sqrt(1.0 - sx * sx - sy * sy);
+            EXPECT_NEAR(dst.at<Vec2f>(y, x)[0], 500 * sx * s + 320, 2e-1);
+            EXPECT_NEAR(dst.at<Vec2f>(y, x)[1], 500 * sy * s + 240, 2e-1);
+        }
     }
 
-    // Case 2: verify full 5-coefficient (k1, k2, p1, p2, k3) forward model
-    {
-        const double k1 = 0.05, k2 = -0.02, p1 = 0.1, p2 = -0.08, k3 = 0.2;
-        Mat dist = Mat::zeros(5, 1, CV_64F);
-        dist.at<double>(0) = k1;
-        dist.at<double>(1) = k2;
-        dist.at<double>(2) = p1;
-        dist.at<double>(3) = p2;
-        dist.at<double>(4) = k3;
-
-        Mat map1, map2;
-        float scale = initWideAngleProjMap(K, dist, Size(640, 480), 640, CV_32FC1,
-                                           map1, map2, PROJ_SPHERICAL_EQRECT, 0.0);
-
-        int y = map1.rows / 2 + 40;
-        int x = map1.cols / 2 + 60;
-        float u = map1.at<float>(y, x);
-        float v = map2.at<float>(y, x);
-        ASSERT_GE(u, 0.f);
-        ASSERT_GE(v, 0.f);
-
-        // Inverse equirectangular projection for alpha = 0:
-        // sin(px) = x / sqrt(x^2 + y^2 + 1), sin(py) = y / sqrt(x^2 + y^2 + 1)
-        double px = (x - (map1.cols - 1) * 0.5) / scale;
-        double py = (y - (map1.rows - 1) * 0.5) / scale;
-        double sx = std::sin(px), sy = std::sin(py);
-        double sz = std::sqrt(1.0 - sx * sx - sy * sy);
-        double qx = sx / sz;
-        double qy = sy / sz;
-
-        double x2 = qx * qx, y2 = qy * qy, r2 = x2 + y2, _2xy = 2.0 * qx * qy;
-        double kr = 1.0 + ((k3 * r2 + k2) * r2 + k1) * r2;
-        double xd = qx * kr + p1 * _2xy + p2 * (r2 + 2.0 * x2);
-        double yd = qy * kr + p1 * (r2 + 2.0 * y2) + p2 * _2xy;
-
-        EXPECT_NEAR(u, static_cast<float>(500.0 * xd), 1e-3f);
-        EXPECT_NEAR(v, static_cast<float>(500.0 * yd), 1e-3f);
-    }
-
-    // Case 3: verify non-zero principal point (cx, cy) and 8-coefficient rational model (k4, k5, k6)
-    {
-        Mat K_pp = Mat::eye(3, 3, CV_64F);
-        K_pp.at<double>(0, 0) = 500.0;
-        K_pp.at<double>(1, 1) = 500.0;
-        K_pp.at<double>(0, 2) = 320.0;
-        K_pp.at<double>(1, 2) = 240.0;
-
-        const double k1 = 0.05, k2 = -0.02, p1 = 0.01, p2 = -0.01, k3 = 0.02;
-        const double k4 = 0.15, k5 = -0.05, k6 = 0.10;
-        Mat dist = Mat::zeros(8, 1, CV_64F);
-        dist.at<double>(0) = k1;
-        dist.at<double>(1) = k2;
-        dist.at<double>(2) = p1;
-        dist.at<double>(3) = p2;
-        dist.at<double>(4) = k3;
-        dist.at<double>(5) = k4;
-        dist.at<double>(6) = k5;
-        dist.at<double>(7) = k6;
-
-        Mat map1, map2;
-        float scale = initWideAngleProjMap(K_pp, dist, Size(640, 480), 640, CV_32FC1,
-                                           map1, map2, PROJ_SPHERICAL_EQRECT, 0.0);
-
-        int y = map1.rows / 2 + 40;
-        int x = map1.cols / 2 + 60;
-        float u = map1.at<float>(y, x);
-        float v = map2.at<float>(y, x);
-        ASSERT_GE(u, 0.f);
-        ASSERT_GE(v, 0.f);
-
-        double px = (x - (map1.cols - 1) * 0.5) / scale;
-        double py = (y - (map1.rows - 1) * 0.5) / scale;
-        double sx = std::sin(px), sy = std::sin(py);
-        double sz = std::sqrt(1.0 - sx * sx - sy * sy);
-        double qx = sx / sz;
-        double qy = sy / sz;
-
-        double x2 = qx * qx, y2 = qy * qy, r2 = x2 + y2, _2xy = 2.0 * qx * qy;
-        double kr = (1.0 + ((k3 * r2 + k2) * r2 + k1) * r2) / (1.0 + ((k6 * r2 + k5) * r2 + k4) * r2);
-        double xd = qx * kr + p1 * _2xy + p2 * (r2 + 2.0 * x2);
-        double yd = qy * kr + p1 * (r2 + 2.0 * y2) + p2 * _2xy;
-
-        EXPECT_NEAR(u, static_cast<float>(500.0 * xd + 320.0), 1e-3f);
-        EXPECT_NEAR(v, static_cast<float>(500.0 * yd + 240.0), 1e-3f);
-    }
+    // Exact map values (from the fixed implementation): these pin the
+    // coefficient order, the rational radial model and the principal point.
+    EXPECT_NEAR(mapxy.at<Vec2f>(100, 100)[0], 101.454f, 1e-2);
+    EXPECT_NEAR(mapxy.at<Vec2f>(100, 100)[1], 86.961f, 1e-2);
+    EXPECT_NEAR(mapxy.at<Vec2f>(200, 300)[0], 302.707f, 1e-2);
+    EXPECT_NEAR(mapxy.at<Vec2f>(200, 300)[1], 191.112f, 1e-2);
+    EXPECT_NEAR(mapxy.at<Vec2f>(350, 450)[0], 439.566f, 1e-2);
+    EXPECT_NEAR(mapxy.at<Vec2f>(350, 450)[1], 328.125f, 1e-2);
 }
 
 }} // namespace
