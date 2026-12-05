@@ -5816,4 +5816,46 @@ TEST(SanityTest, MinMat) {
   cv::min(cv::Mat(a), cv::Mat(b), roi_dst(cv::Rect(0, 0, 2, 2)));
   EXPECT_EQ(roi_dst.at<uchar>(0, 0), 10);
 }
+
+// scaleAdd forwards every depth but CV_32F/CV_64F to addWeighted, which used to report the
+// CV_Bool refusal under its own name. The forwarded depths are parameterised in as controls, so
+// the guard cannot pass by rejecting everything.
+typedef testing::TestWithParam< tuple<perf::MatDepth, int> > Core_ScaleAdd_BoolDiagnostic;
+
+TEST_P(Core_ScaleAdd_BoolDiagnostic, reports_its_own_name)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+
+    Mat src1(4, 5, CV_MAKETYPE(depth, cn), Scalar::all(1));
+    Mat src2(4, 5, CV_MAKETYPE(depth, cn), Scalar::all(1));
+    Mat dst;
+
+    if (depth != CV_Bool)
+    {
+        ASSERT_NO_THROW(cv::scaleAdd(src1, 2.0, src2, dst));
+        ASSERT_EQ(src1.size(), dst.size());
+        ASSERT_EQ(src1.type(), dst.type());
+        return;
+    }
+
+    bool threw = false;
+    std::string msg;
+    int code = 0;
+    try { cv::scaleAdd(src1, 2.0, src2, dst); }
+    catch (const cv::Exception& e) { threw = true; msg = e.msg; code = e.code; }
+
+    ASSERT_TRUE(threw) << "scaleAdd silently accepted CV_Bool";
+    EXPECT_EQ(Error::StsNotImplemented, code);
+    // The point of the fix: the message must name the function the caller actually called, and
+    // must not name addWeighted, whose parameters the caller never supplied.
+    EXPECT_NE(std::string::npos, msg.find("scaleAdd")) << msg;
+    EXPECT_EQ(std::string::npos, msg.find("addWeighted")) << msg;
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ScaleAdd_BoolDiagnostic, testing::Combine(
+    testing::Values(perf::MatDepth(CV_Bool), perf::MatDepth(CV_8U), perf::MatDepth(CV_16S),
+                    perf::MatDepth(CV_32S), perf::MatDepth(CV_32F), perf::MatDepth(CV_64F)),
+    testing::Values(1, 3)));
+
 }} // namespace
