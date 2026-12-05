@@ -2871,7 +2871,7 @@ FileNodeIterator& FileNodeIterator::readRaw( const String& fmt, void* _data0, si
                             data += sizeof(uint64_t);
                             break;
                         case CV_64S:
-                            *(int64_t*)data = (int64_t)round(std::max(fval, 0.));
+                            *(int64_t*)data = saturate_cast<int64_t>(fval);
                             data += sizeof(int64_t);
                             break;
                         case CV_64F:
