@@ -412,28 +412,28 @@ TEST(Imgcodecs_Gif, decode_disposal_method)
 
 // The extreme colours must survive a GIF round trip: white must stay white (it used to become 252 in
 // the red and green channels because the quantization step was truncated to an integer).
-TEST(Imgcodecs_Gif, encode_keeps_pure_white_and_primary_colors)
+typedef testing::TestWithParam<std::tuple<Vec3b, std::vector<int> > > Imgcodecs_Gif_extreme_colors;
+
+TEST_P(Imgcodecs_Gif_extreme_colors, encode_keeps_color)
 {
-    const Scalar colors[] = { Scalar(255, 255, 255), Scalar(0, 0, 0), Scalar(0, 0, 255),
-                              Scalar(0, 255, 0), Scalar(255, 0, 0) };
-    const std::vector<std::vector<int> > paramSets = {
-        {},                                                      // default (fast, 3:3:2 palette)
-        { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER },
-        { IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256 } // octree palette
-    };
-    for (const Scalar& color : colors)
-    {
-        const Mat src(16, 16, CV_8UC3, color);
-        for (const std::vector<int>& params : paramSets)
-        {
-            std::vector<uchar> buf;
-            ASSERT_TRUE(imencode(".gif", src, buf, params));
-            const Mat dst = imdecode(buf, IMREAD_COLOR);
-            ASSERT_EQ(src.size(), dst.size());
-            EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF)) << "color = " << color;
-        }
-    }
+    const Vec3b color = std::get<0>(GetParam());
+    const std::vector<int> params = std::get<1>(GetParam());
+
+    const Mat src(16, 16, CV_8UC3, Scalar(color));
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+    EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF));
 }
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Gif_extreme_colors,
+    testing::Combine(
+        testing::Values(Vec3b(255, 255, 255), Vec3b(0, 0, 0), Vec3b(0, 0, 255),
+                        Vec3b(0, 255, 0), Vec3b(255, 0, 0)),
+        testing::Values(std::vector<int>(),                                          // default: fast, 3:3:2 palette
+                        std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER }),
+                        std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256 })))); // octree palette
 
 // Dithering with fewer than one bit per channel used to divide by zero.
 TEST(Imgcodecs_Gif, encode_low_quality_without_dither_does_not_crash)
