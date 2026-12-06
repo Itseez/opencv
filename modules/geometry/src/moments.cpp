@@ -333,7 +333,7 @@ static void momentsInTile( const Mat& img, double* moments )
 
         for( ; x < size.width; x++ )
         {
-            WT p = ptr[x];
+            WT p = (WT)ptr[x];
             WT xp = x * p, xxp;
 
             x0 += p;
@@ -635,16 +635,34 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 
     CV_IPP_RUN(!binary, ipp_moments(mat, m), m);
 
-    if( binary || depth == CV_8U )
+    if( binary || depth == CV_8U || depth == CV_Bool )
         func = momentsInTile<uchar, int, int>;
+    else if( depth == CV_8S )
+        func = momentsInTile<schar, int, int>;
     else if( depth == CV_16U )
         func = momentsInTile<ushort, int, int64>;
     else if( depth == CV_16S )
         func = momentsInTile<short, int, int64>;
+    else if( depth == CV_16F )
+        func = momentsInTile<hfloat, double, double>;
+    else if( depth == CV_16BF )
+        func = momentsInTile<bfloat, double, double>;
+    else if( depth == CV_32U )
+        func = momentsInTile<unsigned, double, double>;
+    else if( depth == CV_32S )
+        func = momentsInTile<int, double, double>;
     else if( depth == CV_32F )
         func = momentsInTile<float, double, double>;
+    else if( depth == CV_64U )
+        func = momentsInTile<uint64, double, double>;
+    else if( depth == CV_64S )
+        func = momentsInTile<int64, double, double>;
     else if( depth == CV_64F )
         func = momentsInTile<double, double, double>;
+    else if( depth == CV_8F_E4M3FN )
+        func = momentsInTile<fp8_t, double, double>;
+    else if( depth == CV_8F_E4M3FNUZ )
+        func = momentsInTile<fp8a_t, double, double>;
     else
         CV_Error( cv::Error::StsUnsupportedFormat, "" );
 
