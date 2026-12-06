@@ -3,9 +3,9 @@ from __future__ import print_function
 
 import sys
 import ctypes
+import threading
 from functools import partial
 from collections import namedtuple
-import sys
 
 if sys.version_info[0] < 3:
     from collections import Sequence
@@ -173,6 +173,135 @@ class Bindings(NewOpenCVTests):
             self.assertEqual("Dead code", 0)
         except cv.error as _e:
             pass
+
+    def test_redirectError_destructor_reentrancy(self):
+        arr = np.zeros((2, 2), dtype=np.uint8)
+        destroyed = []
+        called_after_destroy = [False]
+
+        class ChildTrigger(object):
+            def __init__(self, tag, flag):
+                self.tag = tag
+                self.flag = flag
+
+            def __del__(self):
+                self.flag[0] = True
+                try:
+                    cv.resize(arr, (0, 0))
+                except cv.error:
+                    pass
+                destroyed.append(self.tag)
+
+        class Handler(object):
+            def __init__(self, tag):
+                self.torn_down = [False]
+                self.child = ChildTrigger(tag, self.torn_down)
+
+            def __call__(self, *args):
+                if self.torn_down[0]:
+                    called_after_destroy[0] = True
+                return 0
+
+        class SecondaryHandler(object):
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, *args):
+                self.calls += 1
+                return 0
+
+        secondary = SecondaryHandler()
+        try:
+            cv.redirectError(Handler('clear'))
+            cv.redirectError(None)
+            self.assertIn('clear', destroyed)
+            self.assertFalse(called_after_destroy[0])
+
+            cv.redirectError(Handler('swap'))
+            cv.redirectError(secondary)
+            self.assertIn('swap', destroyed)
+            self.assertFalse(called_after_destroy[0])
+            self.assertGreaterEqual(secondary.calls, 1)
+        finally:
+            cv.redirectError(None)
+
+    def test_redirectError_reentrant_callback(self):
+        arr = np.zeros((2, 2), dtype=np.uint8)
+        calls = [0]
+        completed = [False]
+
+        class SelfClearingHandler(object):
+            def __init__(self):
+                self.value = 42
+
+            def __call__(self, *args):
+                calls[0] += 1
+                cv.redirectError(None)
+                if self.value == 42:
+                    completed[0] = True
+                return 0
+
+        try:
+            cv.redirectError(SelfClearingHandler())
+            with self.assertRaises(cv.error):
+                cv.resize(arr, (0, 0))
+            self.assertEqual(calls[0], 1)
+            self.assertTrue(completed[0])
+
+            with self.assertRaises(cv.error):
+                cv.resize(arr, (0, 0))
+            self.assertEqual(calls[0], 1)
+        finally:
+            cv.redirectError(None)
+
+    def test_redirectError_concurrent(self):
+        arr = np.zeros((2, 2), dtype=np.uint8)
+        stop = threading.Event()
+        start = threading.Event()
+        errors = []
+
+        def trigger_errors():
+            start.wait()
+            try:
+                for _ in range(200):
+                    try:
+                        cv.resize(arr, (0, 0))
+                    except cv.error:
+                        pass
+            except Exception as exc:
+                errors.append(exc)
+
+        def swap_handler():
+            start.wait()
+            try:
+                for _ in range(1000):
+                    if stop.is_set():
+                        break
+                    cv.redirectError(lambda *args: 0)
+                    cv.redirectError(None)
+            except Exception as exc:
+                errors.append(exc)
+
+        error_threads = [
+            threading.Thread(target=trigger_errors),
+            threading.Thread(target=trigger_errors),
+        ]
+        swapper = threading.Thread(target=swap_handler)
+        try:
+            for t in error_threads:
+                t.start()
+            swapper.start()
+            start.set()
+            for t in error_threads:
+                t.join(timeout=30)
+                self.assertFalse(t.is_alive())
+            stop.set()
+            swapper.join(timeout=30)
+            self.assertFalse(swapper.is_alive())
+        finally:
+            stop.set()
+            cv.redirectError(None)
+        self.assertEqual(errors, [])
 
     def test_overload_resolution_can_choose_correct_overload(self):
         val = 123
