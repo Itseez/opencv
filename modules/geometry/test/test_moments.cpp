@@ -244,8 +244,7 @@ TEST_P(Geometry_Moments_5xDepths, matches_fp64_reference)
     const bool binary = std::get<1>(GetParam());
     const Size sz = std::get<2>(GetParam());
 
-    RNG rng(100 + depth * 31 + (binary ? 7 : 0));
-    Mat src = makeMomentsInput(sz, depth, rng);
+    Mat src = makeMomentsInput(sz, depth, theRNG());
 
     // Ensure non-zero m00 for stable central/normalized moments on non-empty images
     if (sz.width > 0 && sz.height > 0)
@@ -318,33 +317,32 @@ TEST(Geometry_Moments_5x, large_64bit_int_and_negative_zero)
     EXPECT_DOUBLE_EQ(2.0, mf16.m10);
 }
 
-TEST(Geometry_Moments_5x, non_continuous_roi_multi_tile)
+typedef testing::TestWithParam<MatDepth> Geometry_Moments_5x_Depth;
+
+TEST_P(Geometry_Moments_5x_Depth, non_continuous_roi_multi_tile)
 {
-    RNG rng(777);
-    for (int depth : { CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ })
-    {
-        SCOPED_TRACE(depth);
-        Mat parent = makeMomentsInput(Size(55, 50), depth, rng);
-        Mat roi = parent(Rect(5, 3, 37, 41));
-        Mat patch(roi.size(), depth, Scalar::all(depth == CV_Bool ? 1 : 3));
-        patch.row(0).copyTo(roi.row(0));
+    const int depth = GetParam();
+    Mat parent = makeMomentsInput(Size(55, 50), depth, theRNG());
+    Mat roi = parent(Rect(5, 3, 37, 41));
+    Mat patch(roi.size(), depth, Scalar::all(depth == CV_Bool ? 1 : 3));
+    patch.row(0).copyTo(roi.row(0));
 
-        Mat roi64;
-        roi.convertTo(roi64, CV_64F);
+    Mat roi64;
+    roi.convertTo(roi64, CV_64F);
 
-        checkMomentsEqual(cv::moments(roi64, false), cv::moments(roi, false), 1e-10);
-        checkMomentsEqual(cv::moments(roi64, true), cv::moments(roi, true), 1e-10);
-    }
+    checkMomentsEqual(cv::moments(roi64, false), cv::moments(roi, false), 1e-10);
+    checkMomentsEqual(cv::moments(roi64, true), cv::moments(roi, true), 1e-10);
 }
 
-TEST(Geometry_Moments_5x, rejects_multichannel_new_depths)
+TEST_P(Geometry_Moments_5x_Depth, rejects_multichannel_new_depths)
 {
-    for (int depth : { CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ })
-    {
-        Mat m(4, 4, CV_MAKETYPE(depth, 3), Scalar::all(0));
-        EXPECT_THROW(cv::moments(m, false), cv::Exception);
-    }
+    const int depth = GetParam();
+    Mat m(4, 4, CV_MAKETYPE(depth, 3), Scalar::all(0));
+    EXPECT_THROW(cv::moments(m, false), cv::Exception);
 }
+
+INSTANTIATE_TEST_CASE_P(Geometry_Moments_5x, Geometry_Moments_5x_Depth,
+    testing::Values(CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
 TEST(Geometry_Moments_5x, subnormal_small_floats)
 {
