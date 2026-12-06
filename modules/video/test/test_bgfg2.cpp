@@ -104,5 +104,52 @@ TEST(BackgroundSubtractorKNN, KnownForegroundMaskShadowsFalse)
     }
 }
 
+TEST(BackgroundSubtractorKNN, freezeModelZeroLearningRateAndGrayscaleBg)
+{
+    Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(10, 400.0, false);
+
+    Mat bg(32, 32, CV_8UC1, Scalar(50));
+    Mat fg(32, 32, CV_8UC1, Scalar(200));
+    Mat fgmask;
+
+    // Train background on CV_8UC1
+    for (int i = 0; i < 10; i++)
+        knn->apply(bg, fgmask);
+
+    // Freeze model with learningRate == 0.0 (previously caused log(1-0)=0 division by zero / UB)
+    for (int i = 0; i < 20; i++)
+        knn->apply(fg, fgmask, 0.0);
+
+    // Foreground should still be detected because the model was frozen
+    EXPECT_EQ(32 * 32, countNonZero(fgmask));
+
+    // getBackgroundImage on CV_8UC1 (previously read 3 bytes via Vec3b(mean_m) past bgmodel)
+    Mat bgImage;
+    knn->getBackgroundImage(bgImage);
+    EXPECT_EQ(CV_8UC1, bgImage.type());
+    EXPECT_EQ(50, bgImage.at<uchar>(31, 31));
+}
+
+TEST(BackgroundSubtractorKNN, shadowDetectionSkipsZeroSample)
+{
+    Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(10, 400.0, true);
+    knn->setkNNSamples(1);
+    knn->setShadowValue(127);
+
+    Mat black(16, 16, CV_8UC3, Scalar(0, 0, 0));
+    Mat bright(16, 16, CV_8UC3, Scalar(200, 200, 200));
+    Mat shadow(16, 16, CV_8UC3, Scalar(120, 120, 120));
+    Mat fgmask;
+
+    // Populate model with both a zero sample and a bright sample
+    knn->apply(black, fgmask);
+    for (int i = 0; i < 10; i++)
+        knn->apply(bright, fgmask);
+
+    // Shadow of bright should be detected (127), not aborted at the zero sample (255)
+    knn->apply(shadow, fgmask, 0.0);
+    EXPECT_EQ(127, fgmask.at<uchar>(0, 0));
+}
+
 }} // namespace
 /* End of file. */
