@@ -1446,6 +1446,9 @@ TEST(ImgProc_ParallelFilter, morphology_compound)
             threadsGuard.set(std::max(2, getNumThreads()));
             Mat dst_par;
             cv::morphologyEx(src, dst_par, morphOps[oi], Mat());
+            threadsGuard.set(2);
+            Mat dst_inplace = src.clone();
+            cv::morphologyEx(dst_inplace, dst_inplace, morphOps[oi], Mat());
 
             threadsGuard.set(1);
             Mat dst_seq;
@@ -1459,8 +1462,33 @@ TEST(ImgProc_ParallelFilter, morphology_compound)
                 << "morphOp=" << morphOps[oi]
                 << " type=" << types[ti]
                 << ": parallel vs sequential results differ";
+            EXPECT_EQ(0.0, cv::norm(dst_inplace, dst_seq, NORM_INF))
+                << "morphOp=" << morphOps[oi] << " type=" << types[ti];
         }
     }
+}
+
+TEST(ImgProc_ParallelFilter, morphology_compound_aliased_kernel)
+{
+    ScopedThreadsGuard threadsGuard;
+    threadsGuard.set(2);
+    Mat src(1100, 1280, CV_8UC1);
+    RNG(41).fill(src, RNG::UNIFORM, 0, 8);
+    cv::compare(src, 5, src, CMP_GT);
+    const Rect region(43, 53, 5, 5);
+    const Mat cross = getStructuringElement(MORPH_CROSS, region.size());
+    cross.copyTo(src(region));
+
+    Mat expected = src.clone();
+    Mat result = src.clone();
+    Mat expectedKernel = expected(region);
+    const Mat resultKernel = result(region);
+    cv::dilate(expected, expected, expectedKernel);
+    ASSERT_GT(countNonZero(expectedKernel != cross), 0);
+    cv::erode(expected, expected, expectedKernel);
+
+    cv::morphologyEx(result, result, MORPH_CLOSE, resultKernel);
+    EXPECT_EQ(0.0, cv::norm(expected, result, NORM_INF));
 }
 
 // Regression test for ndsrvp HAL filter padding robustness:
