@@ -42,6 +42,7 @@
 
 #include "precomp.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include <algorithm>
 #include <cmath>
 
 /****************************************************************************************\
@@ -449,47 +450,36 @@ void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
 
 #if CV_SIMD || CV_SIMD_SCALABLE
         const int lanes = VTraits<v_uint16>::vlanes();
+        const int minVectorWidth = std::min(lanes, 16);
         const double diameter = std::isfinite(sp) ? 2.0 * std::ceil((double)sp) + 1.0 : 0.0;
         const int maxWidth = (int)std::min((double)size.width, diameter);
         const int maxHeight = (int)std::min((double)size.height, diameter);
         const int maxValue = std::max(255, std::max(size.width - 1, size.height - 1));
         const int maxTerm = std::max(255, std::max(maxWidth - 1, maxHeight - 1));
         const int64 maxLaneCount = maxWidth > 0 ? (int64)((maxWidth - 1) / lanes + 1) * maxHeight : 0;
-#if defined(__riscv_vector) && CV_SIMD_SCALABLE
-        // On wide RVV cores a window can be narrower than one full vector.
-        const int minShortWidth = 16;
-        const bool useShortRvv = maxWidth < lanes && maxWidth >= minShortWidth;
-#else
-        const bool useShortRvv = false;
-#endif
+        const int planeWidth = size.width + lanes - 1;
         Mat planarSource;
         AutoBuffer<ushort> laneIndices;
         // Saturated distances preserve the comparison only below 65535.
         // Bound every lane sum and keep absolute-coordinate totals within int.
-        if (isr2 >= 0 && isr2 < USHRT_MAX && (maxWidth >= lanes || useShortRvv) &&
+        if (isr2 >= 0 && isr2 < USHRT_MAX && maxWidth >= minVectorWidth &&
             maxValue <= (1 << 24) && maxLaneCount <= USHRT_MAX / maxTerm &&
             (int64)maxWidth * maxHeight <= INT_MAX / maxValue)
         {
-            if (!useShortRvv)
+            laneIndices.allocate(lanes);
+            for (int lane = 0; lane < lanes; ++lane)
+                laneIndices[lane] = (ushort)lane;
+            // Pad each 8-bit plane so full-width loads are safe at the right edge.
+            planarSource.create(size.height, planeWidth * 3, CV_8UC1);
+            Mat channels[3];
+            for (int channel = 0; channel < 3; ++channel)
             {
-                laneIndices.allocate(lanes);
-                for (int lane = 0; lane < lanes; ++lane)
-                    laneIndices[lane] = (ushort)lane;
+                const int start = channel * planeWidth;
+                channels[channel] = planarSource.colRange(start, start + size.width);
+                if (planeWidth > size.width)
+                    planarSource.colRange(start + size.width, start + planeWidth).setTo(0);
             }
-            planarSource.create(size.height, size.width * 3, CV_16UC1);
-            for (int row = 0; row < size.height; ++row)
-            {
-                const uchar* input = src.ptr<uchar>(row);
-                ushort* blue = planarSource.ptr<ushort>(row);
-                ushort* green = blue + size.width;
-                ushort* red = green + size.width;
-                for (int column = 0; column < size.width; ++column)
-                {
-                    blue[column] = input[3 * column];
-                    green[column] = input[3 * column + 1];
-                    red[column] = input[3 * column + 2];
-                }
-            }
+            cv::split(src, channels);
         }
 #endif
 
@@ -527,72 +517,58 @@ void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
                         ptr = psptr + (miny - py)*sstep + (minx - px)*3;
 
 #if CV_SIMD || CV_SIMD_SCALABLE
-#if defined(__riscv_vector) && CV_SIMD_SCALABLE
-                        if (useShortRvv && !planarSource.empty() && maxx - minx >= minShortWidth - 1)
-                        {
-                            // Each lane covers one column. No full-width load or overlapping tail is needed.
-                            const size_t vl = __riscv_vsetvl_e16m1(maxx - minx + 1);
-                            const vuint16m1_t zero = __riscv_vmv_v_x_u16m1(0, vl);
-                            const vuint16m1_t offsets = __riscv_vid_v_u16m1(vl);
-                            vuint16m1_t sum0 = zero, sum1 = zero, sum2 = zero, sumX = zero;
-                            for (int row = miny; row <= maxy; ++row)
-                            {
-                                const ushort* blue = planarSource.ptr<ushort>(row) + minx;
-                                const ushort* green = blue + size.width;
-                                const ushort* red = green + size.width;
-                                const vuint16m1_t color0 = __riscv_vle16_v_u16m1(blue, vl);
-                                const vuint16m1_t color1 = __riscv_vle16_v_u16m1(green, vl);
-                                const vuint16m1_t color2 = __riscv_vle16_v_u16m1(red, vl);
-                                vuint16m1_t delta = __riscv_vsub_vx_u16m1(color0, (ushort)c0, vl);
-                                vuint16m1_t distance = __riscv_vmul_vv_u16m1(delta, delta, vl);
-                                delta = __riscv_vsub_vx_u16m1(color1, (ushort)c1, vl);
-                                distance = __riscv_vsaddu_vv_u16m1(distance, __riscv_vmul_vv_u16m1(delta, delta, vl), vl);
-                                delta = __riscv_vsub_vx_u16m1(color2, (ushort)c2, vl);
-                                distance = __riscv_vsaddu_vv_u16m1(distance, __riscv_vmul_vv_u16m1(delta, delta, vl), vl);
-                                const vbool16_t selected = __riscv_vmsleu_vx_u16m1_b16(distance, (ushort)isr2, vl);
-                                sum0 = __riscv_vadd_vv_u16m1_mu(selected, sum0, sum0, color0, vl);
-                                sum1 = __riscv_vadd_vv_u16m1_mu(selected, sum1, sum1, color1, vl);
-                                sum2 = __riscv_vadd_vv_u16m1_mu(selected, sum2, sum2, color2, vl);
-                                sumX = __riscv_vadd_vv_u16m1_mu(selected, sumX, sumX, offsets, vl);
-                                const int selectedCount = (int)__riscv_vcpop_m_b16(selected, vl);
-                                count += selectedCount;
-                                sy += row * selectedCount;
-                            }
-                            const auto sum = [vl](vuint16m1_t value) {
-                                const vuint32m1_t zero32 = __riscv_vmv_v_x_u32m1(0, 1);
-                                return (int)__riscv_vmv_x_s_u32m1_u32(
-                                    __riscv_vwredsumu_vs_u16m1_u32m1(value, zero32, vl));
-                            };
-                            s0 = sum(sum0);
-                            s1 = sum(sum1);
-                            s2 = sum(sum2);
-                            sx = minx * count + sum(sumX);
-                        }
-                        else
-#endif
-                        if (!planarSource.empty() && maxx - minx >= lanes - 1)
+                        const int windowWidth = maxx - minx + 1;
+                        if (!planarSource.empty() && windowWidth >= minVectorWidth)
                         {
                             const v_uint16 offsets = vx_load(laneIndices.data());
                             const v_uint16 center0 = vx_setall_u16((ushort)c0);
                             const v_uint16 center1 = vx_setall_u16((ushort)c1);
                             const v_uint16 center2 = vx_setall_u16((ushort)c2);
-                            const v_uint16 threshold = vx_setall_u16((ushort)isr2);
+                            // Use an exclusive upper bound to materialize the threshold before broadcasting.
+                            const v_uint16 threshold = vx_setall_u16((ushort)(isr2 + 1));
                             v_uint16 sum0 = vx_setzero_u16(), sum1 = vx_setzero_u16();
                             v_uint16 sum2 = vx_setzero_u16(), sumX = vx_setzero_u16();
                             v_uint16 sumY = vx_setzero_u16(), sumCount = vx_setzero_u16();
-                            const int lastStart = maxx - lanes + 1;
-                            for (int row = miny; row <= maxy; ++row)
+                            const bool shortWindow = windowWidth < lanes;
+                            // Use both halves of a wide vector when two rows fit.
+                            const int half = lanes / 2;
+                            const bool pairRows = shortWindow && windowWidth <= half && lanes % 2 == 0;
+                            const int rowStep = pairRows ? 2 : 1;
+                            v_uint16 columnOffsets = offsets;
+                            v_uint16 lowerHalf = vx_setzero_u16();
+                            v_uint16 nextRowOffsets = vx_setzero_u16();
+                            if (pairRows)
                             {
-                                const ushort* blue = planarSource.ptr<ushort>(row);
-                                const ushort* green = blue + size.width;
-                                const ushort* red = green + size.width;
-                                const v_uint16 relativeY = vx_setall_u16((ushort)(row - miny));
+                                const v_uint16 halfWidth = vx_setall_u16((ushort)half);
+                                lowerHalf = v_lt(offsets, halfWidth);
+                                const v_uint16 upperHalf = v_not(lowerHalf);
+                                columnOffsets = v_sub_wrap(offsets, v_and(upperHalf, halfWidth));
+                                nextRowOffsets = v_and(upperHalf, vx_setall_u16(1));
+                            }
+                            const v_uint16 validColumns = shortWindow
+                                ? v_lt(columnOffsets, vx_setall_u16((ushort)windowWidth)) : vx_setzero_u16();
+                            const int lastStart = std::max(minx, maxx - lanes + 1);
+                            for (int row = miny; row <= maxy; row += rowStep)
+                            {
+                                const uchar* blue = planarSource.ptr<uchar>(row);
+                                const uchar* green = blue + planeWidth;
+                                const uchar* red = green + planeWidth;
+                                const bool hasSecondRow = pairRows && row < maxy;
+                                const uchar* secondBlue = hasSecondRow ? planarSource.ptr<uchar>(row + 1) : blue;
+                                const v_uint16 rowOffset = vx_setall_u16((ushort)(row - miny));
+                                const v_uint16 relativeY = pairRows ? v_add_wrap(rowOffset, nextRowOffsets) : rowOffset;
                                 for (int next = minx; ; next += lanes)
                                 {
                                     const int start = std::min(next, lastStart);
-                                    const v_uint16 color0 = vx_load(blue + start);
-                                    const v_uint16 color1 = vx_load(green + start);
-                                    const v_uint16 color2 = vx_load(red + start);
+                                    const v_uint16 blueRow = vx_load_expand(blue + start);
+                                    const v_uint16 greenRow = vx_load_expand(green + start);
+                                    const v_uint16 redRow = vx_load_expand(red + start);
+                                    const v_uint16 color0 = pairRows
+                                        ? v_combine_low(blueRow, vx_load_expand(secondBlue + start)) : blueRow;
+                                    const v_uint16 color1 = pairRows
+                                        ? v_combine_low(greenRow, vx_load_expand(secondBlue + planeWidth + start)) : greenRow;
+                                    const v_uint16 color2 = pairRows
+                                        ? v_combine_low(redRow, vx_load_expand(secondBlue + 2 * planeWidth + start)) : redRow;
                                     v_uint16 selected;
                                     {
                                         // Wrapped difference squares are exact for 8-bit colors.
@@ -602,12 +578,21 @@ void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
                                         distance = v_add(distance, v_mul_wrap(delta, delta));
                                         delta = v_sub_wrap(color2, center2);
                                         distance = v_add(distance, v_mul_wrap(delta, delta));
-                                        selected = v_le(distance, threshold);
+                                        selected = v_lt(distance, threshold);
                                     }
-                                    const v_uint16 relativeX = v_add_wrap(offsets, vx_setall_u16((ushort)(start - minx)));
-                                    // Exclude pixels already counted by the preceding block.
-                                    if (start != next)
+                                    const v_uint16 relativeX = v_add_wrap(columnOffsets, vx_setall_u16((ushort)(start - minx)));
+                                    if (shortWindow)
+                                    {
+                                        // Exclude padding and the unused upper half of an odd last row.
+                                        selected = v_and(selected, validColumns);
+                                        if (pairRows && !hasSecondRow)
+                                            selected = v_and(selected, lowerHalf);
+                                    }
+                                    else if (start != next)
+                                    {
+                                        // Exclude pixels already counted by the preceding block.
                                         selected = v_and(selected, v_ge(relativeX, vx_setall_u16((ushort)(next - minx))));
+                                    }
                                     sum0 = v_add_wrap(sum0, v_and(color0, selected));
                                     sum1 = v_add_wrap(sum1, v_and(color1, selected));
                                     sum2 = v_add_wrap(sum2, v_and(color2, selected));
