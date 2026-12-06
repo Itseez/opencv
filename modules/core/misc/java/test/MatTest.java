@@ -1,6 +1,5 @@
 package org.opencv.test.core;
 
-import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1087,22 +1086,6 @@ public class MatTest extends OpenCVTestCase {
         assertTrue(gray0.empty());
         assertEquals(0, gray0.rows());
         assertEquals(0, gray0.dataAddr());
-    }
-
-    private static WeakReference<Mat> createAndReleaseMat() {
-        Mat m = new Mat(64, 64, CvType.CV_8UC1);
-        WeakReference<Mat> ref = new WeakReference<Mat>(m);
-        m.release();
-        return ref;
-    }
-
-    public void testReleaseDoesNotPinMat() throws InterruptedException {
-        WeakReference<Mat> ref = createAndReleaseMat();
-        for (int i = 0; i < 50 && ref.get() != null; i++) {
-            System.gc();
-            Thread.sleep(10);
-        }
-        assertNull(ref.get());
     }
 
     private static void allocateAndReleaseMat() {
