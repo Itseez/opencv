@@ -754,6 +754,24 @@ namespace
         }
     }
 
+    template <typename VoteLevelsFn>
+    void voteHistogram(const Range& fullRange, bool useParallel, size_t histSize, int* hist, VoteLevelsFn voteLevels)
+    {
+        if (useParallel)
+        {
+            parallel_for_(fullRange, [&](const Range& r)
+            {
+                std::vector<int> localHist(histSize, 0);
+                voteLevels(r, localHist.data());
+                for (size_t b = 0; b < localHist.size(); ++b)
+                    if (localHist[b])
+                        CV_XADD(&hist[b], localHist[b]);
+            });
+        }
+        else
+            voteLevels(fullRange, hist);
+    }
+
     struct PositionVoteParams
     {
         double tTheta, eps, idp;
@@ -1125,19 +1143,7 @@ namespace
             }
         };
 
-        if (useParallel_)
-        {
-            parallel_for_(Range(0, levels_ + 1), [&](const Range& r)
-            {
-                std::vector<int> localHist(OHist.size(), 0);
-                voteLevels(r, localHist.data());
-                for (size_t b = 0; b < localHist.size(); ++b)
-                    if (localHist[b])
-                        CV_XADD(&OHist[b], localHist[b]);
-            });
-        }
-        else
-            voteLevels(Range(0, levels_ + 1), OHist.data());
+        voteHistogram(Range(0, levels_ + 1), useParallel_, OHist.size(), OHist.data(), voteLevels);
 
         angles_.clear();
 
@@ -1179,19 +1185,7 @@ namespace
             }
         };
 
-        if (useParallel_)
-        {
-            parallel_for_(Range(0, levels_ + 1), [&](const Range& r)
-            {
-                std::vector<int> localHist(SHist.size(), 0);
-                voteLevels(r, localHist.data());
-                for (size_t b = 0; b < localHist.size(); ++b)
-                    if (localHist[b])
-                        CV_XADD(&SHist[b], localHist[b]);
-            });
-        }
-        else
-            voteLevels(Range(0, levels_ + 1), SHist.data());
+        voteHistogram(Range(0, levels_ + 1), useParallel_, SHist.size(), SHist.data(), voteLevels);
 
         scales_.clear();
 
