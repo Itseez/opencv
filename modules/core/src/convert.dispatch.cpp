@@ -215,8 +215,12 @@ void UMat::convertTo(OutputArray dst, int type_, double alpha, double beta) cons
 
     if (empty())
     {
+        int ddepth = type_ >= 0 ? CV_MAT_DEPTH(type_) :
+                     (dst.fixedType() ? dst.depth() : depth());
+        const int dtype = CV_MAKETYPE(ddepth, channels());
+
         dst.release();
-        dst.create(size(), type_ >= 0 ? type_ : type());
+        dst.create(size(), dtype);
         return;
     }
 
