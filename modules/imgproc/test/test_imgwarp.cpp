@@ -1494,6 +1494,50 @@ TEST(Imgproc_Warping, Bicubic64F) {
     }
 }
 
+TEST(Imgproc_Warping, BicubicDoubleMatrixPrecision) {
+    // Regression test for https://github.com/opencv/opencv/issues/30528:
+    // a CV_64F inverse matrix with large, nearly cancelling coefficients
+    // maps destination pixel (1, 1) exactly to source coordinate (2.5, 1),
+    // where the bicubic interpolation of the source row [0, 0, 255, 255, 0, ...]
+    // is 302.8125. Computing the mapped coordinates in single precision
+    // loses the fractional part and returns 0.0 instead.
+    cv::Mat src(8, 8, CV_64FC1);
+    const double row[8] = {0.0, 0.0, 255.0, 255.0, 0.0, 0.0, 255.0, 255.0};
+    for (int y = 0; y < src.rows; y++)
+        for (int x = 0; x < src.cols; x++)
+            src.at<double>(y, x) = row[x];
+
+    const int flags = cv::INTER_CUBIC | cv::WARP_INVERSE_MAP;
+    // Case 1: the coefficient 100000000.5 is not representable in float.
+    // Case 2: every coefficient is representable in float, but the
+    // intermediate sum 1e8 - 99999992 - 5.5 cancels in single precision.
+    const double coeffs[2][3] = {
+        {100000000.5, -100000000.0, 2.0},
+        {100000000.0, -99999992.0, -5.5},
+    };
+    for (int i = 0; i < 2; i++) {
+        cv::Matx23d A(coeffs[i][0], coeffs[i][1], coeffs[i][2], 0.0, 1.0, 0.0);
+        cv::Matx33d H(coeffs[i][0], coeffs[i][1], coeffs[i][2],
+                      0.0, 1.0, 0.0,
+                      0.0, 0.0, 1.0);
+        cv::Mat dstAffine, dstPerspective;
+        cv::warpAffine(src, dstAffine, A, cv::Size(8, 8), flags,
+                       cv::BORDER_REPLICATE);
+        cv::warpPerspective(src, dstPerspective, H, cv::Size(8, 8), flags,
+                            cv::BORDER_REPLICATE);
+        EXPECT_NEAR(dstAffine.at<double>(1, 1), 302.8125, 1e-9);
+        EXPECT_NEAR(dstPerspective.at<double>(1, 1), 302.8125, 1e-9);
+    }
+    // Same matrices with a CV_32F source: the (float) result must still be
+    // computed from the accurately mapped coordinate 2.5.
+    cv::Mat src32;
+    src.convertTo(src32, CV_32FC1);
+    cv::Matx23d A(coeffs[0][0], coeffs[0][1], coeffs[0][2], 0.0, 1.0, 0.0);
+    cv::Mat dst32;
+    cv::warpAffine(src32, dst32, A, cv::Size(8, 8), flags, cv::BORDER_REPLICATE);
+    EXPECT_NEAR(dst32.at<float>(1, 1), 302.8125f, 1e-3f);
+}
+
 TEST(Imgproc_Warping, DISABLED_playground)
 {
     int imgtype = CV_32F;
