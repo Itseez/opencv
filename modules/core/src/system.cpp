@@ -1274,6 +1274,12 @@ static void cv_terminate_handler() {
 # endif
 #endif
 
+static cv::Mutex& getErrorCallbackMutex()
+{
+    static cv::Mutex mutex;
+    return mutex;
+}
+
 void error( const Exception& exc )
 {
 #ifdef CV_ERROR_SET_TERMINATE_HANDLER
@@ -1289,9 +1295,17 @@ void error( const Exception& exc )
     }
 #endif
 
-    if (customErrorCallback != 0)
-        customErrorCallback(exc.code, exc.func.c_str(), exc.err.c_str(),
-                            exc.file.c_str(), exc.line, customErrorCallbackData);
+    ErrorCallback cb = 0;
+    void* cb_data = 0;
+    {
+        cv::AutoLock lock(getErrorCallbackMutex());
+        cb = customErrorCallback;
+        cb_data = customErrorCallbackData;
+    }
+
+    if (cb != 0)
+        cb(exc.code, exc.func.c_str(), exc.err.c_str(),
+           exc.file.c_str(), exc.line, cb_data);
     else if (param_dumpErrors)
     {
         dumpException(exc);
@@ -1334,6 +1348,7 @@ void error(int _code, const String& _err, const char* _func, const char* _file, 
 ErrorCallback
 redirectError( ErrorCallback errCallback, void* userdata, void** prevUserdata)
 {
+    cv::AutoLock lock(getErrorCallbackMutex());
     if( prevUserdata )
         *prevUserdata = customErrorCallbackData;
 
