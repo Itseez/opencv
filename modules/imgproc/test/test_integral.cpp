@@ -138,74 +138,69 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Integral_Depths,
     )
 );
 
-TEST(Imgproc_Integral, explicit_sdepth_sqdepth_combos)
+static void checkExplicitSdepthSqdepthCombos(int depth, int cn, const std::vector<std::pair<int, int>>& combos)
 {
-    RNG rng(123);
     const Size sz(11, 9);
+    Mat src = makeTestInput(sz, depth, cn, theRNG());
+    Mat src64, refSum, refSqsum, refTilted;
+    src.convertTo(src64, CV_64F);
+    refIntegral(src64, refSum, refSqsum, refTilted);
 
+    for (const auto& c : combos)
+    {
+        Mat sum, sqsum, tilted, s64, sq64, t64;
+        cv::integral(src, sum, sqsum, tilted, c.first, c.second);
+        ASSERT_EQ(CV_MAKETYPE(c.first, cn), sum.type());
+        ASSERT_EQ(CV_MAKETYPE(c.second, cn), sqsum.type());
+        sum.convertTo(s64, CV_64F);
+        sqsum.convertTo(sq64, CV_64F);
+        tilted.convertTo(t64, CV_64F);
+        EXPECT_LE(cvtest::norm(s64, refSum, NORM_INF), 1e-3);
+        EXPECT_LE(cvtest::norm(sq64, refSqsum, NORM_INF), 1e-2);
+        EXPECT_LE(cvtest::norm(t64, refTilted, NORM_INF), 1e-3);
+    }
+}
+
+TEST(Imgproc_Integral, explicit_sdepth_sqdepth_int_bool)
+{
+    const std::vector<std::pair<int, int>> combos = {
+        { CV_32S, CV_32S }, { CV_32S, CV_32F }, { CV_32S, CV_64F },
+        { CV_32F, CV_32F }, { CV_32F, CV_64F }, { CV_64F, CV_64F }
+    };
     for (int depth : { CV_8S, CV_Bool })
     {
-        Mat src = makeTestInput(sz, depth, 3, rng);
-        Mat src64, refSum, refSqsum, refTilted;
-        src.convertTo(src64, CV_64F);
-        refIntegral(src64, refSum, refSqsum, refTilted);
-
-        const std::pair<int, int> combos[] = {
-            { CV_32S, CV_32S }, { CV_32S, CV_32F }, { CV_32S, CV_64F },
-            { CV_32F, CV_32F }, { CV_32F, CV_64F }, { CV_64F, CV_64F }
-        };
-        for (const auto& c : combos)
-        {
-            Mat sum, sqsum, tilted, s64, sq64, t64;
-            cv::integral(src, sum, sqsum, tilted, c.first, c.second);
-            ASSERT_EQ(CV_MAKETYPE(c.first, 3), sum.type());
-            ASSERT_EQ(CV_MAKETYPE(c.second, 3), sqsum.type());
-            sum.convertTo(s64, CV_64F);
-            sqsum.convertTo(sq64, CV_64F);
-            tilted.convertTo(t64, CV_64F);
-            EXPECT_LE(cvtest::norm(s64, refSum, NORM_INF), 1e-3);
-            EXPECT_LE(cvtest::norm(sq64, refSqsum, NORM_INF), 1e-2);
-            EXPECT_LE(cvtest::norm(t64, refTilted, NORM_INF), 1e-3);
-        }
+        checkExplicitSdepthSqdepthCombos(depth, 3, combos);
     }
+}
 
+TEST(Imgproc_Integral, explicit_sdepth_sqdepth_floats)
+{
+    const std::vector<std::pair<int, int>> combos = {
+        { CV_32F, CV_32F }, { CV_32F, CV_64F }, { CV_64F, CV_64F }
+    };
     for (int depth : { CV_16F, CV_16BF, CV_8F_E4M3FN, CV_8F_E4M3FNUZ })
     {
-        Mat src = makeTestInput(sz, depth, 2, rng);
-        Mat src64, refSum, refSqsum, refTilted;
-        src.convertTo(src64, CV_64F);
-        refIntegral(src64, refSum, refSqsum, refTilted);
-
-        for (const auto& c : std::vector<std::pair<int, int>>{ { CV_32F, CV_32F }, { CV_32F, CV_64F }, { CV_64F, CV_64F } })
-        {
-            Mat sum, sqsum, tilted, s64, sq64, t64;
-            cv::integral(src, sum, sqsum, tilted, c.first, c.second);
-            ASSERT_EQ(CV_MAKETYPE(c.first, 2), sum.type());
-            ASSERT_EQ(CV_MAKETYPE(c.second, 2), sqsum.type());
-            sum.convertTo(s64, CV_64F);
-            sqsum.convertTo(sq64, CV_64F);
-            tilted.convertTo(t64, CV_64F);
-            EXPECT_LE(cvtest::norm(s64, refSum, NORM_INF), 1e-3);
-            EXPECT_LE(cvtest::norm(sq64, refSqsum, NORM_INF), 1e-2);
-            EXPECT_LE(cvtest::norm(t64, refTilted, NORM_INF), 1e-3);
-        }
+        checkExplicitSdepthSqdepthCombos(depth, 2, combos);
     }
 }
 
-TEST(Imgproc_Integral, empty_input_new_depths)
+typedef testing::TestWithParam<MatDepth> Imgproc_Integral_Empty;
+
+TEST_P(Imgproc_Integral_Empty, new_depths)
 {
-    for (int depth : { CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ })
-    {
-        Mat src(0, 0, CV_MAKETYPE(depth, 2));
-        Mat sum, sqsum, tilted;
-        cv::integral(src, sum, sqsum, tilted);
-        EXPECT_EQ(Size(1, 1), sum.size());
-        EXPECT_EQ(Size(1, 1), sqsum.size());
-        EXPECT_EQ(Size(1, 1), tilted.size());
-        EXPECT_EQ(0.0, cv::norm(sum, NORM_INF));
-        EXPECT_EQ(0.0, cv::norm(sqsum, NORM_INF));
-        EXPECT_EQ(0.0, cv::norm(tilted, NORM_INF));
-    }
+    const int depth = GetParam();
+    Mat src(0, 0, CV_MAKETYPE(depth, 2));
+    Mat sum, sqsum, tilted;
+    cv::integral(src, sum, sqsum, tilted);
+    EXPECT_EQ(Size(1, 1), sum.size());
+    EXPECT_EQ(Size(1, 1), sqsum.size());
+    EXPECT_EQ(Size(1, 1), tilted.size());
+    EXPECT_EQ(0.0, cv::norm(sum, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(sqsum, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(tilted, NORM_INF));
 }
+
+INSTANTIATE_TEST_CASE_P(Imgproc_Integral, Imgproc_Integral_Empty,
+    testing::Values(CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
 }} // namespace
