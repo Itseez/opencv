@@ -297,6 +297,51 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+// GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
+// positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
+// zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and
+// read past the one-element tensor. A scalar is a concrete shape, so it is rejected now.
+TEST(Layer_Test_GatherBlockQuantized, scalar_zero_points_is_rejected)
+{
+    LayerParams lp;
+    lp.set("gather_axis", 0);
+    lp.set("quantize_axis", 1);
+    lp.set("block_size", 16);
+    lp.set("bits", 8);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherBlockQuantized", lp);
+
+    const int G = 4, Q = 32, n_blk = 2;   // quantize_axis_dim = 32, block_size 16 -> 2 blocks
+    int dshape[2] = {G, Q};
+    Mat data(2, dshape, CV_8U, Scalar(0));
+    int ishape[1] = {1};
+    Mat indices(1, ishape, CV_32S, Scalar(G - 1));   // last row -> largest zero_points index
+    int sshape[2] = {G, n_blk};
+    Mat scales(2, sshape, CV_32F, Scalar(1.f));
+
+    std::vector<MatShape> outShapes, internals;
+    std::vector<MatShape> inShapes{shape(data), shape(indices), shape(scales), MatShape()};
+
+    // An unknown rank, as a non-constant zero_points input has during import: deferred, since
+    // allocateLayerOutputs() runs shape inference again with the concrete shape.
+    EXPECT_NO_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals));
+
+    // A rank-0 scalar zero_points, where the valid shape is [G, n_blk].
+    inShapes[3] = MatShape::scalar();
+    EXPECT_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals), cv::Exception);
+
+    // A correctly sized zero_points [G, n_blk] still runs.
+    Mat zp(2, sshape, CV_8U, Scalar(1));
+    inShapes[3] = shape(zp);
+    ASSERT_NO_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals));
+
+    std::vector<cv::dnn::MatType> inTypes{CV_8U, CV_32S, CV_32F, CV_8U}, outTypes, internalTypes;
+    layer->getTypes(inTypes, 1, 0, outTypes, internalTypes);
+    std::vector<Mat> inputs{data, indices, scales, zp};
+    std::vector<Mat> outputs{Mat(outShapes[0], outTypes[0])}, intp;
+    layer->finalize(inputs, outputs);
+    EXPECT_NO_THROW(layer->forward(inputs, outputs, intp));
+}
+
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_LogSoftmax;
 TEST_P(Layer_Test_LogSoftmax, DoesNotUnderflow)
 {
