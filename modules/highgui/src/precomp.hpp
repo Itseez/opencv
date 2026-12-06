@@ -193,4 +193,39 @@ static inline Mutex& getInitializationMutex() { return getWindowMutex(); }
 
 }  // namespace
 
+#if defined(__linux__) && (defined(HAVE_GTK) || defined(HAVE_QT))
+#include <dlfcn.h>
+
+namespace cv { namespace detail {
+
+// Call XInitThreads() via dlopen before GTK/Qt initializes X11/XCB so
+// conflicting FFmpeg/XCB loads (e.g. PyAV) do not deadlock imshow().
+static inline void initX11Threads()
+{
+    void* x11 = nullptr;
+#ifdef RTLD_NOLOAD
+    x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_NOLOAD);
+#endif
+    if (!x11)
+    {
+        const char* display = getenv("DISPLAY");
+        if (display && display[0])
+        {
+            x11 = dlopen("libX11.so.6", RTLD_LAZY);
+            if (!x11)
+                x11 = dlopen("libX11.so", RTLD_LAZY);
+        }
+    }
+    if (x11)
+    {
+        typedef int (*fn_t)(void);
+        fn_t fn = (fn_t)dlsym(x11, "XInitThreads");
+        if (fn)
+            fn();
+    }
+}
+
+}}  // namespace cv::detail
+#endif
+
 #endif /* __HIGHGUI_H_ */

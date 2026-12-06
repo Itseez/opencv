@@ -532,6 +532,9 @@ static int icvInitSystem(int* c, char** v)
 #if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0)
         QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
 #endif
+#if defined(__linux__)
+        cv::detail::initX11Threads();
+#endif
         new QApplication(*c, v);
         setlocale(LC_NUMERIC,"C");
 

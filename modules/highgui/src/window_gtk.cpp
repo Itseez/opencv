@@ -631,6 +631,10 @@ CV_IMPL int cvInitSystem( int argc, char** argv )
     // check initialization status
     if( !wasInitialized )
     {
+#if defined(__linux__)
+        cv::detail::initX11Threads();
+#endif
+
         if (!gtk_init_check(&argc, &argv))
         {
             hasError = true;
