@@ -149,8 +149,8 @@ TEST(Features2d_AKAZE, ocl_matches_cpu_at_tie_sizes_and_half_pixels)
         for (float sz : sizes)
         {
             vector<KeyPoint> kpsCpu, kpsOcl;
-            // Include a near-border point (10.5 -> sample -0.5) and interior grid points in octave 0
-            kpsCpu.push_back(KeyPoint(10.0f + off, 10.0f + off, sz, 0.0f, 1.0f, 0, 2));
+            // Include a near-border point (11.5 - 12 -> sample -0.5) and interior grid points in octave 0
+            kpsCpu.push_back(KeyPoint(11.0f + off, 11.0f + off, sz, 0.0f, 1.0f, 0, 2));
             for (int y = 60; y <= 200; y += 35)
                 for (int x = 60; x <= 270; x += 35)
                     kpsCpu.push_back(KeyPoint((float)x + off, (float)y + off, sz, 0.0f, 1.0f, 0, 2));
