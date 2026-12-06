@@ -8,7 +8,7 @@
 
 // ONNX operator: STFT
 // Spec: https://onnx.ai/onnx/operators/onnx__STFT.html
-// Supported opsets: 17+ (float and double signals)
+// Supported opsets: 17 (float and double signals)
 
 namespace cv {
 namespace dnn {
