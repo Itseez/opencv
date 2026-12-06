@@ -668,4 +668,38 @@ TEST(Imgcodecs, imdecode_user_buffer)
     EXPECT_TRUE(result.empty());
 }
 
+#ifdef HAVE_IMGCODEC_PXM
+TEST(Imgcodecs_Pxm, ascii_without_trailing_newline)
+{
+    // The last sample is the last byte of the file.
+    const std::string pgm = "P2\n3 2\n255\n1 2 3\n4 5 6";
+    const std::string ppm = "P3\n2 1\n255\n1 2 3 4 5 6";
+
+    Mat gray = imdecode(std::vector<uchar>(pgm.begin(), pgm.end()), IMREAD_UNCHANGED);
+    ASSERT_FALSE(gray.empty());
+    ASSERT_EQ(CV_8UC1, gray.type());
+    ASSERT_EQ(Size(3, 2), gray.size());
+    const uchar grayRef[] = {1, 2, 3, 4, 5, 6};
+    for (int i = 0; i < 6; ++i)
+        EXPECT_EQ(grayRef[i], gray.ptr<uchar>(i / 3)[i % 3]) << "i=" << i;
+
+    Mat color = imdecode(std::vector<uchar>(ppm.begin(), ppm.end()), IMREAD_UNCHANGED);
+    ASSERT_FALSE(color.empty());
+    ASSERT_EQ(CV_8UC3, color.type());
+    ASSERT_EQ(Size(2, 1), color.size());
+    const uchar colorRef[] = {3, 2, 1, 6, 5, 4};  // BGR order
+    for (int i = 0; i < 6; ++i)
+        EXPECT_EQ(colorRef[i], color.ptr<uchar>(0)[i]) << "i=" << i;
+}
+
+TEST(Imgcodecs_Pxm, ascii_truncated_still_fails)
+{
+    // Fewer samples than the header promises must still be rejected.
+    const std::string pgm = "P2\n3 2\n255\n1 2 3\n4 5";
+    Mat img = imdecode(std::vector<uchar>(pgm.begin(), pgm.end()), IMREAD_UNCHANGED);
+    EXPECT_TRUE(img.empty());
+}
+
+#endif
+
 }} // namespace
