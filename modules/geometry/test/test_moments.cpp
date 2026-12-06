@@ -366,4 +366,17 @@ TEST(Geometry_Moments_5x, subnormal_small_floats)
     EXPECT_DOUBLE_EQ(1.0, cv::moments(mbf, true).m00);
 }
 
+TEST(Geometry_Moments_5x, bool_noncanonical_raw_buffer)
+{
+    uchar raw[] = { 0, 2, 255, 1 };
+    Mat m(2, 2, CV_Bool, raw);
+    Moments mNonBin = cv::moments(m, false);
+    Moments mBin = cv::moments(m, true);
+
+    EXPECT_DOUBLE_EQ(3.0, mNonBin.m00);
+    EXPECT_DOUBLE_EQ(2.0, mNonBin.m10);
+    EXPECT_DOUBLE_EQ(2.0, mNonBin.m01);
+    checkMomentsEqual(mBin, mNonBin, 1e-12);
+}
+
 }} // namespace

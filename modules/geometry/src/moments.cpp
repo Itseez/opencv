@@ -316,7 +316,7 @@ struct MomentsInTile_SIMD<ushort, int, int64>
 
 #endif // CV_SIMD || CV_SIMD_SCALABLE
 
-template<typename T, typename WT, typename MT>
+template<typename T, typename WT, typename MT, bool normalizeBool = false>
 static void momentsInTile( const Mat& img, double* moments )
 {
     Size size = img.size();
@@ -329,11 +329,11 @@ static void momentsInTile( const Mat& img, double* moments )
         const T* ptr = img.ptr<T>(y);
         WT x0 = 0, x1 = 0, x2 = 0;
         MT x3 = 0;
-        x = vop(ptr, size.width, x0, x1, x2, x3);
+        x = normalizeBool ? 0 : vop(ptr, size.width, x0, x1, x2, x3);
 
         for( ; x < size.width; x++ )
         {
-            WT p = (WT)ptr[x];
+            WT p = normalizeBool ? (WT)(ptr[x] != 0) : (WT)ptr[x];
             WT xp = x * p, xxp;
 
             x0 += p;
@@ -635,8 +635,10 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 
     CV_IPP_RUN(!binary, ipp_moments(mat, m), m);
 
-    if( binary || depth == CV_8U || depth == CV_Bool )
+    if( binary || depth == CV_8U )
         func = momentsInTile<uchar, int, int>;
+    else if( depth == CV_Bool )
+        func = momentsInTile<uchar, int, int, true>;
     else if( depth == CV_8S )
         func = momentsInTile<schar, int, int>;
     else if( depth == CV_16U )
