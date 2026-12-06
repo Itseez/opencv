@@ -322,12 +322,29 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
                           (int)(batch * M), alpha, gemmBeta, true);
             return;
         }
-        for (size_t i = 0; i < batch; i++)
+        if (batch == 1)
         {
-            const int slice = engine_B.count == 1 ? 0 : (int)(helper.B_offsets[i] / ((size_t)N * K));
-            engine_B.gemm(slice, a + helper.A_offsets[i], lda * sizeof(float), trans_a, y + helper.C_offsets[i],
+            const int slice = engine_B.count == 1 ? 0 : (int)(helper.B_offsets[0] / ((size_t)N * K));
+            engine_B.gemm(slice, a + helper.A_offsets[0], lda * sizeof(float), trans_a, y + helper.C_offsets[0],
                           (size_t)helper.ldc * sizeof(float), M, alpha, gemmBeta, true);
+            return;
         }
+        // One single-threaded GEMM per (batch item, block of rows), about four tasks per thread.
+        const int chunks = std::max(1, std::min((4 * getNumThreads() + (int)batch - 1) / (int)batch, (M + 31) / 32));
+        const int rows = (M + chunks - 1) / chunks;
+        parallel_for_(Range(0, (int)batch * chunks), [&](const Range& r) {
+            for (int t = r.start; t < r.end; t++)
+            {
+                const size_t i = (size_t)(t / chunks);
+                const int r0 = t % chunks * rows, mr = std::min(rows, M - r0);
+                if (mr <= 0)
+                    continue;
+                const int slice = engine_B.count == 1 ? 0 : (int)(helper.B_offsets[i] / ((size_t)N * K));
+                const float* ai = a + helper.A_offsets[i] + (trans_a ? (size_t)r0 : (size_t)r0 * lda);
+                engine_B.gemm(slice, ai, lda * sizeof(float), trans_a, y + helper.C_offsets[i] + (size_t)r0 * helper.ldc,
+                              (size_t)helper.ldc * sizeof(float), mr, alpha, gemmBeta, false);
+            }
+        }, (double)batch * M * N * K * (1.0 / 65536));
     }
 
     // works like Y = numpy.matmul(A, B)

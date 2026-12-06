@@ -528,14 +528,6 @@ static void fast_gemm_thin(float alpha, float beta, int M, int N, int K,
     const float* B = (const float*)b_;
     float* C = (float*)c_;
 
-#if CV_NEON && CV_NEON_AARCH64
-    // Arm: core's small-M kernel reads B in place, so B is not packed on every call.
-    const size_t zero_offset = 0;
-    if (M <= FAST_GEMM_THIN_MAX_M &&
-        fastGemmBatchArm(1, &zero_offset, &zero_offset, &zero_offset, M, N, K, alpha,
-                         A, lda0, lda1, B, ldb, 1, beta, C, ldc, multi_thread))
-        return;
-#endif
     if (fastGemmThinEligible(M, N, K)) {
         AutoBuffer<float> packed(fastGemmThinPackBSize(N, K));
         fastGemmThinPackB(N, K, B, (size_t)ldb, 1, packed.data());

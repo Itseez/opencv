@@ -443,11 +443,6 @@ void gemmBatch(int batch, const size_t* A_offsets, const size_t* B_offsets, cons
         gemmBlocked(P);
 }
 
-// Below these sizes the old cv::gemm code is as fast and accumulates in double (measured on Apple M5).
-static bool engineWorthIt(int m, int n, int k)
-{
-    return m >= 6 && n >= 8 && k >= 8 && (int64)m * n * k >= 1024;
-}
 #endif // CV_GEMM_ENGINE_NEON
 
 bool gemm32f(const float* src1, size_t src1_step, const float* src2, size_t src2_step,
@@ -460,7 +455,7 @@ bool gemm32f(const float* src1, size_t src1_step, const float* src2, size_t src2
     const bool transC = (flags & CV_HAL_GEMM_3_T) != 0;
     const int m = transA ? n_a : m_a, k = transA ? m_a : n_a, n = n_d;
     const size_t esz = sizeof(float);
-    if (!enabled || !engineWorthIt(m, n, k) || dst == src1 || dst == src2 ||
+    if (!enabled || dst == src1 || dst == src2 ||
         (src1_step | src2_step | src3_step | dst_step) % esz != 0)
         return false;
 
