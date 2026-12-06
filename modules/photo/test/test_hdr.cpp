@@ -545,4 +545,23 @@ TEST(Photo_HdrCommon, bug_23526)
     EXPECT_THROW(linearResponse(-1, length), cv::Exception);
     EXPECT_THROW(linearResponse(3, 0), cv::Exception);
 }
+
+TEST(Photo_MergeRobertson, bug_23526)
+{
+    const int channelsList[] = {1, 2, 3, 4};
+    std::vector<float> times = {0.25f, 1.0f};
+    Ptr<MergeRobertson> merge = createMergeRobertson();
+
+    for (int channels : channelsList)
+    {
+        std::vector<Mat> images = {
+            Mat(8, 8, CV_MAKE_TYPE(CV_8U, channels), Scalar::all(64)),
+            Mat(8, 8, CV_MAKE_TYPE(CV_8U, channels), Scalar::all(192))
+        };
+        Mat hdr;
+        ASSERT_NO_THROW(merge->process(images, hdr, times));
+        EXPECT_EQ(images[0].size(), hdr.size());
+        EXPECT_EQ(CV_MAKE_TYPE(CV_32F, channels), hdr.type());
+    }
+}
 }} // namespace

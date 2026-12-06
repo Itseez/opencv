@@ -674,8 +674,8 @@ public:
         result = Mat::zeros(images[0].size(), CV_32FCC);
         Mat wsum = Mat::zeros(images[0].size(), CV_32FCC);
 
-        Mat weight_lut = use16bitLUT
-            ? RobertsonWeights(lutLength)
+        Mat weight_lut = (use16bitLUT || channels != weight.channels())
+            ? RobertsonWeights(lutLength, channels)
             : weight;
 
         for(size_t i = 0; i < images.size(); i++) {

@@ -77,19 +77,23 @@ Mat triangleWeights(int length)
     return w;
 }
 
-Mat RobertsonWeights(int length)
+Mat RobertsonWeights(int length, int channels)
 {
-    CV_Assert(length >= 1);
-    Mat weight(length, 1, CV_32FC3);
+    CV_Assert(length >= 1 && channels >= 1);
+    Mat weight(length, 1, CV_MAKE_TYPE(CV_32F, channels));
     float q = (length - 1) / 4.0f;
     float e4 = exp(4.f);
     float scale = e4/(e4 - 1.f);
     float shift = 1 / (1.f - e4);
 
-    for(int i = 0; i < length; i++) {
+    for (int i = 0; i < length; i++)
+    {
         float value = i / q - 2.0f;
         value = scale*exp(-value * value) + shift;
-        weight.at<Vec3f>(i) = Vec3f::all(value);
+        float* row = weight.ptr<float>(i);
+        for (int c = 0; c < channels; c++){
+            row[c] = value;
+        }
     }
     return weight;
 }
