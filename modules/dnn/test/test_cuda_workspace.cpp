@@ -28,7 +28,7 @@ namespace opencv_test { namespace {
 
 TEST(CUDA_Workspace, TensorSpanSizeTOverflow)
 {
-    if (!cv::cuda::getCudaEnabledDeviceCount())
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
         throw SkipTestException("CUDA device not available");
 
     using namespace cv::dnn::cuda4dnn::csl;
@@ -58,6 +58,7 @@ TEST(CUDA_Workspace, TensorSpanSizeTOverflow)
     };
     for (const auto& bad_shape : bad_byte_shapes)
     {
+        SCOPED_TRACE(testing::PrintToString(bad_shape));
         {
             WorkspaceAllocator alloc(ws);
             EXPECT_CV_ERROR_CODE(alloc.get_tensor_span<std::int8_t>(bad_shape.begin(), bad_shape.end()), cv::Error::StsNoMem);
@@ -104,7 +105,7 @@ TEST(CUDA_Workspace, TensorSpanSizeTOverflow)
 
 TEST(CUDA_Workspace, TensorResizeAndManagedPtrOverflow)
 {
-    if (!cv::cuda::getCudaEnabledDeviceCount())
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
         throw SkipTestException("CUDA device not available");
 
     using namespace cv::dnn::cuda4dnn::csl;
@@ -261,7 +262,7 @@ TEST(CUDA_Workspace, TensorSizeAboveIntMax)
 
 TEST(CUDA_Workspace, TensorReshapeOverflow)
 {
-    if (!cv::cuda::getCudaEnabledDeviceCount())
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
         throw SkipTestException("CUDA device not available");
 
     using namespace cv::dnn::cuda4dnn::csl;
