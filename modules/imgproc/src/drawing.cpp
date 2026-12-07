@@ -2234,7 +2234,7 @@ void cv::drawContours( InputOutputArray _image, InputArrayOfArrays _contours,
             }
 
             int next = hierarchy(cur)[2]; // first child
-            while (next > 0)
+            while (next >= 0)
             {
                 push(next);
                 next = hierarchy(next)[0]; // next sibling
