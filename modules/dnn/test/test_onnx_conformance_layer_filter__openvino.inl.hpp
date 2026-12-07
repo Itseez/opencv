@@ -2253,6 +2253,8 @@ CASE(test_quantizelinear_e4m3fn)
     SKIP;
 CASE(test_quantizelinear_e5m2)
     SKIP;
+CASE(test_quantizelinear_float4e2m1)
+    SKIP;
 CASE(test_quantizelinear_int16)
     SKIP;
 CASE(test_quantizelinear_int4)
