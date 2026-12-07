@@ -420,6 +420,10 @@ TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
                          compareHist(sparse1, sparse2, HISTCMP_CHISQR));
         EXPECT_DOUBLE_EQ(compareHist(dense2, dense1, HISTCMP_CHISQR),
                          compareHist(sparse2, sparse1, HISTCMP_CHISQR));
+        EXPECT_DOUBLE_EQ(compareHist(dense1, dense2, HISTCMP_KL_DIV),
+                         compareHist(sparse1, sparse2, HISTCMP_KL_DIV));
+        EXPECT_DOUBLE_EQ(compareHist(dense2, dense1, HISTCMP_KL_DIV),
+                         compareHist(sparse2, sparse1, HISTCMP_KL_DIV));
         EXPECT_EQ(count1, sparse1.nzcount());
         EXPECT_EQ(count2, sparse2.nzcount());
     }
