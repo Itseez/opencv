@@ -96,8 +96,9 @@ public:
             const int want = i == info.quantize_axis ? (int)info.n_blk : data[i];
             CV_CheckEQ(scales[i], want, "DNN/GatherBlockQuantized: scales shape mismatch");
         }
-        // Optional, and its shape is not always known here; forward reads the tensor itself.
-        if (zp.dims <= 0)
+        // Optional: dims < 0 means either absent, or a non-constant input whose shape is not
+        // known yet. A rank-0 scalar is a concrete shape, so it falls through to the rank check.
+        if (zp.dims < 0)
             return;
         CV_CheckEQ(zp.dims, scales.dims,
                    "DNN/GatherBlockQuantized: scales and zero_points rank differ");
