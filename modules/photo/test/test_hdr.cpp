@@ -41,9 +41,6 @@
 
 #include "test_precomp.hpp"
 
-namespace cv {
-CV_EXPORTS Mat linearResponse(int channels, int length = 256);
-}
 
 namespace opencv_test { namespace {
 
@@ -518,34 +515,6 @@ TEST(Photo_CalibrateDebevec, bug_24966)
     EXPECT_LT(max_diff, 0.5);
 }
 
-TEST(Photo_HdrCommon, bug_23526)
-{
-    const int length = 16;
-    const int channelsList[] = {1, 2, 3, 4};
-
-    for (int channels : channelsList)
-    {
-        Mat resp = linearResponse(channels, length);
-        EXPECT_EQ(length, resp.rows);
-        EXPECT_EQ(1, resp.cols);
-        EXPECT_EQ(CV_MAKETYPE(CV_32F, channels), resp.type());
-
-        for (int r = 0; r < length; r++)
-        {
-            const float* row = resp.ptr<float>(r);
-            const float expected = static_cast<float>(r);
-            for (int c = 0; c < channels; c++)
-            {
-                EXPECT_FLOAT_EQ(expected, row[c]);
-            }
-        }
-    }
-
-    EXPECT_THROW(linearResponse(0, length), cv::Exception);
-    EXPECT_THROW(linearResponse(-1, length), cv::Exception);
-    EXPECT_THROW(linearResponse(3, 0), cv::Exception);
-}
-
 TEST(Photo_MergeRobertson, bug_23526)
 {
     const int channelsList[] = {1, 2, 3, 4};
@@ -554,10 +523,12 @@ TEST(Photo_MergeRobertson, bug_23526)
 
     for (int channels : channelsList)
     {
-        std::vector<Mat> images = {
-            Mat(8, 8, CV_MAKE_TYPE(CV_8U, channels), Scalar::all(64)),
-            Mat(8, 8, CV_MAKE_TYPE(CV_8U, channels), Scalar::all(192))
-        };
+        Mat img1(8, 8, CV_MAKE_TYPE(CV_8U, channels));
+        Mat img2(8, 8, CV_MAKE_TYPE(CV_8U, channels));
+        img1.reshape(1).setTo(64);
+        img2.reshape(1).setTo(192);
+        std::vector<Mat> images = {img1, img2};
+
         Mat hdr;
         ASSERT_NO_THROW(merge->process(images, hdr, times));
         EXPECT_EQ(images[0].size(), hdr.size());

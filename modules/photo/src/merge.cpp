@@ -674,8 +674,8 @@ public:
         result = Mat::zeros(images[0].size(), CV_32FCC);
         Mat wsum = Mat::zeros(images[0].size(), CV_32FCC);
 
-        Mat weight_lut = (use16bitLUT || channels != weight.channels())
-            ? RobertsonWeights(lutLength, channels)
+        Mat weight_lut = use16bitLUT
+            ? RobertsonWeights(lutLength)
             : weight;
 
         for(size_t i = 0; i < images.size(); i++) {
@@ -686,7 +686,8 @@ public:
             result += times.at<float>((int)i) * w.mul(im);
             wsum += times.at<float>((int)i) * times.at<float>((int)i) * w;
         }
-        result = result.mul(1 / (wsum + Scalar::all(DBL_EPSILON)));
+        wsum.reshape(1) += DBL_EPSILON;
+        result = result.mul(1 / wsum);
     }
 
     void process(InputArrayOfArrays src, OutputArray dst, InputArray times) CV_OVERRIDE
