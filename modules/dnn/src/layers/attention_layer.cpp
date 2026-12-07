@@ -7,6 +7,7 @@
 #include "../op_cuda.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
+#include "cpu_kernels/gemm_select.hpp"
 #include "cpu_kernels/flash_attention.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
@@ -349,6 +350,13 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
 
         const auto *weight_data = weight.ptr<const float>();
         const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
+        if (gemmEngineEnabled()) {
+            // Engine packs: one slice per head, heads are column blocks of the weight.
+            for (int q = 0; q < 3; q++)
+                engine_weight[q].pack(weight_data + col_ofs[q], hidden_size * sizeof(float), (int)qkv_head_sizes[q],
+                                      (int)input_hidden_size, false, (int)num_heads, qkv_head_sizes[q]);
+            return;
+        }
 #ifdef HAVE_MLAS
         // One MLAS-packed [input_hidden_size, head_size] slice per (Q/K/V, head).
         if (mlasAvailable() && !opt.use_rvv) {
@@ -391,7 +399,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
     }
 
     bool qkvPacked() const {
-        return !packed_weight.empty() || !packed_qkv_mlas.empty();
+        return !packed_weight.empty() || !packed_qkv_mlas.empty() || !engine_weight[0].empty();
     }
 
     // Dynamic weights (blobs empty) aren't available yet; forward() packs those.
@@ -521,6 +529,25 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
                 }
             }
 #endif
+            if (!projected && !engine_weight[0].empty()) {
+                // One task per (batch, head, Q/K/V) and block of rows, about four tasks per thread.
+                const int M = (int)seq_len;
+                const int chunks = std::max(1, std::min((4 * getNumThreads() + (int)loops - 1) / (int)loops, (M + 31) / 32));
+                const int rows = (M + chunks - 1) / chunks;
+                double nstripes = loops * seq_len * qkv_head_sizes[0] * input_hidden_size * (1 / 1024.0);
+                parallel_for_(Range(0, (int)loops * chunks), [&](const Range &r) {
+                    for (int t = r.start; t < r.end; t++) {
+                        const int i = t / chunks, r0 = t % chunks * rows, mr = std::min(rows, M - r0);
+                        if (mr <= 0)
+                            continue;
+                        const size_t N = qkv_head_sizes[i % 3];
+                        engine_weight[i % 3].gemm((int)((i / 3) % num_heads), taskInput(i) + (size_t)r0 * input_hidden_size,
+                                                  input_hidden_size * sizeof(float), false, taskOutput(i) + (size_t)r0 * N,
+                                                  N * sizeof(float), mr, 1.f, 1.f, false);
+                    }
+                }, nstripes);
+                projected = true;
+            }
             if (!projected) {
                 // Same batches with fastGemm; A, B and C are offsets from input_data, packed_weight and Q.
                 std::vector<size_t> A, B, C;
@@ -546,8 +573,9 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
             }
         }
 
-        // MLAS flash attention has no mask input.
-        if (mlasAvailable() && !hasMask(inputs.size()))
+        // MLAS flash attention has no mask input. When flashAttentionEnabled(), flashAttention() below
+        // runs on the core GEMM engine instead.
+        if (mlasAvailable() && !hasMask(inputs.size()) && !flashAttentionEnabled())
         {
             const int B   = (int)batch_size;
             const int H   = (int)num_heads;
@@ -661,6 +689,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
     size_t packed_weight_ofs[3] = {0, 0, 0}, packed_weight_step[3] = {0, 0, 0};
     Mat packed_qkv_mlas;  // used instead of packed_weight when MLAS is available
     size_t packed_qkv_ofs[3] = {0, 0, 0}, packed_qkv_step[3] = {0, 0, 0};
+    EngineGemmB engine_weight[3];  // Q, K, V projections packed for the core GEMM engine (Arm)
     std::vector<unsigned char> flash_scratch;
 
     FastGemmOpt opt;

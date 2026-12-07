@@ -10,6 +10,7 @@
 #include <opencv2/dnn/shape_utils.hpp>
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
+#include "cpu_kernels/gemm_select.hpp"
 
 // OpenVINO backend
 #include "../op_inf_engine.hpp"
@@ -245,8 +246,14 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
             packed_input_B.clear();
             packed_input_B.shrink_to_fit();
             thin_packed_B.clear();
+            engine_B.release();
 
-            if (helper.batch == 1 && B_mat->type() == CV_32F &&
+            if (!blobs.empty() && B_mat->type() == CV_32F && B_mat->isContinuous() && gemmEngineEnabled()) {
+                // One engine pack per stored B slice; rows of B are its last dim.
+                const int ldb = B_mat->size[B_mat->dims - 1];
+                engine_B.pack(B_mat->ptr<const float>(), (size_t)ldb * sizeof(float), helper.N, helper.K, trans_b,
+                              (int)helper.B_batch, (size_t)helper.N * helper.K);
+            } else if (helper.batch == 1 && B_mat->type() == CV_32F &&
                 fastGemmThinEligible(helper.M, helper.N, helper.K)) {
                 thin_packed_B.resize(fastGemmThinPackBSize(helper.N, helper.K));
                 fastGemmThinPackB(helper.N, helper.K,
@@ -299,6 +306,45 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
         weight_umat.release();
         bias_umat.release();
 #endif
+    }
+
+    // Constant B on the core GEMM engine: one tall product when B is shared and A, C are contiguous.
+    void forwardEngine(const float* a, float* y, float gemmBeta)
+    {
+        const int M = helper.M, N = helper.N, K = helper.K;
+        const size_t batch = helper.batch, lda = (size_t)(trans_a ? M : K);
+        bool flat = engine_B.count == 1 && !trans_a && helper.ldc == N;
+        for (size_t i = 0; flat && i < batch; i++)
+            flat = helper.A_offsets[i] == i * M * K && helper.C_offsets[i] == i * M * N;
+        if (flat)
+        {
+            engine_B.gemm(0, a, (size_t)K * sizeof(float), false, y, (size_t)N * sizeof(float),
+                          (int)(batch * M), alpha, gemmBeta, true);
+            return;
+        }
+        if (batch == 1)
+        {
+            const int slice = engine_B.count == 1 ? 0 : (int)(helper.B_offsets[0] / ((size_t)N * K));
+            engine_B.gemm(slice, a + helper.A_offsets[0], lda * sizeof(float), trans_a, y + helper.C_offsets[0],
+                          (size_t)helper.ldc * sizeof(float), M, alpha, gemmBeta, true);
+            return;
+        }
+        // One single-threaded GEMM per (batch item, block of rows), about four tasks per thread.
+        const int chunks = std::max(1, std::min((4 * getNumThreads() + (int)batch - 1) / (int)batch, (M + 31) / 32));
+        const int rows = (M + chunks - 1) / chunks;
+        parallel_for_(Range(0, (int)batch * chunks), [&](const Range& r) {
+            for (int t = r.start; t < r.end; t++)
+            {
+                const size_t i = (size_t)(t / chunks);
+                const int r0 = t % chunks * rows, mr = std::min(rows, M - r0);
+                if (mr <= 0)
+                    continue;
+                const int slice = engine_B.count == 1 ? 0 : (int)(helper.B_offsets[i] / ((size_t)N * K));
+                const float* ai = a + helper.A_offsets[i] + (trans_a ? (size_t)r0 : (size_t)r0 * lda);
+                engine_B.gemm(slice, ai, lda * sizeof(float), trans_a, y + helper.C_offsets[i] + (size_t)r0 * helper.ldc,
+                              (size_t)helper.ldc * sizeof(float), mr, alpha, gemmBeta, false);
+            }
+        }, (double)batch * M * N * K * (1.0 / 65536));
     }
 
     // works like Y = numpy.matmul(A, B)
@@ -397,11 +443,19 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
             return;
         }
 
+        // Constant B packed for the core GEMM engine (Arm): Y holds the unscaled bias, gemm_beta scales it.
+        if (!blobs.empty() && !engine_B.empty()) {
+            forwardEngine(a, y, gemm_beta);
+            fusion.run(Y);
+            return;
+        }
+
         if (blobs.empty()) {
             const auto &B = inputs[1];
             const auto *b = B.ptr<const float>();
             bool done = false;
-            if (mlasAvailable() && !opt.use_rvv && helper.M > 0 && helper.N > 0 && helper.K > 0) {
+            if (mlasAvailable() && !opt.use_rvv && helper.M > 0 && helper.N > 0 && helper.K > 0 &&
+                !gemmUseEngine(helper.M)) {
                 const auto A_shape = shape(A);
                 const auto B_shape = shape(B);
                 const int lda_mem = A_shape.back();
@@ -810,6 +864,7 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
     int real_ndims_C;
 
     std::vector<float> packed_input_B;
+    EngineGemmB engine_B;  // constant B packed for the core GEMM engine (Arm)
     std::vector<float> thin_packed_B;
     Mat broadcast_bias;
 
