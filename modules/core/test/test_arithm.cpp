@@ -5271,9 +5271,9 @@ static Mat makeRowMat(int type, std::initializer_list<T> values)
 }
 
 static std::string inRangeScalarBoundCaseName(
-    const testing::TestParamInfo< testing::tuple<InRangeScalarBoundCase> >& info)
+    const testing::TestParamInfo<InRangeScalarBoundCase>& info)
 {
-    return testing::get<0>(info.param).name;
+    return info.param.name;
 }
 
 static void runInRangeScalarBoundCase(const InRangeScalarBoundCase& c)
@@ -5344,13 +5344,11 @@ static std::vector<InRangeScalarBoundCase> getInRangeFractionalAndWideBoundCases
     };
 }
 
-PARAM_TEST_CASE(Core_InRangeScalarFractionalAndWideBounds, InRangeScalarBoundCase)
-{
-};
+typedef testing::TestWithParam<InRangeScalarBoundCase> Core_InRangeScalarFractionalAndWideBounds;
 
 TEST_P(Core_InRangeScalarFractionalAndWideBounds, accuracy)
 {
-    runInRangeScalarBoundCase(GET_PARAM(0));
+    runInRangeScalarBoundCase(GetParam());
 }
 
 INSTANTIATE_TEST_CASE_P(
@@ -5492,13 +5490,11 @@ static std::vector<InRangeScalarBoundCase> getInRangeMultichannelAnd64BitCases()
     };
 }
 
-PARAM_TEST_CASE(Core_InRangeScalarMultichannelAnd64Bit, InRangeScalarBoundCase)
-{
-};
+typedef testing::TestWithParam<InRangeScalarBoundCase> Core_InRangeScalarMultichannelAnd64Bit;
 
 TEST_P(Core_InRangeScalarMultichannelAnd64Bit, accuracy)
 {
-    runInRangeScalarBoundCase(GET_PARAM(0));
+    runInRangeScalarBoundCase(GetParam());
 }
 
 INSTANTIATE_TEST_CASE_P(
