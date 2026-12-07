@@ -2001,6 +2001,11 @@ TEST_P(Test_ONNX_conformance, Layer_Test)
         default_lInf = std::max(default_lInf, 0.002); // Expected: (normInf) <= (lInf), actual: 0.00195312 vs 0.0001
     }
 
+    // The ONNX reference output is hard-coded to 4 decimals (0.1511 vs the exact 0.15105554).
+    if (name == "test_averagepool_2d_ceil_last_window_starts_on_pad") {
+        default_l1 = std::max(default_l1, 5e-5); // Expected: (normL1) <= (l1), actual: 4.07547e-05 vs 1e-05
+    }
+
     if (backend == DNN_BACKEND_OPENCV)
     {
         if ((target == DNN_TARGET_OPENCL_FP16) && (opencl_fp16_deny_list.find(name) != opencl_fp16_deny_list.end()))
