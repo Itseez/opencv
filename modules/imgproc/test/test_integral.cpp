@@ -94,8 +94,7 @@ TEST_P(Imgproc_Integral_Depths, sum_sqsum_tilted_default_depths)
     const int cn = std::get<1>(GetParam());
     const Size sz = std::get<2>(GetParam());
 
-    RNG rng(42 + depth * 17 + cn);
-    Mat src = makeTestInput(sz, depth, cn, rng);
+    Mat src = makeTestInput(sz, depth, cn, theRNG());
 
     Mat src64, refSum, refSqsum, refTilted;
     src.convertTo(src64, CV_64F);
@@ -202,5 +201,31 @@ TEST_P(Imgproc_Integral_Empty, new_depths)
 
 INSTANTIATE_TEST_CASE_P(Imgproc_Integral, Imgproc_Integral_Empty,
     testing::Values(CV_8S, CV_Bool, CV_16F, CV_16BF, CV_32U, CV_32S, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
+TEST(Imgproc_Integral, bool_noncanonical_raw_buffer)
+{
+    uchar raw[] = { 0, 2, 255, 1 };
+    Mat src(2, 2, CV_Bool, raw);
+
+    Mat sum, sqsum, tilted;
+    cv::integral(src, sum, sqsum, tilted);
+
+    Mat expectedSum = Mat_<int>({3, 3}, {
+        0, 0, 0,
+        0, 0, 1,
+        0, 1, 3});
+    Mat expectedSqsum = Mat_<double>({3, 3}, {
+        0, 0, 0,
+        0, 0, 1,
+        0, 1, 3});
+    Mat expectedTilted = Mat_<int>({3, 3}, {
+        0, 0, 0,
+        0, 0, 1,
+        0, 2, 2});
+
+    EXPECT_EQ(0.0, cv::norm(sum, expectedSum, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(sqsum, expectedSqsum, NORM_INF));
+    EXPECT_EQ(0.0, cv::norm(tilted, expectedTilted, NORM_INF));
+}
 
 }} // namespace

@@ -188,6 +188,14 @@ static bool ipp_integral(
 
 namespace hal {
 
+struct BoolPixel
+{
+    uchar val;
+    operator int() const { return val != 0 ? 1 : 0; }
+    operator float() const { return val != 0 ? 1.f : 0.f; }
+    operator double() const { return val != 0 ? 1.0 : 0.0; }
+};
+
 template<typename T, typename ST, typename QT> static
 void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 QT* sqsum, size_t _sqsumstep, ST* tilted, size_t _tiltedstep,
@@ -394,7 +402,7 @@ void integral(
     if( false ) {}
     DISPATCH_8BIT_INT(CV_8U, uchar);
     DISPATCH_8BIT_INT(CV_8S, schar);
-    DISPATCH_8BIT_INT(CV_Bool, uchar);
+    DISPATCH_8BIT_INT(CV_Bool, BoolPixel);
     else if( depth == CV_16U && sdepth == CV_64F && sqdepth == CV_64F )
         ONE_CALL(ushort, double, double);
     else if( depth == CV_16S && sdepth == CV_64F && sqdepth == CV_64F )
