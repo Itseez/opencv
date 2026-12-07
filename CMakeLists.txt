@@ -86,6 +86,8 @@ include(CheckLanguage)
 # which does not accept the flags detected for another C compiler.
 if(NOT CMAKE_ASM_COMPILER AND NOT DEFINED ENV{ASM} AND NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
+  # With CC="ccache gcc" the real compiler is stored in ARG1.
+  set(CMAKE_ASM_COMPILER_ARG1 "${CMAKE_C_COMPILER_ARG1}")
 endif()
 check_language(ASM)
 if(CMAKE_ASM_COMPILER)
