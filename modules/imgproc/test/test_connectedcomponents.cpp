@@ -234,6 +234,7 @@ TEST(Imgproc_ConnectedComponents, missing_background_pixels)
     EXPECT_EQ(stats.at<int32_t>(0, cv::CC_STAT_WIDTH), 0);
     EXPECT_EQ(stats.at<int32_t>(0, cv::CC_STAT_HEIGHT), 0);
     EXPECT_EQ(stats.at<int32_t>(0, cv::CC_STAT_LEFT), -1);
+    EXPECT_EQ(stats.at<int32_t>(0, cv::CC_STAT_TOP), -1);
     EXPECT_TRUE(std::isnan(centroids.at<double>(0, 0)));
     EXPECT_TRUE(std::isnan(centroids.at<double>(0, 1)));
 }
