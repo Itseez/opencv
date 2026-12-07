@@ -74,6 +74,132 @@ static void
 FillConvexPoly( Mat& img, const Point2l* v, int npts,
                 const void* color, int line_type, int shift );
 
+namespace {
+
+struct SignedMagnitude
+{
+    bool negative;
+    uint64 magnitude;
+};
+
+static SignedMagnitude signedDifference(int64 lhs, int64 rhs)
+{
+    if (lhs >= rhs)
+        return SignedMagnitude{false, (uint64)lhs - (uint64)rhs};
+    return SignedMagnitude{true, (uint64)rhs - (uint64)lhs};
+}
+
+// Computes floor(A * B / C) exactly. The clipping callers guarantee A <= C and C > 0.
+static uint64 mulDivFloor(uint64 A, uint64 B, uint64 C)
+{
+    CV_Assert(C > 0 && A <= C);
+
+    uint64 quotient = 0;
+    uint64 remainder = 0;
+    for (int i = 63; i >= 0; --i)
+    {
+        uint64 doubledRemainder;
+        uint64 carry = 0;
+        if (remainder >= C - remainder)
+        {
+            doubledRemainder = remainder - (C - remainder);
+            carry = 1;
+        }
+        else
+        {
+            doubledRemainder = remainder + remainder;
+        }
+
+        if ((B >> i) & 1)
+        {
+            if (doubledRemainder >= C - A)
+            {
+                doubledRemainder -= C - A;
+                ++carry;
+            }
+            else
+            {
+                doubledRemainder += A;
+            }
+        }
+
+        // The processed prefix grows by one bit each iteration; quotient never exceeds it.
+        quotient = 2 * quotient + carry;
+        remainder = doubledRemainder;
+    }
+    return quotient;
+}
+
+static bool makeNegative(uint64 magnitude, int64& value)
+{
+    const uint64 minMagnitude = (uint64)INT64_MAX + 1;
+    if (magnitude > minMagnitude)
+        return false;
+    value = magnitude == minMagnitude ? INT64_MIN : -(int64)magnitude;
+    return true;
+}
+
+static bool addSignedMagnitude(int64 value, bool deltaNegative, uint64 deltaMagnitude, int64& result)
+{
+    const uint64 minMagnitude = (uint64)INT64_MAX + 1;
+    if (!deltaNegative)
+    {
+        if (value >= 0)
+        {
+            const uint64 room = (uint64)INT64_MAX - (uint64)value;
+            if (deltaMagnitude > room)
+                return false;
+            result = value + (int64)deltaMagnitude;
+            return true;
+        }
+
+        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
+        if (deltaMagnitude < valueMagnitude)
+            return makeNegative(valueMagnitude - deltaMagnitude, result);
+        const uint64 positive = deltaMagnitude - valueMagnitude;
+        if (positive > (uint64)INT64_MAX)
+            return false;
+        result = (int64)positive;
+        return true;
+    }
+
+    if (value <= 0)
+    {
+        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
+        if (deltaMagnitude > minMagnitude - valueMagnitude)
+            return false;
+        return makeNegative(valueMagnitude + deltaMagnitude, result);
+    }
+
+    const uint64 positiveValue = (uint64)value;
+    if (deltaMagnitude <= positiveValue)
+    {
+        result = (int64)(positiveValue - deltaMagnitude);
+        return true;
+    }
+    return makeNegative(deltaMagnitude - positiveValue, result);
+}
+
+static bool addClippedRatio(int64 value, int64 numerator1, int64 numerator0,
+                            int64 numerator2, int64 numerator3,
+                            int64 denominator1, int64 denominator0, int64& result)
+{
+    const SignedMagnitude first = signedDifference(numerator1, numerator0);
+    const SignedMagnitude second = signedDifference(numerator2, numerator3);
+    const SignedMagnitude denominator = signedDifference(denominator1, denominator0);
+
+    // A boundary intersection is between the endpoints, so |numerator1-numerator0|
+    // cannot exceed the corresponding endpoint difference in the denominator.
+    if (denominator.magnitude == 0 || first.magnitude > denominator.magnitude)
+        return false;
+
+    const uint64 magnitude = mulDivFloor(first.magnitude, second.magnitude, denominator.magnitude);
+    const bool negative = first.negative ^ second.negative ^ denominator.negative;
+    return addSignedMagnitude(value, negative, magnitude, result);
+}
+
+} // namespace
+
 /****************************************************************************************\
 *                                   Lines                                                *
 \****************************************************************************************/
@@ -94,13 +220,13 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
 {
     CV_INSTRUMENT_REGION();
 
-    int c1, c2;
-    int64 right = img_size.width-1, bottom = img_size.height-1;
-
     if( img_size.width <= 0 || img_size.height <= 0 )
         return false;
 
-    int64 &x1 = pt1.x, &y1 = pt1.y, &x2 = pt2.x, &y2 = pt2.y;
+    int c1, c2;
+    int64 right = img_size.width-1, bottom = img_size.height-1;
+
+    int64 x1 = pt1.x, y1 = pt1.y, x2 = pt2.x, y2 = pt2.y;
     c1 = (x1 < 0) + (x1 > right) * 2 + (y1 < 0) * 4 + (y1 > bottom) * 8;
     c2 = (x2 < 0) + (x2 > right) * 2 + (y2 < 0) * 4 + (y2 > bottom) * 8;
 
@@ -110,14 +236,20 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
         if( c1 & 12 )
         {
             a = c1 < 8 ? 0 : bottom;
-            x1 += (int64)((double)(a - y1) * (x2 - x1) / (y2 - y1));
+            int64 updated;
+            if (!addClippedRatio(x1, a, y1, x2, x1, y2, y1, updated))
+                return false;
+            x1 = updated;
             y1 = a;
             c1 = (x1 < 0) + (x1 > right) * 2;
         }
         if( c2 & 12 )
         {
             a = c2 < 8 ? 0 : bottom;
-            x2 += (int64)((double)(a - y2) * (x2 - x1) / (y2 - y1));
+            int64 updated;
+            if (!addClippedRatio(x2, a, y2, x2, x1, y2, y1, updated))
+                return false;
+            x2 = updated;
             y2 = a;
             c2 = (x2 < 0) + (x2 > right) * 2;
         }
@@ -126,14 +258,20 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
             if( c1 )
             {
                 a = c1 == 1 ? 0 : right;
-                y1 += (int64)((double)(a - x1) * (y2 - y1) / (x2 - x1));
+                int64 updated;
+                if (!addClippedRatio(y1, a, x1, y2, y1, x2, x1, updated))
+                    return false;
+                y1 = updated;
                 x1 = a;
                 c1 = 0;
             }
             if( c2 )
             {
                 a = c2 == 1 ? 0 : right;
-                y2 += (int64)((double)(a - x2) * (y2 - y1) / (x2 - x1));
+                int64 updated;
+                if (!addClippedRatio(y2, a, x2, y2, y1, x2, x1, updated))
+                    return false;
+                y2 = updated;
                 x2 = a;
                 c2 = 0;
             }
@@ -142,7 +280,13 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
         CV_Assert( (c1 & c2) != 0 || (x1 | y1 | x2 | y2) >= 0 );
     }
 
-    return (c1 | c2) == 0;
+    const bool inside = (c1 | c2) == 0;
+    if (inside)
+    {
+        pt1 = Point2l(x1, y1);
+        pt2 = Point2l(x2, y2);
+    }
+    return inside;
 }
 
 bool clipLine( Rect img_rect, Point& pt1, Point& pt2 )
