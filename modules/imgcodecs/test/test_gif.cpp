@@ -435,6 +435,39 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Gif_extreme_colors,
                         std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER }),
                         std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256 })))); // octree palette
 
+// Without dithering every pixel is mapped to the nearest entry of the fast-mode 3:3:2 palette, so the
+// error per channel must not exceed half of the palette step (255/7/2 = 18 for red and green,
+// 255/3/2 = 42 for blue). The palette entry 0x92 (r:g:b = 4:4:2) is reserved for transparency and
+// pixels that would use it are moved to a neighbouring entry, so they are skipped here.
+TEST(Imgcodecs_Gif, encode_fast_no_dither_uses_nearest_palette_color)
+{
+    Mat src(64, 64, CV_8UC3);
+    theRNG().state = 0x1234;
+    randu(src, 0, 256);
+    std::vector<uchar> buf;
+    const std::vector<int> params = { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER };
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+
+    int checked = 0;
+    for (int y = 0; y < src.rows; y++)
+    {
+        for (int x = 0; x < src.cols; x++)
+        {
+            const Vec3b s = src.at<Vec3b>(y, x);
+            const Vec3b d = dst.at<Vec3b>(y, x);
+            if ((s[2] * 7 + 127) / 255 == 4 && (s[1] * 7 + 127) / 255 == 4 && (s[0] * 3 + 127) / 255 == 2)
+                continue;
+            checked++;
+            EXPECT_LE(std::abs(s[0] - d[0]), 43) << "blue at " << x << "," << y;
+            EXPECT_LE(std::abs(s[1] - d[1]), 19) << "green at " << x << "," << y;
+            EXPECT_LE(std::abs(s[2] - d[2]), 19) << "red at " << x << "," << y;
+        }
+    }
+    EXPECT_GT(checked, src.total() / 2);
+}
+
 // Dithering with fewer than one bit per channel used to divide by zero.
 TEST(Imgcodecs_Gif, encode_low_quality_without_dither_does_not_crash)
 {

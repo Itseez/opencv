@@ -877,6 +877,12 @@ bool GifEncoder::writeHeader(const std::vector<Mat>& img_vec, const int loopCoun
     return true;
 }
 
+// Index of the palette level (0 .. levels, evenly spaced over 0 .. 255) that is nearest to the value.
+// It matches the levels written by getColorTable() and produced by quantizeLevel().
+static inline int nearestLevel(uchar value, int levels) {
+    return (value * levels + 127) / 255;
+}
+
 bool GifEncoder::pixel2code(const Mat &img) {
     if(img.empty()) return false;
     CV_Assert(img.rows == (top + height) && img.cols == (left + width));
@@ -885,9 +891,9 @@ bool GifEncoder::pixel2code(const Mat &img) {
         if (img.type() == CV_8UC3) {
             for (int i = 0; i < height; i++) {
                 for (int j = 0; j < width; j++) {
-                    uchar colorIdx = (img.at<Vec3b>(i, j)[2]       & 0xe0) |
-                                    ((img.at<Vec3b>(i, j)[1] >> 3) & 0x1c) |
-                                    ((img.at<Vec3b>(i, j)[0] >> 6) & 0x03);
+                    uchar colorIdx = (uchar)((nearestLevel(img.at<Vec3b>(i, j)[2], 7) << 5) |
+                                             (nearestLevel(img.at<Vec3b>(i, j)[1], 7) << 2) |
+                                              nearestLevel(img.at<Vec3b>(i, j)[0], 3));
                     if (criticalTransparency && colorIdx == transparentColor) {
                         imgCodeStream[i * width + j] =
                                 transparentColor - 4; // 4 means the minimum color change of green channel
@@ -903,9 +909,9 @@ bool GifEncoder::pixel2code(const Mat &img) {
                         imgCodeStream[i * width + j] = transparentColor;
                         continue;
                     }
-                    uchar colorIdx = (img.at<Vec4b>(i, j)[2]       & 0xe0) |
-                                    ((img.at<Vec4b>(i, j)[1] >> 3) & 0x1c) |
-                                    ((img.at<Vec4b>(i, j)[0] >> 6) & 0x03);
+                    uchar colorIdx = (uchar)((nearestLevel(img.at<Vec4b>(i, j)[2], 7) << 5) |
+                                             (nearestLevel(img.at<Vec4b>(i, j)[1], 7) << 2) |
+                                              nearestLevel(img.at<Vec4b>(i, j)[0], 3));
                     if (criticalTransparency && colorIdx == transparentColor) {
                         imgCodeStream[i * width + j] =
                                 transparentColor - 4; // 4 means the minimum color change of green channel
