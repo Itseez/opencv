@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace opencv_test { namespace {
 
@@ -2924,6 +2925,81 @@ TEST(Core_MinMaxIdx, MatND)
     EXPECT_EQ(4, maxIdx[1]);
     EXPECT_EQ(1, maxIdx[2]);
 }
+
+typedef testing::TestWithParam<int> MinMaxIdxEmptyMask2D;
+
+TEST_P(MinMaxIdxEmptyMask2D, empty_mask)
+{
+    Mat src(4, 5, GetParam(), Scalar(3)), mask(4, 5, CV_8U, Scalar(0));
+    double minVal = -1, maxVal = -1;
+    int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+    cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, mask);
+    EXPECT_EQ(0, minVal);
+    EXPECT_EQ(0, maxVal);
+    EXPECT_EQ(-1, minIdx[0]);
+    EXPECT_EQ(-1, minIdx[1]);
+    EXPECT_EQ(-1, maxIdx[0]);
+    EXPECT_EQ(-1, maxIdx[1]);
+
+    minVal = maxVal = -1;
+    Point minLoc(77, 77), maxLoc(77, 77);
+    cv::minMaxLoc(src, &minVal, &maxVal, &minLoc, &maxLoc, mask);
+    EXPECT_EQ(0, minVal);
+    EXPECT_EQ(0, maxVal);
+    EXPECT_EQ(Point(-1, -1), minLoc);
+    EXPECT_EQ(Point(-1, -1), maxLoc);
+}
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxEmptyMask2D,
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F));
+
+typedef testing::TestWithParam<int> MinMaxIdxEmptyMask3D;
+
+TEST_P(MinMaxIdxEmptyMask3D, empty_mask)
+{
+    // Exercise both RVV helpers on the flattened 3D path.
+    const int sz[3] = {2, 3, 4};
+    Mat src(3, sz, GetParam(), Scalar(3)), mask(3, sz, CV_8U, Scalar(0));
+    Vec3i minIdx(77, 77, 77), maxIdx(77, 77, 77);
+    cv::minMaxIdx(src, NULL, NULL, minIdx.val, maxIdx.val, mask);
+    EXPECT_EQ(Vec3i(-1, -1, -1), minIdx);
+    EXPECT_EQ(Vec3i(-1, -1, -1), maxIdx);
+}
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxEmptyMask3D,
+    testing::Values(CV_8U, CV_32F));
+
+typedef std::pair<int, double> MinMaxTypeLimit;
+typedef testing::TestWithParam<tuple<MinMaxTypeLimit, bool> > MinMaxIdxTypeLimit;
+
+TEST_P(MinMaxIdxTypeLimit, all_values_at_type_limit)
+{
+    const MinMaxTypeLimit& limit = get<0>(GetParam());
+    const bool masked = get<1>(GetParam());
+    Mat src(2, 3, limit.first, Scalar(limit.second));
+    Mat mask(src.size(), CV_8U, Scalar(0));
+    const Point selected(2, 1);
+    mask.at<uchar>(selected) = 255;
+
+    double minVal = 0, maxVal = 0;
+    int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+    cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, masked ? mask : Mat());
+    const Point expected = masked ? selected : Point(0, 0);
+    EXPECT_EQ(limit.second, minVal);
+    EXPECT_EQ(limit.second, maxVal);
+    EXPECT_EQ(expected.y, minIdx[0]);
+    EXPECT_EQ(expected.x, minIdx[1]);
+    EXPECT_EQ(expected.y, maxIdx[0]);
+    EXPECT_EQ(expected.x, maxIdx[1]);
+}
+
+static const double minMaxInf = std::numeric_limits<double>::infinity();
+
+INSTANTIATE_TEST_CASE_P(Core, MinMaxIdxTypeLimit, testing::Combine(
+    testing::Values(MinMaxTypeLimit(CV_32S, INT_MAX), MinMaxTypeLimit(CV_32S, INT_MIN),
+                    MinMaxTypeLimit(CV_32F, minMaxInf), MinMaxTypeLimit(CV_32F, -minMaxInf),
+                    MinMaxTypeLimit(CV_64F, minMaxInf), MinMaxTypeLimit(CV_64F, -minMaxInf)),
+    testing::Bool()));
 
 TEST(Core_Set, regression_11044)
 {

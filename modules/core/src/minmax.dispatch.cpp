@@ -397,6 +397,14 @@ void cv::minMaxIdx(InputArray _src, double* minVal,
         if( maxidx == 0 )
             maxidx = 1;
     }
+    else if (!mask.empty())
+    {
+        // Strict comparisons can leave one index unset when every selected number equals a type limit.
+        if (minidx == 0)
+            minidx = maxidx;
+        else if (maxidx == 0)
+            maxidx = minidx;
+    }
 
     if( minidx == 0 )
         dminval = dmaxval = 0;
