@@ -697,6 +697,16 @@ TEST(Drawing, clipLine_Size2l_extreme_coordinates)
     EXPECT_EQ(Point2l(9, 5), p2);
 }
 
+TEST(Drawing, clipLine_Size2l_rejected_after_partial_clipping)
+{
+    Point2l p1(100, -10);
+    Point2l p2(5, 20);
+
+    EXPECT_FALSE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(69, 0), p1);
+    EXPECT_EQ(Point2l(40, 9), p2);
+}
+
 
 TEST(Drawing, putText_no_garbage)
 {

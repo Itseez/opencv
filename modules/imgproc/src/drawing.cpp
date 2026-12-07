@@ -130,72 +130,44 @@ static uint64 mulDivFloor(uint64 A, uint64 B, uint64 C)
     return quotient;
 }
 
-static bool makeNegative(uint64 magnitude, int64& value)
-{
-    const uint64 minMagnitude = (uint64)INT64_MAX + 1;
-    if (magnitude > minMagnitude)
-        return false;
-    value = magnitude == minMagnitude ? INT64_MIN : -(int64)magnitude;
-    return true;
-}
-
-static bool addSignedMagnitude(int64 value, bool deltaNegative, uint64 deltaMagnitude, int64& result)
-{
-    const uint64 minMagnitude = (uint64)INT64_MAX + 1;
-    if (!deltaNegative)
-    {
-        if (value >= 0)
-        {
-            const uint64 room = (uint64)INT64_MAX - (uint64)value;
-            if (deltaMagnitude > room)
-                return false;
-            result = value + (int64)deltaMagnitude;
-            return true;
-        }
-
-        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
-        if (deltaMagnitude < valueMagnitude)
-            return makeNegative(valueMagnitude - deltaMagnitude, result);
-        const uint64 positive = deltaMagnitude - valueMagnitude;
-        if (positive > (uint64)INT64_MAX)
-            return false;
-        result = (int64)positive;
-        return true;
-    }
-
-    if (value <= 0)
-    {
-        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
-        if (deltaMagnitude > minMagnitude - valueMagnitude)
-            return false;
-        return makeNegative(valueMagnitude + deltaMagnitude, result);
-    }
-
-    const uint64 positiveValue = (uint64)value;
-    if (deltaMagnitude <= positiveValue)
-    {
-        result = (int64)(positiveValue - deltaMagnitude);
-        return true;
-    }
-    return makeNegative(deltaMagnitude - positiveValue, result);
-}
-
-static bool addClippedRatio(int64 value, int64 numerator1, int64 numerator0,
-                            int64 numerator2, int64 numerator3,
-                            int64 denominator1, int64 denominator0, int64& result)
+static int64 addClippedRatio(int64 value, int64 numerator1, int64 numerator0,
+                             int64 numerator2, int64 numerator3,
+                             int64 denominator1, int64 denominator0)
 {
     const SignedMagnitude first = signedDifference(numerator1, numerator0);
     const SignedMagnitude second = signedDifference(numerator2, numerator3);
     const SignedMagnitude denominator = signedDifference(denominator1, denominator0);
 
-    // A boundary intersection is between the endpoints, so |numerator1-numerator0|
-    // cannot exceed the corresponding endpoint difference in the denominator.
-    if (denominator.magnitude == 0 || first.magnitude > denominator.magnitude)
-        return false;
-
+    // The clipping branch guarantees a nonzero denominator and a boundary between
+    // the endpoints, so first.magnitude <= denominator.magnitude. The resulting
+    // coordinate lies on the segment and therefore remains within the int64 range.
     const uint64 magnitude = mulDivFloor(first.magnitude, second.magnitude, denominator.magnitude);
     const bool negative = first.negative ^ second.negative ^ denominator.negative;
-    return addSignedMagnitude(value, negative, magnitude, result);
+    if (!negative)
+    {
+        if (value >= 0)
+            return (int64)((uint64)value + magnitude);
+
+        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
+        if (magnitude >= valueMagnitude)
+            return (int64)(magnitude - valueMagnitude);
+        const uint64 resultMagnitude = valueMagnitude - magnitude;
+        return resultMagnitude == (uint64)INT64_MAX + 1 ? INT64_MIN : -(int64)resultMagnitude;
+    }
+
+    const uint64 minMagnitude = (uint64)INT64_MAX + 1;
+    if (value <= 0)
+    {
+        const uint64 valueMagnitude = (uint64)0 - (uint64)value;
+        const uint64 resultMagnitude = valueMagnitude + magnitude;
+        return resultMagnitude == minMagnitude ? INT64_MIN : -(int64)resultMagnitude;
+    }
+
+    const uint64 valueMagnitude = (uint64)value;
+    if (magnitude <= valueMagnitude)
+        return (int64)(valueMagnitude - magnitude);
+    const uint64 resultMagnitude = magnitude - valueMagnitude;
+    return resultMagnitude == minMagnitude ? INT64_MIN : -(int64)resultMagnitude;
 }
 
 } // namespace
@@ -236,20 +208,14 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
         if( c1 & 12 )
         {
             a = c1 < 8 ? 0 : bottom;
-            int64 updated;
-            if (!addClippedRatio(x1, a, y1, x2, x1, y2, y1, updated))
-                return false;
-            x1 = updated;
+            x1 = addClippedRatio(x1, a, y1, x2, x1, y2, y1);
             y1 = a;
             c1 = (x1 < 0) + (x1 > right) * 2;
         }
         if( c2 & 12 )
         {
             a = c2 < 8 ? 0 : bottom;
-            int64 updated;
-            if (!addClippedRatio(x2, a, y2, x2, x1, y2, y1, updated))
-                return false;
-            x2 = updated;
+            x2 = addClippedRatio(x2, a, y2, x2, x1, y2, y1);
             y2 = a;
             c2 = (x2 < 0) + (x2 > right) * 2;
         }
@@ -258,20 +224,14 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
             if( c1 )
             {
                 a = c1 == 1 ? 0 : right;
-                int64 updated;
-                if (!addClippedRatio(y1, a, x1, y2, y1, x2, x1, updated))
-                    return false;
-                y1 = updated;
+                y1 = addClippedRatio(y1, a, x1, y2, y1, x2, x1);
                 x1 = a;
                 c1 = 0;
             }
             if( c2 )
             {
                 a = c2 == 1 ? 0 : right;
-                int64 updated;
-                if (!addClippedRatio(y2, a, x2, y2, y1, x2, x1, updated))
-                    return false;
-                y2 = updated;
+                y2 = addClippedRatio(y2, a, x2, y2, y1, x2, x1);
                 x2 = a;
                 c2 = 0;
             }
@@ -280,13 +240,9 @@ bool clipLine( Size2l img_size, Point2l& pt1, Point2l& pt2 )
         CV_Assert( (c1 & c2) != 0 || (x1 | y1 | x2 | y2) >= 0 );
     }
 
-    const bool inside = (c1 | c2) == 0;
-    if (inside)
-    {
-        pt1 = Point2l(x1, y1);
-        pt2 = Point2l(x2, y2);
-    }
-    return inside;
+    pt1 = Point2l(x1, y1);
+    pt2 = Point2l(x2, y2);
+    return (c1 | c2) == 0;
 }
 
 bool clipLine( Rect img_rect, Point& pt1, Point& pt2 )
