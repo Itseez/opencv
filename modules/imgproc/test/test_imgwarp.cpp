@@ -1536,19 +1536,6 @@ TEST(Imgproc_Warping, BicubicDoubleMatrixPrecision) {
     cv::Mat dst32;
     cv::warpAffine(src32, dst32, A, cv::Size(8, 8), flags, cv::BORDER_REPLICATE);
     EXPECT_NEAR(dst32.at<float>(1, 1), 302.8125f, 1e-3f);
-    // Same case-2 coefficients as a CV_32F matrix keep the original float
-    // coordinate path, so the cancellation is lost exactly as before this
-    // fix and the mapped coordinate is 0.0, not 2.5. This pins the float
-    // path for CV_32F input: only CV_64F matrices take the double path.
-    cv::Matx23f Af((float)coeffs[1][0], (float)coeffs[1][1], (float)coeffs[1][2], 0.f, 1.f, 0.f);
-    cv::Matx33f Hf((float)coeffs[1][0], (float)coeffs[1][1], (float)coeffs[1][2],
-                   0.f, 1.f, 0.f,
-                   0.f, 0.f, 1.f);
-    cv::Mat dstAffineF, dstPerspectiveF;
-    cv::warpAffine(src, dstAffineF, Af, cv::Size(8, 8), flags, cv::BORDER_REPLICATE);
-    cv::warpPerspective(src, dstPerspectiveF, Hf, cv::Size(8, 8), flags, cv::BORDER_REPLICATE);
-    EXPECT_NEAR(dstAffineF.at<double>(1, 1), 0.0, 1e-9);
-    EXPECT_NEAR(dstPerspectiveF.at<double>(1, 1), 0.0, 1e-9);
 }
 
 TEST(Imgproc_Warping, DISABLED_playground)

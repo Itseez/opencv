@@ -89,8 +89,7 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
 
     CV_Assert(src.type() == dst.type());
     CV_Assert(src.channels() <= MAX_CHANNELS);
-    Matx33f Mdataf(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
-    Matx33d Mdatad(1., 0., 0., 0., 1., 0., 0., 0., 1.);
+    Matx33d Mdata(1., 0., 0., 0., 1., 0., 0., 0., 1.);
 
     if (!M_.empty()) {
         if (!mapx.empty() || !mapy.empty()) {
@@ -98,16 +97,8 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
         }
         CV_Assert(M_.size() == Size(3, 2) || M_.size() == Size(3, 3));
         CV_Assert(M_.type() == CV_32F || M_.type() == CV_64F);
-        // Keep the matrix in the precision the caller passed: the double
-        // coordinate path is only needed for CV_64F matrices, while the
-        // common CV_32F case keeps the original float path.
-        if (M_.type() == CV_32F) {
-            Mat Mcopy(M_.size(), CV_32F, Mdataf.val);
-            M_.convertTo(Mcopy, CV_32F);
-        } else {
-            Mat Mcopy(M_.size(), CV_64F, Mdatad.val);
-            M_.convertTo(Mcopy, CV_64F);
-        }
+        Mat Mcopy(M_.size(), CV_64F, Mdata.val);
+        M_.convertTo(Mcopy, CV_64F);
     } else {
         if (mapx.empty()) {
             CV_Error(Error::StsBadArg, "When M is empty, mapx and/or mapy must be non-empty");
@@ -151,24 +142,18 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
 
         CV_Assert(warping || interleavedmap || planarmap || fixedmap);
 
-        bool useDouble = !M_.empty() && M_.type() == CV_64F;
-        Matx33f Mf = Mdataf;
-        Matx33d Md = Mdatad;
+        Matx33d M = Mdata;
         const uint8_t* borderValBuf = (const uint8_t*)borderValBuf_;
-        float M_xxf = Mf(0, 0), M_yxf = Mf(1, 0), M_zxf = Mf(2, 0);
-        double M_xxd = Md(0, 0), M_yxd = Md(1, 0), M_zxd = Md(2, 0);
+        double M_xx = M(0, 0), M_yx = M(1, 0), M_zx = M(2, 0);
         float xbuf[BLOCK_SIZE], ybuf[BLOCK_SIZE];
         const float* xbufptr = xbuf;
         const float* ybufptr = ybuf;
 
         for (int y = range.start; y < range.end; y++) {
             uint8_t* dstptr = dst.ptr(y);
-            float M_xf = float(y)*Mf(0, 1) + Mf(0, 2);
-            float M_yf = float(y)*Mf(1, 1) + Mf(1, 2);
-            float M_zf = float(y)*Mf(2, 1) + Mf(2, 2);
-            double M_xd = double(y)*Md(0, 1) + Md(0, 2);
-            double M_yd = double(y)*Md(1, 1) + Md(1, 2);
-            double M_zd = double(y)*Md(2, 1) + Md(2, 2);
+            double M_x = double(y)*M(0, 1) + M(0, 2);
+            double M_y = double(y)*M(1, 1) + M(1, 2);
+            double M_z = double(y)*M(2, 1) + M(2, 2);
             const Vec2s* xysptr = fixedmap ? mapx.ptr<Vec2s>(y) : nullptr;
             const ushort* idxptr = fixedmap ? mapy.ptr<ushort>(y) : nullptr;
             const Vec2f* xyfptr = interleavedmap ? mapx.ptr<Vec2f>(y) : nullptr;
@@ -179,34 +164,17 @@ static bool genericWarp(const Mat& src, const Mat& M_, const Mat& mapx, const Ma
             for (int x = 0; x < dstcols; x += BLOCK_SIZE) {
                 int blocksize = std::min(BLOCK_SIZE, dstcols - x);
                 if (warpAffine) {
-                    if (useDouble) {
-                        for (int dx = 0; dx < blocksize; dx++) {
-                            double xf = double(x + dx);
-                            xbuf[dx] = float(M_xd + M_xxd*xf);
-                            ybuf[dx] = float(M_yd + M_yxd*xf);
-                        }
-                    } else {
-                        for (int dx = 0; dx < blocksize; dx++) {
-                            float xf = float(x + dx);
-                            xbuf[dx] = M_xf + M_xxf*xf;
-                            ybuf[dx] = M_yf + M_yxf*xf;
-                        }
+                    for (int dx = 0; dx < blocksize; dx++) {
+                        double xf = double(x + dx);
+                        xbuf[dx] = float(M_x + M_xx*xf);
+                        ybuf[dx] = float(M_y + M_yx*xf);
                     }
                 } else if (warpPerspective) {
-                    if (useDouble) {
-                        for (int dx = 0; dx < blocksize; dx++) {
-                            double xf = double(x + dx);
-                            double invz = 1./(M_zd + M_zxd*xf);
-                            xbuf[dx] = float((M_xd + M_xxd*xf)*invz);
-                            ybuf[dx] = float((M_yd + M_yxd*xf)*invz);
-                        }
-                    } else {
-                        for (int dx = 0; dx < blocksize; dx++) {
-                            double xf = double(x + dx);
-                            double invz = 1./(M_zf + M_zxf*xf);
-                            xbuf[dx] = float((M_xf + M_xxf*xf)*invz);
-                            ybuf[dx] = float((M_yf + M_yxf*xf)*invz);
-                        }
+                    for (int dx = 0; dx < blocksize; dx++) {
+                        double xf = double(x + dx);
+                        double invz = 1./(M_z + M_zx*xf);
+                        xbuf[dx] = float((M_x + M_xx*xf)*invz);
+                        ybuf[dx] = float((M_y + M_yx*xf)*invz);
                     }
                 } else if (fixedmap) {
                     for (int dx = 0; dx < blocksize; dx++) {
@@ -2690,18 +2658,7 @@ void cv::warpAffine( InputArray _src, OutputArray _dst,
         M[2] = b1; M[5] = b2;
     }
 
-    // Pass the matrix to genericWarp in the precision the caller gave:
-    // warpAffine/warpPerspective work in double internally (inversion
-    // above), but a CV_32F input matrix keeps the float coordinate path
-    // there, and only a CV_64F matrix takes the double path.
-    Mat matM32f;
-    const Mat* matMwarp = &matM;
-    if (M0.type() == CV_32F) {
-        matM.convertTo(matM32f, CV_32F);
-        matMwarp = &matM32f;
-    }
-
-    if (genericWarp(src, *matMwarp, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
+    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;
     }
 
@@ -3260,16 +3217,7 @@ void cv::warpPerspective( InputArray _src, OutputArray _dst, InputArray _M0,
     if( !(flags & WARP_INVERSE_MAP) )
         invert(matM, matM);
 
-    // See warpAffine above: keep the caller's matrix precision so a
-    // CV_32F matrix keeps the float coordinate path in genericWarp.
-    Mat matM32f;
-    const Mat* matMwarp = &matM;
-    if (M0.type() == CV_32F) {
-        matM.convertTo(matM32f, CV_32F);
-        matMwarp = &matM32f;
-    }
-
-    if (genericWarp(src, *matMwarp, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
+    if (genericWarp(src, matM, Mat(), Mat(), dst, interpolation, borderType, borderValue, false)) {
         return;
     }
 
