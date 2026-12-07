@@ -1492,4 +1492,24 @@ TEST(Drawing, drawContours_hierarchy_sibling_loop)
     EXPECT_THROW(drawContours(img, contours, -1, Scalar(255), 1, LINE_8, hierarchy, 2), cv::Exception);
 }
 
+TEST(Drawing, drawContours_hierarchy_child_index_zero)
+{
+    const std::vector<std::vector<Point>> contours = {
+        {{4,4}, {8,4}, {8,8}, {4,8}},       // child, index 0
+        {{1,1}, {11,1}, {11,11}, {1,11}}    // parent, index 1
+    };
+
+    const std::vector<Vec4i> hierarchy = {
+        {-1, -1, -1, 1},
+        {-1, -1,  0, -1}
+    };
+
+    Mat image = Mat::zeros(13, 13, CV_8UC1);
+
+    drawContours(image, contours, 1, Scalar(255), 1, LINE_8, hierarchy, 1);
+
+    EXPECT_EQ(255, image.at<uchar>(1, 6));
+    EXPECT_EQ(255, image.at<uchar>(4, 6));
+}
+
 }} // namespace
