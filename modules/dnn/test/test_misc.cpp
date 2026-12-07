@@ -1093,4 +1093,12 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Test_two_inputs, Combine(
     dnnBackendsAndTargets()
 ));
 
+#if defined(__aarch64__) || defined(__arm64__)
+TEST(Net, cpu_fp16_target_on_aarch64)
+{
+    const std::vector<Target> targets = getAvailableTargets(DNN_BACKEND_OPENCV);
+    EXPECT_NE(targets.end(), std::find(targets.begin(), targets.end(), DNN_TARGET_CPU_FP16));
+}
+#endif
+
 }} // namespace
