@@ -130,7 +130,69 @@ TEST(Features2d_AKAZE, ocl_rejects_invalid_class_id)
 #endif
 }
 
-TEST(Features2d_AKAZE, ocl_matches_cpu_at_tie_sizes_and_half_pixels)
+typedef testing::TestWithParam<testing::tuple<float, float> > Features2d_AKAZE_OclTieRounding;
+
+static std::string akazeOclTieRoundingName(
+    const testing::TestParamInfo<Features2d_AKAZE_OclTieRounding::ParamType>& info)
+{
+    const int off100 = cvRound(testing::get<0>(info.param) * 100.0f);
+    const int sz = cvRound(testing::get<1>(info.param));
+    std::ostringstream oss;
+    oss << "off_" << (off100 / 100);
+    const int frac = off100 % 100;
+    if (frac != 0)
+        oss << '_' << (frac % 10 == 0 ? frac / 10 : frac);
+    oss << "_sz_" << sz;
+    return oss.str();
+}
+
+TEST_P(Features2d_AKAZE_OclTieRounding, ocl_matches_cpu_at_tie_sizes_and_half_pixels)
+{
+#if defined(_M_IX86) || defined(__i386__)
+    throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
+#else
+    requireDiscreteOpenCL();
+    const float off = testing::get<0>(GetParam());
+    const float sz = testing::get<1>(GetParam());
+
+    Mat img = makeSyntheticFeatureImage(theRNG());
+    UMat uimg;
+    img.copyTo(uimg);
+
+    Ptr<AKAZE> akaze = AKAZE::create(AKAZE::DESCRIPTOR_MLDB_UPRIGHT);
+
+    vector<KeyPoint> kpsCpu, kpsOcl;
+    // Include a near-border point (11.5 - 12 -> sample -0.5) and interior grid points in octave 0
+    kpsCpu.push_back(KeyPoint(11.0f + off, 11.0f + off, sz, 0.0f, 1.0f, 0, 2));
+    for (int y = 60; y <= 200; y += 35)
+        for (int x = 60; x <= 270; x += 35)
+            kpsCpu.push_back(KeyPoint((float)x + off, (float)y + off, sz, 0.0f, 1.0f, 0, 2));
+    kpsOcl = kpsCpu;
+
+    Mat descCpu;
+    UMat descOclU;
+    {
+        UseOpenCLGuard guard(false);
+        akaze->compute(img, kpsCpu, descCpu);
+    }
+    {
+        UseOpenCLGuard guard(true);
+        akaze->compute(uimg, kpsOcl, descOclU);
+    }
+    Mat descOcl = descOclU.getMat(ACCESS_READ);
+    ASSERT_EQ(descCpu.size(), descOcl.size());
+    EXPECT_EQ(0.0, cvtest::norm(descCpu, descOcl, NORM_HAMMING))
+        << "off=" << off << " sz=" << sz;
+#endif
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_AKAZE_OclTieRounding,
+    testing::Combine(
+        testing::Values(0.0f, 0.25f, 0.5f),
+        testing::Values(4.0f, 5.0f, 6.0f, 7.0f, 9.0f, 11.0f, 13.0f)),
+    akazeOclTieRoundingName);
+
+TEST(Features2d_AKAZE, ocl_rounds_octave1_tie_scale_to_even)
 {
 #if defined(_M_IX86) || defined(__i386__)
     throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
@@ -141,37 +203,6 @@ TEST(Features2d_AKAZE, ocl_matches_cpu_at_tie_sizes_and_half_pixels)
     img.copyTo(uimg);
 
     Ptr<AKAZE> akaze = AKAZE::create(AKAZE::DESCRIPTOR_MLDB_UPRIGHT);
-
-    const float offsets[3] = { 0.0f, 0.25f, 0.5f };
-    const float sizes[7] = { 4.0f, 5.0f, 6.0f, 7.0f, 9.0f, 11.0f, 13.0f };
-    for (float off : offsets)
-    {
-        for (float sz : sizes)
-        {
-            vector<KeyPoint> kpsCpu, kpsOcl;
-            // Include a near-border point (11.5 - 12 -> sample -0.5) and interior grid points in octave 0
-            kpsCpu.push_back(KeyPoint(11.0f + off, 11.0f + off, sz, 0.0f, 1.0f, 0, 2));
-            for (int y = 60; y <= 200; y += 35)
-                for (int x = 60; x <= 270; x += 35)
-                    kpsCpu.push_back(KeyPoint((float)x + off, (float)y + off, sz, 0.0f, 1.0f, 0, 2));
-            kpsOcl = kpsCpu;
-
-            Mat descCpu;
-            UMat descOclU;
-            {
-                UseOpenCLGuard guard(false);
-                akaze->compute(img, kpsCpu, descCpu);
-            }
-            {
-                UseOpenCLGuard guard(true);
-                akaze->compute(uimg, kpsOcl, descOclU);
-            }
-            Mat descOcl = descOclU.getMat(ACCESS_READ);
-            ASSERT_EQ(descCpu.size(), descOcl.size());
-            EXPECT_EQ(0.0, cvtest::norm(descCpu, descOcl, NORM_HAMMING))
-                << "off=" << off << " sz=" << sz;
-        }
-    }
 
     // Octave 1 (octave_ratio = 2, class_id = 4): size 10 gives scale_f = 2.5 -> even scale 2
     vector<KeyPoint> kpsLo, kpsTie, kpsHi;
