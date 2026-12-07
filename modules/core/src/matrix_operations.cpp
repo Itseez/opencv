@@ -702,8 +702,13 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
 
     if (op == REDUCE_AVG)
     {
-        if (sdepth < CV_32S && ddepth < CV_32S)
-            ddepth = CV_32S;
+        // Same accumulator choice as the CPU path, so it does not depend on dst being a UMat.
+        if (ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
+            ddepth == CV_16S || ddepth == CV_32S)
+            ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
+        // Unlike the CPU, a CV_64F accumulator is not always available here.
+        if (ddepth == CV_64F && !doubleSupport)
+            return false;
     }
 
     const char * const ops[5] = { "OCL_CV_REDUCE_SUM", "OCL_CV_REDUCE_AVG",
@@ -852,11 +857,8 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     {
         op = REDUCE_SUM;
         // An average is summed before it is divided, so an integer destination is accumulated
-        // in a wider depth. The destinations are listed, not compared: CV_Bool, CV_64U, CV_64S
-        // and CV_32U sit above CV_32S in the enum. The 8-bit sources keep CV_32S; the wider ones
-        // have no CV_32S kernel, so they take CV_64F. The CV_32S path is not overflow-proof:
-        // reduceR_/reduceC_ take the accumulator from Op::rtype, so it sums in int. #31255
-        // widened that accumulator for the CV_32F and CV_64F destinations only.
+        // wider. Destinations are listed, not compared: CV_Bool, CV_64U, CV_64S and CV_32U sit
+        // above CV_32S in the enum.
         if( ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
             ddepth == CV_16S || ddepth == CV_32S )
             ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
