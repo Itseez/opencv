@@ -12,7 +12,7 @@
 #ifdef HAVE_HIP
 
 #define CV_ACCEL_GPU_HIP
-#include "gpu/gpu_backend.impl.hpp"
+#include "gpu/backend.impl.hpp"
 
 namespace cv { namespace accel { namespace hip_impl {
 

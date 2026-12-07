@@ -1213,6 +1213,88 @@ TEST_P(Core_Accel_GPU, two_threads)
     }
 }
 
+//! gives @p backend its own tuning back when it goes out of scope
+struct GpuTuningReset
+{
+    explicit GpuTuningReset(const String& backend) : backend_(backend) {}
+    ~GpuTuningReset() { accel::setTuning(backend_, String()); }
+    String backend_;
+};
+
+//! the largest difference reduce may show from the CPU: none for extremes, float rounding of sums in another order
+double reduceTolerance(const Mat& expected, int op)
+{
+    return op == REDUCE_MAX || op == REDUCE_MIN ? 0 : 1e-5 * std::max(1., cvtest::norm(expected, NORM_INF));
+}
+
+TEST_P(Core_Accel_GPU, reduce_matches_cpu_with_both_algorithms)
+{
+    const accel::Device d = gpuDevice(GetParam());
+    GpuTuningReset reset(d.backend());
+    const char* algorithms[] = { "reduceToRow:algo=thread;reduceToColumn:algo=thread",
+                                 "reduceToRow:algo=block,block=128x1;reduceToColumn:algo=block,block=128x1",
+                                 "reduceToRow:algo=block,block=1x1;reduceToColumn:algo=block,block=1x1", "" };
+    const int ops[] = { REDUCE_SUM, REDUCE_AVG, REDUCE_MAX, REDUCE_MIN, REDUCE_SUM2 };
+    for (const char* algorithm : algorithms)
+    {
+        accel::setTuning(d.backend(), algorithm);
+        for (int cn = 1; cn <= 4; cn++)
+            for (int dim = 0; dim < 2; dim++)
+                for (int op : ops)
+                {
+                    const Mat src = randomMat(Size(131, 97), CV_32FC(cn));
+                    UMat dst;
+                    cv::reduce(src.upload(d), dst, dim, op, CV_32F);
+                    EXPECT_EQ(d, accel::getDevice(dst));
+                    EXPECT_TRUE(writtenByDevice(dst));
+                    Mat expected;
+                    cv::reduce(src, expected, dim, op, CV_32F);
+                    EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), reduceTolerance(expected, op))
+                        << algorithm << " cn " << cn << " dim " << dim << " op " << op;
+                }
+    }
+}
+
+TEST_P(Core_Accel_GPU, reduce_falls_back_and_checks_its_tuning)
+{
+    const accel::Device d = gpuDevice(GetParam());
+    GpuTuningReset reset(d.backend());
+    const Mat src8 = randomMat(Size(40, 30), CV_8UC1), src = randomMat(Size(40, 30), CV_32FC1);
+    UMat dst;
+    cv::reduce(src8.upload(d), dst, 0, REDUCE_SUM, CV_32S);    // no kernel for 8U: the CPU writes the device's output
+    EXPECT_EQ(d, accel::getDevice(dst));
+    Mat expected;
+    cv::reduce(src8, expected, 0, REDUCE_SUM, CV_32S);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+    // the block algorithm combines in a tree: a block that is not a power of two is refused where it is used
+    accel::setTuning(d.backend(), "reduceToColumn:algo=block,block=96x1");
+    EXPECT_THROW(cv::reduce(src.upload(d), dst, 1, REDUCE_SUM, CV_32F), cv::Exception);
+    EXPECT_THROW(accel::setTuning(d.backend(), "reduceToRow:algo=tree"), cv::Exception);
+    EXPECT_THROW(accel::setTuning(d.backend(), "reduceToRow:algo=2"), cv::Exception);
+}
+
+TEST_P(Core_Accel_GPU, heuristic_keeps_reduce_results)
+{
+    // the heuristic tunes the block, never the algorithm, so a sum into a row keeps the CPU's order and results
+    const accel::Device d = gpuDevice(GetParam());
+    accel::setSelectionPolicy(d.backend(), "heuristic", "trust=all");
+    for (int cn : { 1, 4 })
+        for (Size sz : { Size(131, 97), Size(1280, 720), Size(7, 3000) })
+        {
+            const Mat src = randomMat(sz, CV_32FC(cn));
+            UMat dst;
+            cv::reduce(src.upload(d), dst, 0, REDUCE_SUM, CV_32F);
+            EXPECT_TRUE(writtenByDevice(dst));
+            Mat expected;
+            cv::reduce(src, expected, 0, REDUCE_SUM, CV_32F);
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF)) << sz << " cn " << cn;
+            cv::reduce(src.upload(d), dst, 1, REDUCE_SUM, CV_32F);
+            cv::reduce(src, expected, 1, REDUCE_SUM, CV_32F);
+            EXPECT_LE(cvtest::norm(expected, toHost(dst), NORM_INF), reduceTolerance(expected, REDUCE_SUM)) << sz;
+        }
+    accel::setSelectionPolicy(d.backend(), "default");
+}
+
 #ifdef HAVE_CUDA
 INSTANTIATE_TEST_CASE_P(CUDA, Core_Accel_GPU, testing::Values(std::string("cuda")));
 #endif

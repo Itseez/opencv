@@ -5,6 +5,7 @@
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
 #include "opencl_kernels_core.hpp"
+#include "opencv2/core/private/accel_backend.hpp"
 
 #define IPP_DISABLE_REDUCE 1
 #define IPP_DISABLE_SORT   0
@@ -811,6 +812,10 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     CV_Assert( op == REDUCE_SUM || op == REDUCE_MAX ||
                op == REDUCE_MIN || op == REDUCE_AVG ||
                op == REDUCE_SUM2);
+
+    CV_ACCEL_RUN(_src.isUMat() && (dim == 0 || dim == 1),
+                 accel::run(&accel::CoreOps::reduce, "core", _src, _dst,
+                            dim == 0 ? Size(_src.cols(), 1) : Size(1, _src.rows()), dtype, dim, op))
 
     CV_OCL_RUN(_dst.isUMat(),
                ocl_reduce(_src, _dst, dim, op, op0, stype, dtype))

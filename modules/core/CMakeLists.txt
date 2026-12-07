@@ -113,6 +113,10 @@ endif()
 if(ITT_INCLUDE_DIRS)
   ocv_module_include_directories(${ITT_INCLUDE_DIRS})
 endif()
+if(HAVE_CUDA OR HAVE_HIP)
+  # the GPU backends of the non-CPU HAL (src/accel/gpu/) take their kernels and operations from non_cpu_hal/gpu/
+  ocv_module_include_directories("${OpenCV_SOURCE_DIR}/non_cpu_hal")
+endif()
 if(HAVE_POSIX_MEMALIGN)
   ocv_append_source_file_compile_definitions(${CMAKE_CURRENT_SOURCE_DIR}/src/alloc.cpp "HAVE_POSIX_MEMALIGN=1")
 endif()
@@ -195,8 +199,9 @@ ocv_target_link_libraries(${the_module} PRIVATE
 )
 
 if(HAVE_HIP)
-  # the HIP backend of the non-CPU HAL: the kernels are HIP, backend_hip.cpp is plain C++
-  target_sources(${the_module} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/hip/accel_kernels.hip")
+  # the HIP backend of the non-CPU HAL: the kernels are HIP, a translation unit per family; backend_hip.cpp is plain C++
+  file(GLOB accel_hip_sources "${CMAKE_CURRENT_LIST_DIR}/src/hip/*.hip")
+  target_sources(${the_module} PRIVATE ${accel_hip_sources})
   # the precompiled header would force-include precomp.hpp, and with it CUDA's runtime headers
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/accel/backend_hip.cpp"
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
