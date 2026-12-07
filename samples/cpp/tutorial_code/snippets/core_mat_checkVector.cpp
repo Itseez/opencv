@@ -37,6 +37,10 @@ int main()
     n = mat.checkVector(5); // the 5 columns are considered as 1 element
     CV_Assert(n == 3);
     //! [example-3d]
+    mat.create(5, 2, CV_32FC1);
+    cv::Mat roi = mat.col(0);
+    CV_Assert(roi.checkVector(1) == -1);
+    CV_Assert(roi.checkVector(1, -1, false) == 5);
 
     return 0;
 }
