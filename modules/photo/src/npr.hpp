@@ -220,7 +220,7 @@ void Domain_Filter::compute_boxfilter(Mat &output, Mat &hz, Mat &psketch, float 
                     break;
                 }
             }
-            for(int j=0;j<w;j++)
+            for(int j=0;j<=w;j++)
             {
                 if(domain_row_buf[j] > upper_pos_row[0])
                 {
@@ -277,40 +277,31 @@ void Domain_Filter::compute_NCfilter(Mat &output, Mat &hz, Mat &psketch, float r
 
     compute_boxfilter(output,hz,psketch,radius);
 
-    Mat box_filter = Mat::zeros(h,w+1,CV_32FC3);
+    parallel_for_(Range(0, h), [&](const Range& range) {
+        std::vector<float> box_row((w+1)*channel, 0.0f);
 
-    for(int i = 0; i < h; i++)
-    {
-        const float* outRow = output.ptr<float>(i);
-        float* bfRow = box_filter.ptr<float>(i);
-        bfRow[1*channel+0] = outRow[0*channel+0];
-        bfRow[1*channel+1] = outRow[0*channel+1];
-        bfRow[1*channel+2] = outRow[0*channel+2];
-        for(int j = 2; j < w+1; j++)
-            for(int c=0;c<channel;c++)
-                bfRow[j*channel+c] = outRow[(j-1)*channel+c] + bfRow[(j-1)*channel+c];
-    }
-
-    Mat final = Mat::zeros(h,w,CV_32FC3);
-
-    // Compute the box filter using a summed area table.
-    for(int i=0;i<h;i++)
-    {
-        const float* liRow = lower_idx.ptr<float>(i);
-        const float* uiRow = upper_idx.ptr<float>(i);
-        const float* bfRow = box_filter.ptr<float>(i);
-        float* finRow = final.ptr<float>(i);
-        for(int j=0;j<w;j++)
+        for(int i = range.start; i < range.end; i++)
         {
-            const int q = (int) uiRow[j] - 1;
-            const int q1 = (int) liRow[j] - 1;
-            const float denom = uiRow[j] - liRow[j];
-            for(int c=0;c<channel;c++)
-                finRow[j*channel+c] = (bfRow[q*channel+c] - bfRow[q1*channel+c]) / denom;
-        }
-    }
+            float* outRow = output.ptr<float>(i);
+            const float* liRow = lower_idx.ptr<float>(i);
+            const float* uiRow = upper_idx.ptr<float>(i);
 
-    final.copyTo(output);
+            for(int c=0;c<channel;c++)
+                box_row[channel+c] = outRow[c];
+            for(int j = 2; j < w+1; j++)
+                for(int c=0;c<channel;c++)
+                    box_row[j*channel+c] = outRow[(j-1)*channel+c] + box_row[(j-1)*channel+c];
+
+            for(int j=0;j<w;j++)
+            {
+                const int q = (int) uiRow[j] - 1;
+                const int q1 = (int) liRow[j] - 1;
+                const float denom = uiRow[j] - liRow[j];
+                for(int c=0;c<channel;c++)
+                    outRow[j*channel+c] = (box_row[q*channel+c] - box_row[q1*channel+c]) / denom;
+            }
+        }
+    });
 }
 
 void Domain_Filter::init(const Mat &img, int flags, float sigma_s, float sigma_r)
