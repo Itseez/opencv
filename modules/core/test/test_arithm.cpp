@@ -5816,4 +5816,29 @@ TEST(SanityTest, MinMat) {
   cv::min(cv::Mat(a), cv::Mat(b), roi_dst(cv::Rect(0, 0, 2, 2)));
   EXPECT_EQ(roi_dst.at<uchar>(0, 0), 10);
 }
+
+#if defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__) || defined(__LP64__)
+TEST(Core_Add, regression_30942_large_multichannel_no_int_overflow)
+{
+    applyTestTag(CV_TEST_TAG_MEMORY_6GB);
+    // 2-D multi-channel Mat whose total channel count exceeds INT_MAX (50432 * 25344 * 3 > INT_MAX)
+    {
+        Mat m(25344, 50432, CV_8UC3, Scalar::all(20));
+        cv::add(m, m, m);
+        EXPECT_EQ(Vec3b(40, 40, 40), m.at<Vec3b>(0, 0));
+        EXPECT_EQ(Vec3b(40, 40, 40), m.at<Vec3b>(25343, 50431));
+    }
+
+    // 1-D multi-channel Mat exercising fastSameShape() fallback when total * channels > INT_MAX
+    {
+        int n = 800000000;
+        Mat m1d(1, &n, CV_8UC3, Scalar::all(20));
+        cv::add(m1d, m1d, m1d);
+        const uchar* p = m1d.ptr<uchar>();
+        EXPECT_EQ(40, p[0]);
+        EXPECT_EQ(40, p[(size_t)n * 3 - 1]);
+    }
+}
+#endif
+
 }} // namespace

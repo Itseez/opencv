@@ -101,7 +101,8 @@ static ChMode decideChannelMode(const Mat* const* arrays, int K)
         int b = a.dims > 0 ? a.size[a.dims - 1] : 1;   // 0-dim scalar has no spatial back (=1)
         if (back < 0) back = b; else if (b != back) sameBack = false;
     }
-    return (allMulti && sameBack) ? CH_FOLD : CH_DIM;    // fold only if no channel broadcast
+    // Keep channels as a separate axis if folding them would overflow int extent.
+    return (allMulti && sameBack && (long long)back * N <= INT_MAX) ? CH_FOLD : CH_DIM;    // fold only if no channel broadcast
 }
 
 // numpy-style broadcast of several right-aligned shapes.
@@ -158,7 +159,8 @@ static int collapseDims(MatStep* S, MatShape* H, int K, MatShape& D)
             scalar  = scalar  && curScalar;
             consist = consist && (curScalar == prevScalar);
         }
-        if (contig && (consist || scalar))
+        // Tile extents are int. Keep two axes when their product does not fit.
+        if (contig && (consist || scalar) && (long long)D[j] * D[i] <= INT_MAX)
         {
             for (int k = 0; k < K; k++) H[k][j] *= H[k][i];
             D[j] *= D[i];
@@ -216,7 +218,7 @@ static bool fastSameShape(const Mat* const* arrays, int K, bool expandChannels,
         for (int i = 0; i < rdims; i++) if (a.size[i] != R.size[i]) return false;
     }
     const long long total = (long long)R.total() * rcn;   // channels folded into the 1D run
-    CV_Assert(total <= (long long)INT_MAX);
+    if (total > (long long)INT_MAX) { return false; }
     for (int k = 0; k < K; k++)
     {
         const Mat& a = *arrays[k];
@@ -284,6 +286,7 @@ void BroadcastOp::run(const Mat* const* arrays, int narrays,
     const int hAxis = (m >= 2) ? m - 2 : -1;
     const int W   = D[wAxis];
     const int Hgt = (hAxis >= 0) ? D[hAxis] : 1;
+    if (W == 0 || Hgt == 0) return;
     const int nOuter = (hAxis >= 0) ? m - 2 : m - 1;   // outer ("plane") axes = [0 .. nOuter)
     long long nplanes = 1;
     for (int d = 0; d < nOuter; d++) nplanes *= D[d];
@@ -305,13 +308,13 @@ void BroadcastOp::run(const Mat* const* arrays, int narrays,
     int tw = W, th = Hgt;
 
     auto ntilesOf = [&](int tw_, int th_) {
-        long long nw = (W + tw_ - 1) / tw_, nh = (Hgt + th_ - 1) / th_;
+        long long nw = cv::divUp(W, tw_), nh = cv::divUp(Hgt, th_);
         return nplanes * nh * nw;
     };
     long long ntiles = ntilesOf(tw, th);
     while (ntiles < wantTiles && th > 1)               // split height for parallelism
     {
-        th = (th + 1) / 2;
+        th = cv::divUp(th, 2);
         ntiles = ntilesOf(tw, th);
     }
     while (ntiles < wantTiles && tw > G)               // then split width
@@ -322,8 +325,8 @@ void BroadcastOp::run(const Mat* const* arrays, int narrays,
     }
     CV_Assert(ntiles <= (long long)INT_MAX);
 
-    const int ntilesW = (W + tw - 1) / tw;
-    const int ntilesH = (Hgt + th - 1) / th;
+    const int ntilesW = cv::divUp(W, tw);
+    const int ntilesH = cv::divUp(Hgt, th);
 
     // ---- 7. execution; decode tile index -> per-operand slices. stepx/stepy are the same for
     //         every tile, so they are set ONCE; only the per-tile base pointer is recomputed. ----
