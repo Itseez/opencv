@@ -177,6 +177,56 @@ TEST(DenseOpticalFlow_DIS, InvalidImgSize_CoarsestLevelLessThanFinestLevel)
     ASSERT_EQ(flow.cols, mat_size);
 }
 
+// https://github.com/opencv/opencv/issues/31380
+typedef testing::TestWithParam<Size> DenseOpticalFlow_DIS_ThinImages;
+TEST_P(DenseOpticalFlow_DIS_ThinImages, SmallImageFallbackClamped)
+{
+    const Size sz = GetParam();
+    const Mat M = (Mat_<double>(2, 3) << 1, 0, 1.0, 0, 1, 0.0);
+    Mat frame1(sz, CV_8UC1), frame2, flow;
+    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+    warpAffine(frame1, frame2, M, frame1.size(), INTER_LINEAR, BORDER_REPLICATE);
+
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+    EXPECT_EQ(sz, flow.size());
+    EXPECT_EQ(CV_32FC2, flow.type());
+    EXPECT_TRUE(checkRange(flow));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, DenseOpticalFlow_DIS_ThinImages,
+                        testing::Values(Size(64, 12), Size(200, 10), Size(200, 12),
+                                        Size(800, 8), Size(800, 12), Size(800, 16), Size(12, 200)));
+
+TEST(DenseOpticalFlow_DIS, ThinImages_EdgeCases)
+{
+    // finest_scale=3 fallback must not select patch_size=12 when min_side < 12
+    {
+        Mat frame1(8, 200, CV_8UC1), frame2(8, 200, CV_8UC1), flow;
+        theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
+        theRNG().fill(frame2, RNG::UNIFORM, 0, 256);
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_FAST);
+        dis->setFinestScale(3);
+        ASSERT_NO_THROW(dis->calc(frame1, frame2, flow));
+        EXPECT_EQ(Size(200, 8), flow.size());
+    }
+
+    // Short side smaller than patch_size (6 < 8) must fail cleanly instead of reading out of bounds
+    {
+        Mat frame1(6, 800, CV_8UC1, Scalar(42)), frame2(6, 800, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
+
+    // Even if initial patch_size=4, fallback raises patch_size to 8 and must reject height < 8
+    {
+        Mat frame1(6, 200, CV_8UC1, Scalar(42)), frame2(6, 200, CV_8UC1, Scalar(42)), flow;
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+        dis->setPatchSize(4);
+        ASSERT_THROW(dis->calc(frame1, frame2, flow), cv::Exception);
+    }
+}
+
 TEST(DenseOpticalFlow_VariationalRefinement, ReferenceAccuracy)
 {
     Mat frame1, frame2, GT;
