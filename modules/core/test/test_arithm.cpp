@@ -5816,4 +5816,28 @@ TEST(SanityTest, MinMat) {
   cv::min(cv::Mat(a), cv::Mat(b), roi_dst(cv::Rect(0, 0, 2, 2)));
   EXPECT_EQ(roi_dst.at<uchar>(0, 0), 10);
 }
+
+// scaleAdd forwards every depth but CV_32F/CV_64F to addWeighted, which used to report the
+// CV_Bool refusal under its own name. The other depths are left to Core_ScaleAdd above, which
+// value-checks them; CV_Bool is not in its type mask, so this is the only coverage of the guard.
+TEST(Core_ScaleAdd, bool_reports_its_own_name)
+{
+    Mat src1(4, 5, CV_MAKETYPE(CV_Bool, 1), Scalar::all(1));
+    Mat src2(4, 5, CV_MAKETYPE(CV_Bool, 1), Scalar::all(1));
+    Mat dst;
+
+    bool threw = false;
+    std::string msg;
+    int code = 0;
+    try { cv::scaleAdd(src1, 2.0, src2, dst); }
+    catch (const cv::Exception& e) { threw = true; msg = e.msg; code = e.code; }
+
+    ASSERT_TRUE(threw) << "scaleAdd silently accepted CV_Bool";
+    EXPECT_EQ(Error::StsNotImplemented, code);
+    // The message must name the function the caller actually called, not addWeighted, whose
+    // alpha/beta parameters the caller never supplied.
+    EXPECT_NE(std::string::npos, msg.find("scaleAdd")) << msg;
+    EXPECT_EQ(std::string::npos, msg.find("addWeighted")) << msg;
+}
+
 }} // namespace

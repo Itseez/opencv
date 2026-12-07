@@ -415,6 +415,8 @@ The function can also be emulated with a matrix expression, for example:
     ...
     A.row(0) = A.row(1)*2 + A.row(2);
 @endcode
+@note CV_Bool inputs are not supported: scaling a logical value is not meaningful. Convert the
+inputs to another type first.
 @param src1 first input array.
 @param alpha scale factor for the first array.
 @param src2 second input array of the same size and type as src1.

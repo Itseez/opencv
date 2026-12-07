@@ -654,6 +654,13 @@ void scaleAdd(InputArray _src1, double alpha, InputArray _src2, OutputArray _dst
     CV_OCL_RUN(_src1.dims() <= 2 && _src2.dims() <= 2 && _dst.isUMat(),
             ocl_scaleAdd(_src1, alpha, _src2, _dst, type))
 
+    // Everything but CV_32F/CV_64F is forwarded to addWeighted, which reports itself by name.
+    // Refuse CV_Bool here so the caller is told which function they actually called. Only
+    // CV_Bool: it is a type-policy decision in the expression compiler, not a missing kernel.
+    if( depth == CV_Bool )
+        CV_Error(Error::StsNotImplemented,
+                 "scaleAdd: CV_Bool inputs are not supported, convert the inputs to another type first");
+
     if( depth != CV_32F && depth != CV_64F )
     {
         addWeighted(_src1, alpha, _src2, 1, 0, _dst, depth);
