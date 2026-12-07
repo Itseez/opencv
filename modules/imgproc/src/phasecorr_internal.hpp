@@ -7,7 +7,6 @@
 #define OPENCV_IMGPROC_PHASECORR_INTERNAL_HPP
 
 #include <opencv2/core.hpp>
-#include <vector>
 
 namespace cv
 {
