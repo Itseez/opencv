@@ -360,18 +360,20 @@ class ReduceR_Invoker : public ParallelLoopBody
 {
 public:
   ReduceR_Invoker(const Mat& aSrcmat, Mat& aDstmat, Op& aOp, OpInit& aOpInit)
-                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit),buffer(srcmat.size().width*srcmat.channels())
+                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit)
   {
   }
   void operator()(const Range& range) const CV_OVERRIDE
   {
-    const T* src = srcmat.ptr<T>();
+    const int len = range.end - range.start;
+    const T* src = srcmat.ptr<T>() + range.start;
     const size_t srcstep = srcmat.step/sizeof(src[0]);
+    AutoBuffer<WT> buffer(len);
     WT* buf = buffer.data();
-    ST* dst = dstmat.ptr<ST>();
+    ST* dst = dstmat.ptr<ST>() + range.start;
     int i = 0;
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         buf[i] = opInit(src[i]);
 
     int height = srcmat.size().height;
@@ -379,9 +381,9 @@ public:
     {
         src += srcstep;
         ReduceR_SIMD<T, WT, Op> simd_op;
-        i = simd_op(src, range.start, range.end, buf, op);
+        i = simd_op(src, 0, len, buf, op);
     #if CV_ENABLE_UNROLLED
-        for(; i <= range.end - 4; i += 4 )
+        for(; i <= len - 4; i += 4 )
         {
             WT s0, s1;
             s0 = op(buf[i], (WT)src[i]);
@@ -393,11 +395,11 @@ public:
             buf[i+2] = s0; buf[i+3] = s1;
         }
     #endif
-        for( ; i < range.end; i++ )
+        for( ; i < len; i++ )
             buf[i] = op(buf[i], (WT)src[i]);
     }
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         dst[i] = (ST)buf[i];
   }
 private:
@@ -405,7 +407,6 @@ private:
   Mat& dstmat;
   Op& op;
   OpInit& opInit;
-  mutable AutoBuffer<WT> buffer;
 };
 
 template<typename T, typename ST, class Op, class OpInit = OpNop<ST> > static void
@@ -1002,123 +1003,106 @@ namespace cv
 static const int HIST_SORT_MIN_LEN_8  = 16;
 static const int HIST_SORT_MIN_LEN_16 = 256;
 
-static void histSort(uchar* ptr, int len, bool desc)
+template<typename T>
+static void histSort(T* ptr, int len, bool desc)
 {
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x80 : 0;
     int hist[256] = {};
-    for (int j = 0; j < len; j++) hist[ptr[j]]++;
-    int k = 0;
-    if (!desc)
-        for (int v = 0;   v < 256; v++)   { memset(ptr+k, v, hist[v]); k += hist[v]; }
-    else
-        for (int v = 255; v >= 0;  v--)   { memset(ptr+k, v, hist[v]); k += hist[v]; }
-}
+    for (int j = 0; j < len; j++)
+        hist[(uchar)ptr[j] ^ signBit]++;
 
-static void histSort(schar* ptr, int len, bool desc)
-{
-    int hist[256] = {};
-    for (int j = 0; j < len; j++) hist[(uchar)ptr[j]]++;
     int k = 0;
     if (!desc)
     {
-        for (int v = 128; v < 256; v++) { memset(ptr+k, v, hist[v]); k += hist[v]; }
-        for (int v = 0;   v < 128; v++) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+        for (int v = 0; v < 256; v++)
+        {
+            memset(ptr + k, v ^ signBit, hist[v]);
+            k += hist[v];
+        }
     }
     else
     {
-        for (int v = 127; v >= 0;   v--) { memset(ptr+k, v, hist[v]); k += hist[v]; }
-        for (int v = 255; v >= 128; v--) { memset(ptr+k, v, hist[v]); k += hist[v]; }
+        for (int v = 255; v >= 0; v--)
+        {
+            memset(ptr + k, v ^ signBit, hist[v]);
+            k += hist[v];
+        }
     }
 }
 
-static void histSort(ushort* ptr, ushort* tmp, int len, bool desc)
+template<typename T>
+static void histSort(T* ptr, T* tmp, int len, bool desc)
 {
-    int h[256], off[256];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)ptr[j]]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) tmp[off[(uchar)ptr[j]]++] = ptr[j];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)((ushort)tmp[j] >> 8)]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) ptr[off[(uchar)((ushort)tmp[j] >> 8)]++] = tmp[j];
-    if (desc) std::reverse(ptr, ptr+len);
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x8000 : 0;
+    int hist[256], off[256];
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[(uchar)ptr[j]]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        tmp[off[(uchar)ptr[j]]++] = ptr[j];
+
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[((ushort)tmp[j] ^ signBit) >> 8]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        ptr[off[((ushort)tmp[j] ^ signBit) >> 8]++] = tmp[j];
+
+    if (desc)
+        std::reverse(ptr, ptr + len);
 }
 
-static void histSort(short* ptr, short* tmp, int len, bool desc)
+template<typename T>
+static void histSortIdx(const T* src, int* iptr, int len, bool desc)
 {
-    int h[256], off[256];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)ptr[j]]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) tmp[off[(uchar)ptr[j]]++] = ptr[j];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)((ushort)tmp[j] >> 8)]++;
-    off[0x80] = 0;
-    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + h[v-1];
-    off[0x00] = off[0xFF] + h[0xFF];
-    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) ptr[off[(uchar)((ushort)tmp[j] >> 8)]++] = tmp[j];
-    if (desc) std::reverse(ptr, ptr+len);
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x80 : 0;
+    int hist[256] = {}, off[256];
+    for (int j = 0; j < len; j++)
+        hist[(uchar)src[j] ^ signBit]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+
+    for (int j = 0; j < len; j++)
+        iptr[off[(uchar)src[j] ^ signBit]++] = j;
+
+    if (desc)
+        std::reverse(iptr, iptr + len);
 }
 
-static void histSortIdx(const uchar* src, int* iptr, int len, bool desc)
+template<typename T>
+static void histSortIdx(const T* src, int* iptr, int* tmp_idx, int len, bool desc)
 {
-    int hist[256] = {};
-    for (int j = 0; j < len; j++) hist[src[j]]++;
-    int off[256]; off[0] = 0;
-    for (int v = 1; v < 256; v++) off[v] = off[v-1] + hist[v-1];
-    for (int j = 0; j < len; j++) iptr[off[src[j]]++] = j;
-    if (desc) std::reverse(iptr, iptr+len);
-}
+    const int signBit = std::numeric_limits<T>::is_signed ? 0x8000 : 0;
+    int hist[256], off[256];
 
-static void histSortIdx(const schar* src, int* iptr, int len, bool desc)
-{
-    int hist[256] = {};
-    for (int j = 0; j < len; j++) hist[(uchar)src[j]]++;
-    int off[256];
-    off[0x80] = 0;
-    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + hist[v-1];
-    off[0x00] = off[0xFF] + hist[0xFF];
-    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + hist[v-1];
-    for (int j = 0; j < len; j++) iptr[off[(uchar)src[j]]++] = j;
-    if (desc) std::reverse(iptr, iptr+len);
-}
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[(uchar)src[j]]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        tmp_idx[off[(uchar)src[j]]++] = j;
 
-static void histSortIdx(const ushort* src, int* iptr, int* tmp_idx, int len, bool desc)
-{
-    int h[256], off[256];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)src[j]]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) tmp_idx[off[(uchar)src[j]]++] = j;
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) iptr[off[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++] = tmp_idx[j];
-    if (desc) std::reverse(iptr, iptr+len);
-}
+    memset(hist, 0, sizeof(hist));
+    for (int j = 0; j < len; j++)
+        hist[((ushort)src[tmp_idx[j]] ^ signBit) >> 8]++;
+    off[0] = 0;
+    for (int v = 1; v < 256; v++)
+        off[v] = off[v - 1] + hist[v - 1];
+    for (int j = 0; j < len; j++)
+        iptr[off[((ushort)src[tmp_idx[j]] ^ signBit) >> 8]++] = tmp_idx[j];
 
-static void histSortIdx(const short* src, int* iptr, int* tmp_idx, int len, bool desc)
-{
-    int h[256], off[256];
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)src[j]]++;
-    off[0] = 0; for (int v = 1; v < 256; v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) tmp_idx[off[(uchar)src[j]]++] = j;
-    memset(h, 0, sizeof(h));
-    for (int j = 0; j < len; j++) h[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++;
-    off[0x80] = 0;
-    for (int v = 0x81; v < 0x100; v++) off[v] = off[v-1] + h[v-1];
-    off[0x00] = off[0xFF] + h[0xFF];
-    for (int v = 0x01; v < 0x80;  v++) off[v] = off[v-1] + h[v-1];
-    for (int j = 0; j < len; j++) iptr[off[(uchar)((ushort)src[tmp_idx[j]] >> 8)]++] = tmp_idx[j];
-    if (desc) std::reverse(iptr, iptr+len);
+    if (desc)
+        std::reverse(iptr, iptr + len);
 }
-
-template<typename T> static void histSort(T*, int, bool) {}
-template<typename T> static void histSort(T*, T*, int, bool) {}
-template<typename T> static void histSortIdx(const T*, int*, int, bool) {}
-template<typename T> static void histSortIdx(const T*, int*, int*, int, bool) {}
 
 template<typename T> static void sort_( const Mat& src, Mat& dst, int flags )
 {
