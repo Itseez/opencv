@@ -10,6 +10,7 @@
 #include "npy_blob.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <numeric>
+#include <cstdint>
 namespace opencv_test { namespace {
 
 void yoloPostProcessing(
@@ -3521,7 +3522,7 @@ namespace onnx_fixture {
 
 // A minimal protobuf encoder for the ONNX messages these models need. Field numbers follow
 // ONNX's ModelProto, GraphProto, NodeProto, TensorProto, ValueInfoProto and OperatorSetIdProto.
-enum { FLOAT = 1, INT8 = 3 };
+enum { FLOAT = 1, INT8 = 3, INT64 = 7 };
 
 static std::string varint(uint64_t value)
 {
@@ -3566,6 +3567,28 @@ static std::string bytes(std::initializer_list<int> values)
     return out;
 }
 
+static std::string int64s(const std::vector<int64_t>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < values.size(); i++)
+    {
+        uint64_t bits = (uint64_t)values[i];
+        for (int b = 0; b < 8; b++)
+            out.push_back((char)((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+// TensorProto with INT64 data: dims=1, data_type=2, name=8, raw_data=9.
+static std::string tensorInt64(const std::string& name, const std::vector<int64_t>& dims,
+                               const std::vector<int64_t>& values)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); i++)
+        out += varintField(1, dims[i]);
+    return out + varintField(2, INT64) + bytesField(8, name) + bytesField(9, int64s(values));
+}
+
 // TensorProto: dims=1, data_type=2, name=8, raw_data=9.
 static std::string tensor(const std::string& name, const std::vector<int>& dims, int type, const std::string& raw)
 {
@@ -3593,6 +3616,23 @@ struct Model
     int inputType, outputType;
     std::vector<int> inputDims, outputDims;
 };
+
+static Model reshapeModel(const std::vector<int>& inputDims, const std::vector<int>& outputDims,
+                          const std::vector<int64_t>& target)
+{
+    Model m;
+    m.opType = "Reshape";
+    m.graphName = "reshape";
+    m.nodeInputs = {"x", "shape"};
+    m.initializers.push_back(std::make_pair(
+        "shape", tensorInt64("shape", std::vector<int64_t>(1, (int64_t)target.size()), target)));
+    m.inputName = "x";
+    m.outputName = "y";
+    m.inputType = m.outputType = FLOAT;
+    m.inputDims = inputDims;
+    m.outputDims = outputDims;
+    return m;
+}
 
 static std::string serialize(const Model& m)
 {
@@ -3738,6 +3778,59 @@ TEST(Test_ONNX_Importer, QuantizationScalarHelper)
     expectONNXScaleImportRejected(
         qlinearConv(FLOAT, floats({0.25f, 0.5f}), tensor("x_scale", {2}, FLOAT, floats({0.5f, 0.5f}))),
         "m.total() == 1");
+}
+
+TEST(Test_ONNX_Importer, Reshape_total_overflow_and_zero_shape)
+{
+    using namespace onnx_fixture;
+
+    // Static zero-sized Reshape computes total == 0 instead of falsely
+    // reporting int32 overflow.
+    {
+        const std::string data = serialize(
+            reshapeModel({100000, 100000, 0}, {100000, 100000, 0}, {0, 0, 0}));
+        try
+        {
+            (void)readNetFromONNX(data.data(), data.size());
+            FAIL() << "Expected Reshape dstTotal != 0 assertion for static zero-sized shape";
+        }
+        catch (const cv::Exception& e)
+        {
+            const std::string msg(e.what());
+            EXPECT_NE(msg.find("dstTotal != 0"), std::string::npos) << msg;
+            EXPECT_EQ(msg.find("element count does not fit into int"), std::string::npos) << msg;
+        }
+    }
+
+    // Benign non-zero Reshape loads through readNetFromONNX and runs forward cleanly.
+    {
+        const std::string data = serialize(reshapeModel({1, 3, 2, 4}, {2, 2, 6}, {2, 2, 6}));
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(data.data(), data.size()));
+        ASSERT_FALSE(net.empty());
+        const int srcDims[] = {1, 3, 2, 4};
+        Mat inp(4, srcDims, CV_32F, Scalar(1.0f));
+        net.setInput(inp);
+        Mat out = net.forward();
+        const int expectedDims[] = {2, 2, 6};
+        EXPECT_EQ(cv::dnn::shape(out), MatShape(expectedDims, expectedDims + 3));
+    }
+
+    // Crafted overflowing Reshape mask (2^64 + 512 elements) is rejected at import time.
+    {
+        const std::string data = serialize(reshapeModel(
+            {512}, {48912491, 736597059, 512}, {48912491, 736597059, 512}));
+        try
+        {
+            (void)readNetFromONNX(data.data(), data.size());
+            FAIL() << "Expected readNetFromONNX to reject overflowing Reshape mask";
+        }
+        catch (const cv::Exception& e)
+        {
+            const std::string msg(e.what());
+            EXPECT_NE(msg.find("element count does not fit into int"), std::string::npos) << msg;
+        }
+    }
 }
 #endif
 
