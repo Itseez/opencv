@@ -92,8 +92,9 @@ __kernel void PReLUForward(const int count, const int channels, const int plane_
                            __global const KERNEL_ARG_DTYPE* slope_data)
 {
   int index = get_global_id(0);
+  // slope_data holds one [channels, plane_size] sample shared across the batch
   if(index < count)
-    out[index] = in[index] > 0 ? in[index] : in[index] * slope_data[index];
+    out[index] = in[index] > 0 ? in[index] : in[index] * slope_data[index % (channels * plane_size)];
 }
 
 __kernel void TanHForward(const int count, __global T* in, __global T* out) {
