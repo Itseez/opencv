@@ -1605,6 +1605,18 @@ void testInt64Construction()
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 2; ++x)
             EXPECT_EQ(matx(y, x), toMatx(y, x));
+
+    cv::Mat_<T> filled(2, 2, large);
+    ASSERT_EQ(2, filled.rows);
+    ASSERT_EQ(2, filled.cols);
+    ASSERT_EQ(cv::traits::Type<T>::value, filled.type());
+    for (const T value : filled)
+        EXPECT_EQ(large, value);
+
+    const T replacement = large + 1;
+    filled = replacement;
+    for (const T value : filled)
+        EXPECT_EQ(replacement, value);
 }
 
 TEST(Core_Mat, int64Construction)
