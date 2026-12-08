@@ -226,6 +226,12 @@ void Net::Impl::setPreferableTarget(int targetId)
         targetId = DNN_TARGET_CPU;
     }
 
+    if (targetId == DNN_TARGET_CPU_FP16 && !checkHardwareSupport(CV_CPU_NEON_FP16))
+    {
+        CV_LOG_WARNING(NULL, "DNN: fall back to DNN_TARGET_CPU. DNN_TARGET_CPU_FP16 requires an ARM CPU with FP16 arithmetic.");
+        targetId = DNN_TARGET_CPU;
+    }
+
     if (preferableTarget != targetId)
     {
         preferableTarget = targetId;
@@ -256,14 +262,6 @@ void Net::Impl::setPreferableTarget(int targetId)
                 preferableTarget = DNN_TARGET_CUDA;
 #endif
         }
-#if !defined(__aarch64__) && !defined(__arm64__)
-        if (targetId == DNN_TARGET_CPU_FP16)
-        {
-            CV_LOG_WARNING(NULL, "DNN: fall back to DNN_TARGET_CPU. Only ARM v8 CPU is supported by DNN_TARGET_CPU_FP16.");
-            targetId = DNN_TARGET_CPU;
-        }
-#endif
-
         clear();
 
         if (targetId == DNN_TARGET_CPU_FP16)
