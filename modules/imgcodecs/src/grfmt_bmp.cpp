@@ -160,8 +160,6 @@ bool  BmpDecoder::readHeader()
                         result = false;
                     else if( m_rgba_mask[0] == 0 && m_rgba_mask[1] == 0 && m_rgba_mask[2] == 0 && m_rgba_mask[3] == 0 )
                         result = false;
-                    else if( m_rgba_mask[3] == 0 && m_rgba_mask[2] == 0x1f && m_rgba_mask[1] == 0x3e0 && m_rgba_mask[0] == 0x7c00 )
-                        m_bpp = 15;
                 }
                 else if (m_bpp == 32 && m_rle_code == BMP_BITFIELDS)
                 {
@@ -489,19 +487,18 @@ decode_rle8_bad: ;
         /************************* 16 BPP ************************/
         case 16:
             {
-                const bool use_custom_bitfields = (m_rle_code == BMP_BITFIELDS) &&
-                    !(m_rgba_mask[3] == 0 && m_rgba_mask[2] == 0x1f && m_rgba_mask[1] == 0x7e0 && m_rgba_mask[0] == 0xf800);
+                const bool use_bitfields = (m_rle_code == BMP_BITFIELDS);
                 for( y = 0; y < m_height; y++, data += step )
                 {
                     m_strm.getBytes( src, src_pitch );
                     if( !color )
                     {
-                        if( use_custom_bitfields )
+                        if( use_bitfields )
                             maskBGRAtoGray(data, src, m_width, 2);
                         else
                             icvCvt_BGR5652Gray_8u_C2C1R( src, 0, data, 0, Size(m_width,1) );
                     }
-                    else if( use_custom_bitfields )
+                    else if( use_bitfields )
                     {
                         maskBGRA(data, src, m_width, img.channels() == 4, 2);
                     }
@@ -528,7 +525,8 @@ decode_rle8_bad: ;
         /************************* 32 BPP ************************/
         case 32:
             {
-                bool has_bit_mask = (m_rle_code == BMP_BITFIELDS);
+                bool has_bit_mask = (m_rle_code == BMP_BITFIELDS) &&
+                                    ((m_rgba_mask[0] | m_rgba_mask[1] | m_rgba_mask[2]) != 0);
                 for( y = 0; y < m_height; y++, data += step )
                 {
                     m_strm.getBytes( src, src_pitch );
@@ -617,7 +615,7 @@ static inline uchar extractBitfieldChannel(uint data, uint mask, int bit_offset,
 {
     if (mask == 0 || bit_offset < 0)
         return 0;
-    return (uchar)cvRound(((mask & data) >> bit_offset) * scale_factor);
+    return saturate_cast<uchar>(((mask & data) >> bit_offset) * scale_factor);
 }
 
 void  BmpDecoder::maskBGRA(uchar* des, const uchar* src, int num, bool alpha_required, int bytes_per_pixel)

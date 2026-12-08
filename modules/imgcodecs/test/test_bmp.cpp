@@ -225,9 +225,9 @@ TEST_P(Imgcodecs_BMP_BitfieldsHeaders, bitfields_16bpp_standard_and_custom_masks
         bgr565Pixels);
     Mat m565 = cv::imdecode(buf565, IMREAD_UNCHANGED);
     ASSERT_EQ(CV_8UC3, m565.type());
-    EXPECT_EQ(Vec3b(0, 0, 248), m565.at<Vec3b>(0, 0));
-    EXPECT_EQ(Vec3b(0, 252, 0), m565.at<Vec3b>(0, 1));
-    EXPECT_EQ(Vec3b(248, 0, 0), m565.at<Vec3b>(0, 2));
+    EXPECT_EQ(Vec3b(0, 0, 255), m565.at<Vec3b>(0, 0));
+    EXPECT_EQ(Vec3b(0, 255, 0), m565.at<Vec3b>(0, 1));
+    EXPECT_EQ(Vec3b(255, 0, 0), m565.at<Vec3b>(0, 2));
 
     // Standard BGR555: R=0x7C00, G=0x03E0, B=0x001F
     const std::vector<uint32_t> bgr555Pixels = {
@@ -240,8 +240,8 @@ TEST_P(Imgcodecs_BMP_BitfieldsHeaders, bitfields_16bpp_standard_and_custom_masks
         bgr555Pixels);
     Mat m555 = cv::imdecode(buf555, IMREAD_UNCHANGED);
     ASSERT_EQ(CV_8UC3, m555.type());
-    EXPECT_EQ(Vec3b(0, 0, 248), m555.at<Vec3b>(0, 0));
-    EXPECT_EQ(Vec3b(248, 0, 0), m555.at<Vec3b>(0, 2));
+    EXPECT_EQ(Vec3b(0, 0, 255), m555.at<Vec3b>(0, 0));
+    EXPECT_EQ(Vec3b(255, 0, 0), m555.at<Vec3b>(0, 2));
 
     // Custom RGB565 (swapped R and B): R=0x001F, G=0x07E0, B=0xF800
     const std::vector<uint8_t> bufRgb565 = buildBitfieldsBmp(
@@ -293,6 +293,17 @@ TEST(Imgcodecs_BMP, bitfields_zero_channel_mask_and_invalid_headers)
     ASSERT_EQ(CV_8UC3, mZeroBlue.type());
     EXPECT_EQ(Vec3b(0, 0, 255), mZeroBlue.at<Vec3b>(0, 0));
     EXPECT_EQ(Vec3b(0, 255, 0), mZeroBlue.at<Vec3b>(0, 1));
+
+    // 32-bit bitfield with all-zero RGB masks must fall back to plain BGRA
+    const std::vector<uint32_t> bgraFallbackPixels = { 0xFF112233u, 0x80445566u };
+    const std::vector<uint8_t> bufZeroRgb = buildBitfieldsBmp(
+        2, 1, 32, 40,
+        0u, 0u, 0u, 0u,
+        bgraFallbackPixels);
+    Mat mZeroRgb = cv::imdecode(bufZeroRgb, IMREAD_UNCHANGED);
+    ASSERT_EQ(CV_8UC4, mZeroRgb.type());
+    EXPECT_EQ(Vec4b(0x33, 0x22, 0x11, 0xFF), mZeroRgb.at<Vec4b>(0, 0));
+    EXPECT_EQ(Vec4b(0x66, 0x55, 0x44, 0x80), mZeroRgb.at<Vec4b>(0, 1));
 
     // 16-bit bitfield with all-zero masks must fail cleanly
     const std::vector<uint8_t> bufAllZero = buildBitfieldsBmp(
