@@ -219,5 +219,31 @@ class stitching_detail_default_construct_test(NewOpenCVTests):
         self.assertGreater(matches_info.confidence, 0)
 
 
+class stitching_leave_biggest_component_test(NewOpenCVTests):
+
+    def test_returns_flat_indices(self):
+        # Regression test for https://github.com/opencv/opencv/issues/24078
+        images = [
+            self.get_sample('stitching/a1.png'),
+            self.get_sample('stitching/a2.png'),
+            self.get_sample('stitching/a3.png')
+        ]
+
+        orb = cv.ORB_create()
+        features = [cv.detail.computeImageFeatures2(orb, img) for img in images]
+
+        matcher = cv.detail_BestOf2NearestMatcher(False, 0.3)
+        matches = matcher.apply2(features)
+
+        indices = cv.detail.leaveBiggestComponent(features, matches, 0.3)
+
+        # std::vector<int> must come back as a flat 1-D array, not nested lists
+        self.assertEqual(indices.ndim, 1)
+        self.assertGreater(len(indices), 0)
+        for idx in indices:
+            self.assertIsInstance(int(idx), int)
+            self.assertTrue(0 <= idx < len(images))
+
+
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()
