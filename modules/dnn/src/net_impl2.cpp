@@ -1959,9 +1959,16 @@ static void forwardOpCUDA(Net::Impl* netimpl, GraphImpl* gimpl, size_t opidx,
         }
     }
     std::vector<UMat> inpG(inputs.size()), outG(outputs.size());
+    static const double halfMax = 65504.;  // largest finite half
     for (size_t i = 0; i < inputs.size(); i++) {
         if (inpMats[i].empty())
             continue;
+        // the FP16 target uploads float as half; a larger value would turn into inf, so the op moves to CPU
+        const size_t idx = (size_t)inputs[i].idx;
+        const bool hostDirty = idx >= netimpl->cudaArgHostDirty.size() || netimpl->cudaArgHostDirty[idx];
+        if (netimpl->preferableTarget == DNN_TARGET_CUDA_FP16 && inpMats[i].depth() == CV_32F &&
+            hostDirty && cv::norm(inpMats[i], NORM_INF) > halfMax)
+            CV_Error(Error::StsOutOfRange, "DNN/CUDA: a host input exceeds the FP16 range");
         netimpl->cudaUploadArg(inputs[i], inpMats[i]);   // H2D only if host-authoritative
         inpG[i] = netimpl->cudaDeviceBuffer(inputs[i]);
     }

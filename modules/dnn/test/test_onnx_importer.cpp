@@ -1254,6 +1254,7 @@ TEST_P(Test_ONNX_layers, Colorization)
     ASSERT_FALSE(net.empty());
     net.setPreferableBackend(backend);
     net.setPreferableTarget(target);
+    net.enableTF32(false);  // TF32 deconvolution exceeds the FP32 reference bounds
 
     if (target == DNN_TARGET_CPU_FP16)
         net.enableWinograd(false);
@@ -2610,10 +2611,12 @@ TEST_P(Test_ONNX_layers, ConvInteger)
     ASSERT_FALSE(net.empty());
     net.setPreferableBackend(backend);
     net.setPreferableTarget(target);
+    // CUDA_FP16 stores the dequantized float tail as half: measured L1 6.5e-4, lInf 1.25e-2 (sm_120)
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16;
     for (const String set : {"", "_set2"}) {
         net.setInput(blobFromNPY(_tf("data/input_convinteger_dynamic" + set + ".npy")));
         Mat ref = blobFromNPY(_tf("data/output_convinteger_dynamic" + set + ".npy"));
-        normAssert(ref, net.forward(), set.c_str());
+        normAssert(ref, net.forward(), set.c_str(), fp16 ? 1e-3 : 1e-5, fp16 ? 2e-2 : 1e-4);
     }
 }
 
@@ -2639,7 +2642,10 @@ TEST_P(Test_ONNX_layers, MatMulInteger)
     testONNXModels("matmulinteger_vector_vector");
     testONNXModels("matmulinteger_a_zp_per_row");
     testONNXModels("matmulinteger_a_zp_per_row_nd");
-    testONNXModels("matmulinteger_dynamic");
+    // CUDA_FP16 stores the dequantized float tail as half (sm_120, about 4 half steps of |ref|):
+    // first input L1 5.19e-3, lInf 3.56e-2 (|ref| 13.9); _set2 L1 2.02e-2, lInf 0.115 (|ref| 47.6)
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16;
+    testONNXModels("matmulinteger_dynamic", npy, fp16 ? 6e-3 : 0, fp16 ? 4e-2 : 0);
 
     // the second input gives DynamicQuantizeLinear another zero point on the same net
     Net net = readNetFromONNX(_tf("models/matmulinteger_dynamic.onnx"));
@@ -2649,7 +2655,9 @@ TEST_P(Test_ONNX_layers, MatMulInteger)
     for (const String set : {"", "_set2"}) {
         net.setInput(blobFromNPY(_tf("data/input_matmulinteger_dynamic" + set + ".npy")));
         Mat ref = blobFromNPY(_tf("data/output_matmulinteger_dynamic" + set + ".npy"));
-        normAssert(ref, net.forward(), set.c_str());
+        const double l1 = !fp16 ? 1e-5 : set.empty() ? 6e-3 : 2.5e-2;
+        const double lInf = !fp16 ? 1e-4 : set.empty() ? 4e-2 : 0.13;
+        normAssert(ref, net.forward(), set.c_str(), l1, lInf);
     }
 }
 
@@ -3940,16 +3948,22 @@ TEST_P(Test_ONNX_layers, AttentionSharedShapeReshape) {
 // MultiHeadAttention `bias`/`key_padding_mask`, alone and together; BiasProjected feeds
 // Q/K/V from in-graph MatMul projections (the real HF-export layout), not graph inputs.
 TEST_P(Test_ONNX_layers, MultiHeadAttention_Bias) {
-    testONNXModels("multi_head_attention_bias", npy, 1e-4, 1e-3, false, true, 4);
+    // CUDA_FP16 half Q/K/V: measured L1 2.61e-4, lInf 1.26e-3 (sm_61 and sm_120)
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16;
+    testONNXModels("multi_head_attention_bias", npy, fp16 ? 4e-4 : 1e-4, fp16 ? 2e-3 : 1e-3, false, true, 4);
 }
 TEST_P(Test_ONNX_layers, MultiHeadAttention_KeyPaddingMask) {
     testONNXModels("multi_head_attention_key_padding_mask", npy, 1e-4, 1e-3, false, true, 4);
 }
 TEST_P(Test_ONNX_layers, MultiHeadAttention_BiasAndKeyPaddingMask) {
-    testONNXModels("multi_head_attention_bias_key_padding_mask", npy, 1e-4, 1e-3, false, true, 5);
+    // CUDA_FP16 half Q/K/V: measured L1 3.02e-4, lInf 1.01e-3 (sm_120)
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16;
+    testONNXModels("multi_head_attention_bias_key_padding_mask", npy, fp16 ? 4e-4 : 1e-4, fp16 ? 2e-3 : 1e-3, false, true, 5);
 }
 TEST_P(Test_ONNX_layers, MultiHeadAttention_BiasProjected) {
-    testONNXModels("multi_head_attention_bias_projected", npy, 1e-4, 1e-3, false, true, 3);
+    // CUDA_FP16: measured L1 3.11e-4, lInf 1.54e-3; TF32 projections: L1 1.78e-4 (sm_120)
+    const bool reduced = target == DNN_TARGET_CUDA_FP16 || (target == DNN_TARGET_CUDA && cudaTF32Enabled());
+    testONNXModels("multi_head_attention_bias_projected", npy, reduced ? 4e-4 : 1e-4, reduced ? 2e-3 : 1e-3, false, true, 3);
 }
 // Q/K/V cast to fp16 inside the graph; key_padding_mask's own cast must follow, not stay
 // hardcoded float32. Fixed fp16-scale tolerances, since this runs fp16 math on every target.
@@ -3959,7 +3973,9 @@ TEST_P(Test_ONNX_layers, MultiHeadAttention_KeyPaddingMaskFp16) {
 // Bias as a true ONNX initializer: the static bias-split path should fire, keeping the net
 // shape-inferable (no runtime Shape/Slice2) - see addMultiHeadAttentionBias.
 TEST_P(Test_ONNX_layers, MultiHeadAttention_BiasConst) {
-    testONNXModels("multi_head_attention_bias_const", npy, 1e-4, 1e-3, false, true, 3);
+    // CUDA_FP16 half Q/K/V: measured L1 2.38e-4 (sm_120)
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16;
+    testONNXModels("multi_head_attention_bias_const", npy, fp16 ? 4e-4 : 1e-4, fp16 ? 2e-3 : 1e-3, false, true, 3);
 }
 // key_padding_mask arrives as int64 and is Cast to int32 in-graph, so its rank is unknown at
 // import (dims == -1) - the case the importer's rank check used to reject outright.
