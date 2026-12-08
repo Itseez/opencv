@@ -2491,6 +2491,11 @@ void ONNXImporter2::parseMelWeightMatrix(LayerParams& layerParams, const opencv_
 {
     CV_CheckEQ(node_proto.input_size(), 5, "MelWeightMatrix: five inputs are required");
     layerParams.type = "MelWeightMatrix";
+    // T3 has no type with a code above BFLOAT16 (those are the float8 and 4-bit types). Bool and
+    // complex codes map to OpenCV types that the layer rejects.
+    int onnxType = layerParams.get<int>("output_datatype", opencv_onnx::TensorProto_DataType_FLOAT);
+    CV_CheckLE(onnxType, (int)opencv_onnx::TensorProto_DataType_BFLOAT16, "MelWeightMatrix: unsupported output_datatype");
+    layerParams.set("output_datatype", dataType2cv(onnxType));
     addLayer(layerParams, node_proto);
 }
 

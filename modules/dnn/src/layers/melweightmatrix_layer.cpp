@@ -27,7 +27,13 @@ public:
     MelWeightMatrixLayerImpl(const LayerParams& params)
     {
         setParamsFrom(params);
-        outputType = outputTypeFromOnnx(params.get<int>("output_datatype", 1));
+        // the ONNX importer converts output_datatype to an OpenCV type
+        outputType = params.get<int>("output_datatype", CV_32F);
+        CV_CheckType(outputType,
+                     outputType == CV_32F || outputType == CV_64F || outputType == CV_16F || outputType == CV_16BF ||
+                     outputType == CV_8U || outputType == CV_8S || outputType == CV_16U || outputType == CV_16S ||
+                     outputType == CV_32U || outputType == CV_32S || outputType == CV_64U || outputType == CV_64S,
+                     "MelWeightMatrix: output_datatype must be a numeric type");
     }
 
     bool supportBackend(int backendId) CV_OVERRIDE
@@ -87,16 +93,12 @@ public:
         double lowerEdgeHertz = readScalar(inputs_arr.getMat(3), "lower_edge_hertz");
         double upperEdgeHertz = readScalar(inputs_arr.getMat(4), "upper_edge_hertz");
 
-        // Check the edges before anything is computed from them; the negated comparisons
-        // also reject NaN. The spec puts no upper limit on upper_edge_hertz: fillWeights()
-        // checks that the filters fit into the output instead.
-        if (!(lowerEdgeHertz >= 0.))
-            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz must be >= 0, got %g", lowerEdgeHertz));
-        if (!std::isfinite(upperEdgeHertz))
-            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: upper_edge_hertz must be finite, got %g", upperEdgeHertz));
-        if (!(lowerEdgeHertz <= upperEdgeHertz))
-            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz (%g) must not exceed upper_edge_hertz (%g)",
-                                             lowerEdgeHertz, upperEdgeHertz));
+        // Check the edges before anything is computed from them; the comparisons also fail for
+        // NaN. The spec puts no upper limit on upper_edge_hertz: fillWeights() checks that the
+        // filters fit into the output instead.
+        CV_CheckGE(lowerEdgeHertz, 0., "MelWeightMatrix: lower_edge_hertz must be >= 0");
+        CV_CheckTrue(std::isfinite(upperEdgeHertz), "MelWeightMatrix: upper_edge_hertz must be finite");
+        CV_CheckLE(lowerEdgeHertz, upperEdgeHertz, "MelWeightMatrix: lower_edge_hertz must not exceed upper_edge_hertz");
 
         MatShape shape = outputShape(numMelBins, dftLength);
         Mat weights(shape, CV_64F, Scalar(0));
@@ -133,27 +135,6 @@ private:
     // Maps output_datatype to an OpenCV depth. The spec allows any numeric type (T3):
     // floating-point and 8/16/32/64-bit signed or unsigned integers. The codes are the ONNX
     // TensorProto ones; onnxDataTypeToCV() is not used, as it maps unknown types to CV_32F.
-    static int outputTypeFromOnnx(int onnxType)
-    {
-        switch (onnxType)
-        {
-        case 1:  return CV_32F;   // FLOAT
-        case 2:  return CV_8U;    // UINT8
-        case 3:  return CV_8S;    // INT8
-        case 4:  return CV_16U;   // UINT16
-        case 5:  return CV_16S;   // INT16
-        case 6:  return CV_32S;   // INT32
-        case 7:  return CV_64S;   // INT64
-        case 10: return CV_16F;   // FLOAT16
-        case 11: return CV_64F;   // DOUBLE
-        case 12: return CV_32U;   // UINT32
-        case 13: return CV_64U;   // UINT64
-        case 16: return CV_16BF;  // BFLOAT16
-        default:
-            CV_Error_(Error::StsNotImplemented, ("MelWeightMatrix: output_datatype must be a numeric ONNX type, got %d", onnxType));
-        }
-    }
-
     static int64_t readCount(const Mat& tensor, const char* inputName)
     {
         CV_Assert(!tensor.empty());

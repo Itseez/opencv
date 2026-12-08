@@ -1136,19 +1136,21 @@ TEST(Test_ONNX_MelWeightMatrix, EdgeHertz)
 // non-numeric codes are rejected.
 TEST(Test_ONNX_MelWeightMatrix, OutputDatatype)
 {
-    for (int onnxType : {1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 16})
+    // the importer converts output_datatype to an OpenCV type, the layer accepts the numeric ones
+    for (int type : {CV_32F, CV_64F, CV_16F, CV_16BF, CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S})
     {
         LayerParams lp;
-        lp.set("output_datatype", onnxType);
+        lp.set("output_datatype", type);
         Ptr<Layer> layer;
-        EXPECT_NO_THROW(layer = LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << onnxType;
-        EXPECT_FALSE(layer.empty()) << "output_datatype = " << onnxType;
+        EXPECT_NO_THROW(layer = LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << type;
+        EXPECT_FALSE(layer.empty()) << "output_datatype = " << type;
     }
-    for (int onnxType : {0, 8, 9, 14, 15, 17, 100})
+    // unknown, bool, complex64, complex128 and float8
+    for (int type : {-1, (int)CV_Bool, (int)CV_32FC2, (int)CV_64FC2, (int)CV_8F_E4M3FN})
     {
         LayerParams lp;
-        lp.set("output_datatype", onnxType);
-        EXPECT_ANY_THROW(LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << onnxType;
+        lp.set("output_datatype", type);
+        EXPECT_ANY_THROW(LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << type;
     }
 }
 
