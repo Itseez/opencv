@@ -24,10 +24,11 @@ int vectorLength()
     return vectorLengthImpl();
 }
 
-// Writes alpha*acc (+ beta*C) for one row of ZA through the column mask pc.
-#define CV_SME_STORE(tile, slice, ptr, pc)                                      \
+// Writes alpha*row (+ beta*C) for one output row through the column mask pc.
+// Shared by the SME and SME2 kernels.
+#define CV_SME_STORE_ROW(row, ptr, pc)                                          \
     do {                                                                        \
-        svfloat32_t acc = svread_hor_za32_f32_m(svundef_f32(), pt, tile, slice); \
+        const svfloat32_t acc = (row);                                          \
         if (beta == 0.f)                                                        \
             svst1_f32(pc, ptr, svmul_f32_x(pt, acc, va));                       \
         else                                                                    \
@@ -38,6 +39,10 @@ int vectorLength()
             svst1_f32(pc, ptr, svmla_f32_x(pt, cv, acc, va));                   \
         }                                                                       \
     } while (0)
+
+// Writes one row of a ZA tile.
+#define CV_SME_STORE(tile, slice, ptr, pc) \
+    CV_SME_STORE_ROW(svread_hor_za32_f32_m(svundef_f32(), pt, tile, slice), ptr, pc)
 
 // 2VL x 2VL tiles: A panels of 2VL rows times B panels of 2VL columns, all four ZA tiles.
 __arm_new("za") __arm_locally_streaming
@@ -124,7 +129,6 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
         }
     }
 }
-#undef CV_SME_STORE
 
 #if defined(CV_GEMM_HAVE_SME2)
 // SME2 versions of the kernels above (same results): two-register loads, ZA read four rows per move.
@@ -133,20 +137,6 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
 #else
 #define CV_SME2_TARGET __attribute__((target("+sme2")))
 #endif
-
-// Writes alpha*row (+ beta*C) for one output row through the column mask pc.
-#define CV_SME2_ROW(row, ptr, pc)                                               \
-    do {                                                                        \
-        if (beta == 0.f)                                                        \
-            svst1_f32(pc, ptr, svmul_f32_x(pt, row, va));                       \
-        else                                                                    \
-        {                                                                       \
-            svfloat32_t cv = svld1_f32(pc, ptr);                                \
-            if (beta != 1.f)                                                    \
-                cv = svmul_f32_x(pt, cv, vb);                                   \
-            svst1_f32(pc, ptr, svmla_f32_x(pt, cv, row, va));                   \
-        }                                                                       \
-    } while (0)
 
 // Copies rows [r0, r0 + rn) of the tile pair (T0 | T1) to C rows starting at c, four at a time.
 #define CV_SME2_STORE_PAIR(T0, T1, c, rn)                                       \
@@ -157,20 +147,20 @@ static void kernel1x4(int m, int n, int k, const float* A, size_t aps, const flo
             const svfloat32x4_t x0 = svread_hor_za32_f32_vg4(T0, r);           \
             const svfloat32x4_t x1 = svread_hor_za32_f32_vg4(T1, r);           \
             float* c0 = (c) + (size_t)r * ldc;                                  \
-            CV_SME2_ROW(svget4(x0, 0), c0, pc0);                                \
-            CV_SME2_ROW(svget4(x1, 0), c0 + vl, pc1);                           \
-            CV_SME2_ROW(svget4(x0, 1), c0 + ldc, pc0);                          \
-            CV_SME2_ROW(svget4(x1, 1), c0 + ldc + vl, pc1);                     \
-            CV_SME2_ROW(svget4(x0, 2), c0 + 2 * ldc, pc0);                      \
-            CV_SME2_ROW(svget4(x1, 2), c0 + 2 * ldc + vl, pc1);                 \
-            CV_SME2_ROW(svget4(x0, 3), c0 + 3 * ldc, pc0);                      \
-            CV_SME2_ROW(svget4(x1, 3), c0 + 3 * ldc + vl, pc1);                 \
+            CV_SME_STORE_ROW(svget4(x0, 0), c0, pc0);                           \
+            CV_SME_STORE_ROW(svget4(x1, 0), c0 + vl, pc1);                      \
+            CV_SME_STORE_ROW(svget4(x0, 1), c0 + ldc, pc0);                     \
+            CV_SME_STORE_ROW(svget4(x1, 1), c0 + ldc + vl, pc1);                \
+            CV_SME_STORE_ROW(svget4(x0, 2), c0 + 2 * ldc, pc0);                 \
+            CV_SME_STORE_ROW(svget4(x1, 2), c0 + 2 * ldc + vl, pc1);            \
+            CV_SME_STORE_ROW(svget4(x0, 3), c0 + 3 * ldc, pc0);                 \
+            CV_SME_STORE_ROW(svget4(x1, 3), c0 + 3 * ldc + vl, pc1);            \
         }                                                                       \
         for (; r < (rn); r++)                                                   \
         {                                                                       \
             float* c0 = (c) + (size_t)r * ldc;                                  \
-            CV_SME2_ROW(svread_hor_za32_f32_m(svundef_f32(), pt, T0, r), c0, pc0);      \
-            CV_SME2_ROW(svread_hor_za32_f32_m(svundef_f32(), pt, T1, r), c0 + vl, pc1); \
+            CV_SME_STORE(T0, r, c0, pc0);                                       \
+            CV_SME_STORE(T1, r, c0 + vl, pc1);                                  \
         }                                                                       \
     } while (0)
 
@@ -252,9 +242,10 @@ static void kernel1x4_sme2(int m, int n, int k, const float* A, size_t aps, cons
     }
 }
 #undef CV_SME2_STORE_PAIR
-#undef CV_SME2_ROW
 #undef CV_SME2_TARGET
 #endif // CV_GEMM_HAVE_SME2
+#undef CV_SME_STORE
+#undef CV_SME_STORE_ROW
 
 void gemmPanels(int m, int n, int k, int R, const float* A, size_t aPanelStride,
                 const float* B, size_t bPanelStride, float alpha, float beta, float* C, size_t ldc, bool sme2)

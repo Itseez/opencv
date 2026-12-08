@@ -204,21 +204,64 @@ TEST(Core_GemmEngine, single_thread_is_bit_exact)
     }
 }
 
-// Transformer-like products, where the SME2 kernels and the split by work size are used:
-// row counts that are not a multiple of the 4-row ZA reads, and column tails.
+// Sets an environment variable for one scope and restores the previous value afterwards.
+class ScopedEnv
+{
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name)
+    {
+        const char* old = getenv(name);
+        hadOld_ = old != nullptr;
+        if (hadOld_)
+            old_ = old;
+        set(value);
+    }
+    ~ScopedEnv()
+    {
+        if (hadOld_)
+            set(old_.c_str());
+        else
+            unset();
+    }
+private:
+    void set(const char* value)
+    {
+#ifdef _WIN32
+        _putenv_s(name_.c_str(), value);
+#else
+        setenv(name_.c_str(), value, 1);
+#endif
+    }
+    void unset()
+    {
+#ifdef _WIN32
+        _putenv_s(name_.c_str(), "");
+#else
+        unsetenv(name_.c_str());
+#endif
+    }
+    std::string name_, old_;
+    bool hadOld_;
+};
+
+// Transformer-like products on the SME tiles: row counts that are not a multiple of the 4-row ZA
+// reads, and column tails. 8x100x400 and 13x100x300 take the VL x 4VL kernel with its second B panel
+// (on 256- to 1024-bit SVL), the others the 2VL x 2VL kernel. On CPUs with SME2 the result must match
+// the SME kernels (OPENCV_CORE_GEMM_SME2=0) bit for bit; elsewhere both runs take the same path.
 TEST(Core_GemmEngine, transformer_shapes_accuracy)
 {
     RNG& rng = theRNG();
     const size_t zero = 0;
     for (const GemmShape& s : { GemmShape{ 197, 192, 192 }, GemmShape{ 50, 2304, 768 },
-                                GemmShape{ 197, 771, 129 }, GemmShape{ 61, 67, 513 } })
+                                GemmShape{ 197, 771, 129 }, GemmShape{ 61, 67, 513 },
+                                GemmShape{ 8, 100, 400 }, GemmShape{ 13, 100, 300 } })
         for (int t = 0; t < 2; t++)
             for (const auto& ab : alphaBeta)
             {
                 const bool tB = t != 0;
                 Mat A = randomMat(s.m, s.k, rng);
                 Mat B = tB ? randomMat(s.n, s.k, rng) : randomMat(s.k, s.n, rng);
-                Mat C = randomMat(s.m, s.n, rng), C0 = C.clone(), C1 = C.clone();
+                Mat C = randomMat(s.m, s.n, rng), C0 = C.clone(), C1 = C.clone(), C2 = C.clone();
                 const int flags = tB ? CV_HAL_GEMM_2_T : 0;
                 hal::gemm32fBatch(1, A.ptr<float>(), &zero, A.step, B.ptr<float>(), &zero, B.step,
                                   C.ptr<float>(), &zero, C.step, s.m, s.n, s.k, ab[0], ab[1], flags);
@@ -227,6 +270,12 @@ TEST(Core_GemmEngine, transformer_shapes_accuracy)
                                   C1.ptr<float>(), &zero, C1.step, s.m, s.n, s.k, ab[0], ab[1],
                                   flags | CV_HAL_GEMM_SINGLE_THREAD);
                 EXPECT_EQ(0., cvtest::norm(C, C1, NORM_INF)) << s.m << "x" << s.n << "x" << s.k;
+                {
+                    ScopedEnv noSme2("OPENCV_CORE_GEMM_SME2", "0");
+                    hal::gemm32fBatch(1, A.ptr<float>(), &zero, A.step, B.ptr<float>(), &zero, B.step,
+                                      C2.ptr<float>(), &zero, C2.step, s.m, s.n, s.k, ab[0], ab[1], flags);
+                }
+                EXPECT_EQ(0., cvtest::norm(C, C2, NORM_INF)) << "SME2 vs SME, " << s.m << "x" << s.n << "x" << s.k;
             }
 }
 
