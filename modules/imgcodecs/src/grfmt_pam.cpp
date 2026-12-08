@@ -243,15 +243,25 @@ basic_conversion (void *src, const struct channel_layout *layout, int src_sample
 
 /*
  * Swaps the first and the third sample of every pixel of a row with 3 or 4
- * channels: RGB(A) <-> BGR(A). Works on bytes, so it does not depend on the
- * alignment or the byte order of 16-bit samples.
+ * channels in place: RGB(A) <-> BGR(A).
  */
 static void swap_red_blue_row(uchar* row, int width, int channels, int depth)
 {
-    const int esize = depth == CV_16U ? 2 : 1;
-    for (int x = 0; x < width; x++, row += channels * esize)
-        for (int k = 0; k < esize; k++)
-            std::swap(row[k], row[2 * esize + k]);
+    const Size size(width, 1);
+    if (channels == 3)
+    {
+        if (depth == CV_16U)
+            icvCvt_RGB2BGR_16u_C3R((ushort*)row, 0, (ushort*)row, 0, size);
+        else
+            icvCvt_RGB2BGR_8u_C3R(row, 0, row, 0, size);
+    }
+    else
+    {
+        if (depth == CV_16U)
+            icvCvt_RGBA2BGRA_16u_C4R((ushort*)row, 0, (ushort*)row, 0, size);
+        else
+            icvCvt_RGBA2BGRA_8u_C4R(row, 0, row, 0, size);
+    }
 }
 
 
