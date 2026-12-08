@@ -87,13 +87,13 @@ public:
         double lowerEdgeHertz = readScalar(inputs_arr.getMat(3), "lower_edge_hertz");
         double upperEdgeHertz = readScalar(inputs_arr.getMat(4), "upper_edge_hertz");
 
-        // Check the edges before anything is computed from them. The negated comparisons
-        // also reject NaN, and the bounds keep every bin index within the output.
+        // Check the edges before anything is computed from them; the negated comparisons
+        // also reject NaN. The spec puts no upper limit on upper_edge_hertz: fillWeights()
+        // checks that the filters fit into the output instead.
         if (!(lowerEdgeHertz >= 0.))
             CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz must be >= 0, got %g", lowerEdgeHertz));
-        if (!(upperEdgeHertz <= sampleRate / 2.))
-            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: upper_edge_hertz must be <= sample_rate / 2 = %g, got %g",
-                                             sampleRate / 2., upperEdgeHertz));
+        if (!std::isfinite(upperEdgeHertz))
+            CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: upper_edge_hertz must be finite, got %g", upperEdgeHertz));
         if (!(lowerEdgeHertz <= upperEdgeHertz))
             CV_Error_(Error::StsOutOfRange, ("MelWeightMatrix: lower_edge_hertz (%g) must not exceed upper_edge_hertz (%g)",
                                              lowerEdgeHertz, upperEdgeHertz));
@@ -182,14 +182,16 @@ private:
         return shape;
     }
 
+    // log1p() and expm1() as in the ONNX reference, which are more precise near zero
+    // than log10(1 + x) and pow(10, y) - 1.
     static double hertzToMel(double hz)
     {
-        return 2595. * std::log10(1. + hz / 700.);
+        return 2595. * std::log1p(hz / 700.) / std::log(10.);
     }
 
     static double melToHertz(double mel)
     {
-        return 700. * (std::pow(10., mel / 2595.) - 1.);
+        return 700. * std::expm1(mel / 2595. * std::log(10.));
     }
 
     // Follows the ONNX reference implementation: num_mel_bins + 2 points evenly spaced
@@ -205,16 +207,22 @@ private:
         const double highMel = hertzToMel(upperEdgeHertz);
         const double melStep = (highMel - lowMel) / (double)numPoints;
 
-        std::vector<int64_t> bins((size_t)numPoints);
+        std::vector<double> binsF((size_t)numPoints);
         for (int64_t i = 0; i < numPoints; i++)
         {
             double hz = melToHertz((double)i * melStep + lowMel);
-            bins[i] = (int64_t)std::floor((double)(dftLength + 1) * hz / (double)sampleRate);
+            binsF[i] = std::floor((double)(dftLength + 1) * hz / (double)sampleRate);
         }
-        // With 0 <= edges <= sample_rate / 2 this can only fail through rounding, e.g. an odd
-        // dft_length with upper_edge_hertz == sample_rate / 2. The ONNX reference fails there too.
-        if (bins[0] < 0 || bins[numPoints - 1] >= numSpectrogramBins)
+        // The bins do not decrease, so only the ends need a check, done before the cast to an
+        // integer. The rows written are bins[0] .. bins[numMelBins] (the last center) and
+        // up to bins[numMelBins + 1] - 1 (the last falling edge), so the last bin may equal
+        // dft_length / 2 + 1, as in the ONNX reference.
+        if (!(binsF[0] >= 0 && binsF[numPoints - 2] < (double)numSpectrogramBins &&
+              binsF[numPoints - 1] <= (double)numSpectrogramBins))
             CV_Error(Error::StsOutOfRange, "MelWeightMatrix: the mel filters do not fit into dft_length / 2 + 1 bins");
+        std::vector<int64_t> bins((size_t)numPoints);
+        for (int64_t i = 0; i < numPoints; i++)
+            bins[i] = (int64_t)binsF[i];
 
         for (int i = 0; i < numMelBins; i++)
         {

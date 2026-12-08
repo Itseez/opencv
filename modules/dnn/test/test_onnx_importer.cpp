@@ -1092,10 +1092,44 @@ TEST_P(Test_ONNX_layers, MelWeightMatrix)
     testONNXModels("melweightmatrix_float16", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_bfloat16", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_odd_dft_length", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_upper_above_nyquist", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_int32", npy, 0, 0, false, false, 5, false);
     // All inputs are constants, so the layer is folded into a constant when the model is loaded.
     testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
     testONNXModels("melweightmatrix_const_double", npy, 0, 0, false, false);
+}
+
+// Invalid edges and filters that do not fit into the output raise an error instead of
+// writing out of range; upper_edge_hertz above sample_rate / 2 is valid.
+TEST(Test_ONNX_MelWeightMatrix, EdgeHertz)
+{
+    // runtime inputs: int32 counts and float edges
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/melweightmatrix_slopes.onnx"));
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    auto run = [&](float lower, float upper) {
+        const std::vector<int> scalar = {1};
+        net.setInput(Mat(scalar, CV_32S, Scalar(4)), "num_mel_bins");
+        net.setInput(Mat(scalar, CV_32S, Scalar(32)), "dft_length");
+        net.setInput(Mat(scalar, CV_32S, Scalar(16000)), "sample_rate");
+        net.setInput(Mat(scalar, CV_32F, Scalar(lower)), "lower_edge_hertz");
+        net.setInput(Mat(scalar, CV_32F, Scalar(upper)), "upper_edge_hertz");
+        return net.forward();
+    };
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    // above sample_rate / 2, and the last bin is 17 = dft_length / 2 + 1
+    Mat out;
+    EXPECT_NO_THROW(out = run(0.f, 14200.f));
+    EXPECT_EQ(shape(out), MatShape({17, 4}));
+
+    EXPECT_ANY_THROW(run(0.f, 1e6f));       // the filters do not fit into 17 bins
+    EXPECT_ANY_THROW(run(-1.f, 4000.f));    // negative lower edge
+    EXPECT_ANY_THROW(run(5000.f, 4000.f));  // lower > upper
+    EXPECT_ANY_THROW(run(0.f, inf));
+    EXPECT_ANY_THROW(run(0.f, nan));
+    EXPECT_ANY_THROW(run(nan, 4000.f));
 }
 
 // output_datatype takes ONNX TensorProto codes: 16 is BFLOAT16, while 14 (COMPLEX64) and other
