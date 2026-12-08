@@ -51,6 +51,9 @@
 #if CV_NEON && CV_NEON_AARCH64 && defined(HAVE_LAPACK_BUILTIN)
 #include "gemm/gemm_engine.hpp"
 #endif
+#ifdef HAVE_LAPACK_BUILTIN
+#include "opencv2/core/private/fast_gemm.hpp"
+#endif
 
 #include <cmath>
 #include <algorithm>
@@ -774,6 +777,11 @@ int lapack_gemm32f(const float *src1, size_t src1_step, const float *src2, size_
 #if CV_NEON && CV_NEON_AARCH64 && defined(HAVE_LAPACK_BUILTIN)
     // AArch64: the GEMM engine is faster than the built-in reference LAPACK on the shapes LAPACK takes.
     if (cv::gemm_engine::gemm32f(src1, src1_step, src2, src2_step, alpha, src3, src3_step, beta, dst, dst_step, m, n, k, flags))
+        return CV_HAL_ERROR_OK;
+#endif
+#ifdef HAVE_LAPACK_BUILTIN
+    // fastGemm is faster than the built-in reference LAPACK on the shapes LAPACK takes.
+    if (cv::hal::fastGemm32f(src1, src1_step, src2, src2_step, alpha, src3, src3_step, beta, dst, dst_step, m, n, k, flags))
         return CV_HAL_ERROR_OK;
 #endif
     return lapack_gemm(src1, src1_step, src2, src2_step, alpha, src3, src3_step, beta, dst, dst_step, m, n, k, flags);
