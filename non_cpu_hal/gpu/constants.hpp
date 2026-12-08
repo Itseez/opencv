@@ -4,6 +4,10 @@
 // Copyright (C) 2026, BigVision LLC, all rights reserved.
 // Third party copyrights are property of their respective owners.
 
-// Non-CPU HAL: the kernels of the HIP backend, the same source as CUDA's.
-#define CV_ACCEL_GPU_HIP
-#include "../accel/gpu/gpu_kernels.impl.hpp"
+#ifndef OPENCV_NON_CPU_HAL_GPU_CONSTANTS_HPP
+#define OPENCV_NON_CPU_HAL_GPU_CONSTANTS_HPP
+namespace cv { namespace accel { namespace CV_GPU_NS { namespace kernels {
+const int BLOCK_X = 32, BLOCK_Y = 8;
+const long long MAX_GRID_Y = 65535;
+}}}}
+#endif

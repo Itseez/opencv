@@ -160,19 +160,62 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
   use pinned host memory mapped into the GPU, which the CPU uses in place. Pinning and mapping a
   block costs milliseconds, so freed blocks are kept for reuse, up to
   `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (128 MiB by default), and a request takes
-  the smallest kept block that wastes less than an eighth. Shared blocks are retained in size and
-  release-order indexes so best-fit reuse costs O(log n) and trimming visits each evicted block once.
-  It implements `flip` and `transpose`, in place too. Its kernels and runtime calls (`src/accel/gpu/`) are written
-  once for the CUDA and HIP runtimes.
+  the smallest kept block that wastes less than an eighth. It implements `flip`
+  and `transpose`, in place too. Its devices, memory and streams (`src/accel/gpu/`) are written once for the
+  CUDA and HIP runtimes, and so are its kernels and operations, which live in the non-CPU HAL,
+  `non_cpu_hal/gpu/`, one folder per module laid out like the CPU HAL in `hal/ipp/`. A family of a
+  module (`flip`, `transpose`) has three files in its `src/`:
+  `<family>.hpp`, what its kernels and its operation share; `<family>.kernels.hpp`, its kernels,
+  compiled in a translation unit of their own for AOT (`src/cuda/accel_<module>_<family>.cu`,
+  `src/hip/accel_<module>_<family>.hip`) or embedded for JIT; and `<family>.ops.hpp`, its operation, compiled with the GPU
+  backend as a mixin the module combines. A module's `src/common.hpp`, `kernels.hpp` and `ops.hpp`
+  have what its families share, and the top-level `ops.hpp` constructs the module's operations directly. `non_cpu_hal/gpu/`
+  also contains `constants.hpp` (shared host/device constants) and `primitives.hpp` (device helpers). A module's GPU code is built only when the module is, still into
+  `opencv_core`, which holds the runtimes, devices and memory the operations need.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
-  needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
+  uses AOT by default. `opencv_core` links `libamdhip64`, so ROCm must be installed
   wherever that build runs. It has the operations of the CUDA backend, from the same sources.
   Integrated GPUs use pinned host memory as on CUDA, allocated coarse-grained: on fine-grained
   memory every GPU access looks into the CPU caches, up to ten times slower, while the CPU and the
   GPU need to agree only when a stream is synchronized, which is when the CPU may use the data. By
-  default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
-  the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
-  On a GPU the build has no code for, operations run on the CPU.
+  default the kernels use the configured AOT architectures. Optional JIT and CPU fallback are
+  described below.
+
+### GPU kernel compilation
+
+CUDA HAL kernels are compiled ahead of time by default, using the normal CUDA architecture
+settings and PTX forward compatibility. This preserves CUDA builds that run on machines without
+an NVIDIA driver: core does not link directly to the driver or NVRTC.
+
+`OPENCV_ACCEL_CUDA_JIT=ON` opts into CUDA JIT with CUDA 12.8 or newer, whose runtime can load device
+libraries without the driver API. Older toolkits retain AOT. CUDA JIT compiles SASS for the active
+GPU rather than PTX. The legacy FindCUDA path reuses the selected toolkit's headers and paths;
+the first-class-language path reuses the toolkit it already detected.
+
+HIP HAL kernels use AOT by default (`OPENCV_ACCEL_HIP_JIT=OFF`). This needs
+CMake 3.21 or newer and a HIP device compiler. `OPENCV_ACCEL_HIP_JIT=ON` opts into JIT, which
+does not enable the HIP language or select build-time architectures. Runtime compilation uses
+C++17, including with ROCm 10. Only HIP AOT uses the generic GPU-family targets
+by default; `CMAKE_HIP_ARCHITECTURES=native` restricts that build to the build machine's GPUs.
+
+JIT sources are embedded in core; installed builds do not need the source tree. NVRTC and hiprtc
+are opened lazily on first use and are not core link dependencies. Missing compiler headers or
+a missing/incompatible runtime compiler make those operations run on the CPU. Explicit runtime
+library paths can be set with `OPENCV_ACCEL_NVRTC_LIBRARY` and `OPENCV_ACCEL_HIPRTC_LIBRARY`.
+On Windows, HIP JIT uses the detected SDK's versioned HIPRTC DLL by default. JIT adds first-use
+compilation latency; AOT avoids that cost.
+
+Each device owns its JIT cache and loaded modules. A family compiles once for that device: every kernel
+instance its `<family>JitInstances()` lists, in one compilation, since a compilation has a fixed cost
+(about 180 ms with hiprtc on gfx1151, against about 4 ms for each instance of flip). A family whose
+instances are costly to compile can be split into several families. Different families/devices can
+compile concurrently; launches of already compiled families do not wait for an unrelated compile.
+Compilation and load failures are cached and warn once per family/device before CPU fallback. Actual
+launch errors retain the runtime's error code. Devices live as long as the process, and so do their
+modules.
+
+Shared blocks are retained in size and release-order indexes so best-fit reuse costs O(log n) and
+trimming visits each evicted block once.
 
 Adding an operation
 -------------------
@@ -206,7 +249,18 @@ if (accel_flip(_src, _dst, flip_mode))
     return;
 ```
 
-3. Implement it in the backends that can.
+3. Implement it in the backends that can. For the GPU backends, a new family has its three files in
+   `non_cpu_hal/gpu/<module>/src/`, a translation unit of its kernels in core's `src/cuda/` and `src/hip/`,
+   its declarations listed in the module's `src/common.hpp`, and its mixin in the module's `src/ops.hpp`.
+   For JIT, its launchers pass `jitLaunch()` the name expression of the instance they launch, and its
+   `<family>JitInstances()` lists every such name. Add `<module>/<family>` to `_accel_families` in
+   `modules/core/CMakeLists.txt`; this generates its embedded source, its runtime lookup entry and the
+   includes of its launchers together. An unknown family or instance is an assertion failure.
+4. Write the body of each GPU kernel as a `__device__ __forceinline__` function that takes where it runs as a
+   `ThreadContext2D` (block, thread, block size, grid size) and any shared memory as a pointer. The `__global__`
+   kernel only builds that context with `currentThreadContext2D()`, declares the shared memory and calls the body.
+   Inlined, the kernel's code is what it would be with the body written in it, and a fused kernel can call several
+   bodies over its own share of the grid, each with its part of the shared memory.
 
 Not in this version
 -------------------
@@ -232,9 +286,20 @@ call, and written by the CPU through a Mat view before one or four device reads.
 least 1 MiB. It checks that the exact released block, written by the CPU and never flushed, is
 reused and then written by a real GPU launch. `gpu_write_after_cpu_read` checks visibility after a
 GPU overwrites memory the CPU read earlier. Both require a shared-memory GPU; CPU-only runs do not
-validate these coherence cases. Pool bookkeeping is also tested without a GPU at limits 0 and
-128 MiB; run the GPU tests with the pool off too:
+validate these coherence cases.
+
+Run the GPU regressions in both modes on CUDA discrete GPUs, Jetson, and ROCm APUs. In addition to
+normal operation, run missing-compiler fallback in a fresh process (compiler failures are cached):
 
 ```sh
+OPENCV_ACCEL_HIPRTC_LIBRARY=/nonexistent/hiprtc.so ./bin/opencv_test_core --gtest_filter='HIP/Core_Accel_GPU.failed_jit_runs_on_the_cpu/*'
+OPENCV_ACCEL_NVRTC_LIBRARY=/nonexistent/nvrtc.so ./bin/opencv_test_core --gtest_filter='CUDA/Core_Accel_GPU.failed_jit_runs_on_the_cpu/*'
 OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT=0 ./bin/opencv_test_core --gtest_filter='*Core_Accel*'
 ```
+
+The CUDA missing-compiler case requires `OPENCV_ACCEL_CUDA_JIT=ON` and CUDA 12.8+. The JIT fallback
+test on HIP requires `OPENCV_ACCEL_HIP_JIT=ON`. Both tests require an explicitly invalid compiler path
+and skip otherwise. The `kernels_are_launched` GPU test requires successful direct backend launches,
+so shared-memory flags cannot disguise CPU fallback. Pool bookkeeping is also tested
+without a GPU at limits 0 and 128 MiB. Tests that require hardware skip when it is absent; a CPU-only run
+does not validate shared-memory coherency on an APU or Jetson.

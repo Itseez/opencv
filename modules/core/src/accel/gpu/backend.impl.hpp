@@ -13,9 +13,12 @@
 #include "opencv2/core/private/accel_backend.hpp"
 #include "opencv2/core/utils/configuration.private.hpp"
 #include "opencv2/core/utils/logger.hpp"
-#include "gpu_kernels.hpp"
+#include "runtime.hpp"
 #include "../shared_pool.hpp"
+#include "gpu/common.hpp"    // non_cpu_hal/: what the kernels and operations of every module share
 
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -130,7 +133,8 @@ public:
 class GpuStream CV_FINAL : public Stream
 {
 public:
-    GpuStream(int device, unsigned int eventFlags) : device_(device), s_(0), eventFlags_(eventFlags)
+    GpuStream(int device, unsigned int eventFlags, const std::shared_ptr<kernels::JitCache>& jit)
+        : device_(device), s_(0), eventFlags_(eventFlags), jit_(jit)
     {
         DeviceGuard g(device);
         check(CV_GPU(StreamCreateWithFlags)(&s_, CV_GPU(StreamNonBlocking)), "StreamCreateWithFlags");
@@ -159,6 +163,7 @@ public:
     const int device_;
     CV_GPU(Stream_t) s_;
     const unsigned int eventFlags_;
+    const std::shared_ptr<kernels::JitCache> jit_;
 };
 
 //! the launch failed because the build has no code for this GPU; ROCm reports that in several ways
@@ -179,6 +184,8 @@ GpuStream& gpuStreamOf(Stream& s)
     return *gs;
 }
 
+void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
+
 /** @brief Bytes of freed shared memory a device keeps for reuse: OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT,
 128 MiB by default, 0 to free every block at once. */
 size_t sharedPoolLimit()
@@ -196,68 +203,11 @@ size_t sharedCapacity(size_t size)
     return (size + granularity - 1) & ~(granularity - 1);
 }
 
-/* Whether the kernels can run on @p src and @p dst: 2-D, an element size they move, no Mat view
-   alive (UMat::handle() needs that), and either separate buffers or the same view (in place).
-   Other views of one buffer may overlap, which the kernels do not handle. */
-bool runnable(const UMat& src, const UMat& dst)
-{
-    return src.dims == 2 && kernels::supportedElementSize((int)src.elemSize()) &&
-           src.u->refcount == 0 && dst.u->refcount == 0 &&
-           (src.u != dst.u || (src.offset == dst.offset && src.step[0] == dst.step[0]));
-}
-
-class GpuCoreOps CV_FINAL : public CoreOps
-{
-public:
-    bool flip(const UMat& src, UMat& dst, int flipCode, Stream& stream) CV_OVERRIDE
-    {
-        if (!runnable(src, dst))
-            return false;
-        GpuStream& s = gpuStreamOf(stream);
-        DeviceGuard g(s.device_);
-        const unsigned char* sp = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
-        unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
-        const int esz = (int)src.elemSize();
-        const CV_GPU(Error_t) r = src.u == dst.u
-              ? kernels::flipInplace(dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_)
-              : kernels::flip(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, flipCode, s.s_);
-        if (noKernelImage(r))
-        {
-            (void)CV_GPU(GetLastError)();
-            return false;   // no code for this GPU in the build: nothing was queued, the CPU runs it
-        }
-        check(r, "flip");
-        stream.retain({ src, dst });
-        return true;
-    }
-
-    bool transpose(const UMat& src, UMat& dst, Stream& stream) CV_OVERRIDE
-    {
-        if (!runnable(src, dst) || (src.u == dst.u && src.rows != src.cols))
-            return false;
-        GpuStream& s = gpuStreamOf(stream);
-        DeviceGuard g(s.device_);
-        const unsigned char* sp = (const unsigned char*)src.handle(ACCESS_READ) + src.offset;
-        unsigned char* dp = (unsigned char*)dst.handle(ACCESS_WRITE) + dst.offset;
-        const int esz = (int)src.elemSize();
-        const CV_GPU(Error_t) r = src.u == dst.u
-              ? kernels::transposeInplace(dp, dst.step[0], src.rows, esz, s.s_)
-              : kernels::transpose(sp, src.step[0], dp, dst.step[0], src.rows, src.cols, esz, s.s_);
-        if (noKernelImage(r))
-        {
-            (void)CV_GPU(GetLastError)();
-            return false;
-        }
-        check(r, "transpose");
-        stream.retain({ src, dst });
-        return true;
-    }
-};
-
 //! one device; a backend's constructor says whether the CPU addresses its memory (shared)
 struct GpuDevice
 {
     cvGpuDeviceProp prop;
+    std::shared_ptr<kernels::JitCache> jit;
     bool shared = false;                // memory is host memory mapped into the GPU
     std::mutex sharedMutex;
     detail::SharedPool sharedPool;
@@ -269,9 +219,9 @@ struct GpuDevice
 #endif
 };
 
-/* Devices, streams, copies, memory and the core operations. Device memory comes from a
-   stream-ordered pool where the device has pools; shared devices get mapped host memory, whose freed
-   blocks are kept for reuse. */
+/* Devices, streams, copies, memory, and the operations every module registers. Device memory comes
+   from a stream-ordered pool where the device has pools; shared devices get mapped host memory,
+   whose freed blocks are kept for reuse. */
 class GpuBackend : public Backend
 {
 public:
@@ -290,8 +240,12 @@ public:
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
             d->poolsSupported = attr(CV_GPU_ATTR_MEMORY_POOLS, i) != 0;
 #endif
+#ifdef CV_ACCEL_GPU_JIT
+            d->jit = kernels::createJitCache(i);
+#endif
             devs_.push_back(std::move(d));
         }
+        createModuleOps(ops_);
     }
 
     int deviceCount() const CV_OVERRIDE { return (int)devs_.size(); }
@@ -380,12 +334,13 @@ public:
 
     Ptr<Stream> createStream(int device) CV_OVERRIDE
     {
-        return makePtr<GpuStream>(device, eventFlags(device));
+        return makePtr<GpuStream>(device, eventFlags(device), devs_[device]->jit);
     }
 
     Ops* ops(const char* module) CV_OVERRIDE
     {
-        return strcmp(module, "core") == 0 ? &core_ : 0;
+        std::map<std::string, Ptr<Ops> >::const_iterator i = ops_.find(module);
+        return i == ops_.end() ? 0 : i->second.get();
     }
 
 protected:
@@ -536,11 +491,13 @@ private:
     }
 #endif
 
-    GpuCoreOps core_;
+    std::map<std::string, Ptr<Ops> > ops_;     // each module's, by its name
 };
 
 } // namespace
 
 }}} // namespace cv::accel::CV_GPU_NS
+
+#include "gpu/ops.hpp"   // non_cpu_hal/: the operations of every module
 
 #endif // OPENCV_CORE_SRC_ACCEL_GPU_BACKEND_IMPL_HPP
