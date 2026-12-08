@@ -303,6 +303,39 @@ TEST(Objdetect_QRCode_Encode_Kanji, regression)
     }
 }
 
+typedef testing::TestWithParam<int> Objdetect_QRCode_Encode_Kanji_Parameterized;
+TEST_P(Objdetect_QRCode_Encode_Kanji_Parameterized, version)
+{
+    const std::string input_info = "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd\x90\xa2\x8a\x45"; // "Hello World" in Shift-JIS
+    const int version = GetParam();
+
+    QRCodeEncoder::Params params;
+    params.mode = QRCodeEncoder::MODE_KANJI;
+    params.version = version;
+
+    Mat qrcode;
+    Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create(params);
+    encoder->encode(input_info, qrcode);
+    ASSERT_FALSE(qrcode.empty());
+
+    const float scale = 4.0f;
+    std::vector<Point2f> corners(4);
+    corners[0] = Point2f(border_width * scale, border_width * scale);
+    corners[1] = Point2f((qrcode.cols - border_width) * scale, border_width * scale);
+    corners[2] = Point2f((qrcode.cols - border_width) * scale, (qrcode.rows - border_width) * scale);
+    corners[3] = Point2f(border_width * scale, (qrcode.rows - border_width) * scale);
+
+    Mat resized_src;
+    resize(qrcode, resized_src, Size(), scale, scale, INTER_NEAREST);
+
+    Mat straight_barcode;
+    QRCodeDetector detector;
+    std::string decoded_info = detector.decode(resized_src, corners, straight_barcode);
+    EXPECT_EQ(input_info, decoded_info);
+    EXPECT_EQ(detector.getEncoding(), QRCodeEncoder::ECIEncodings::ECI_SHIFT_JIS);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_Encode_Kanji_Parameterized, testing::Values(1, 9, 10, 26, 27, 40));
+
 TEST(Objdetect_QRCode_Encode_Decode_Structured_Append, regression)
 {
     // disabled since QR decoder probably doesn't support structured append mode qr codes
