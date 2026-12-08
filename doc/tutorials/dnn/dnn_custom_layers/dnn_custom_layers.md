@@ -127,20 +127,14 @@ paths can be generated with
 in the opencv_extra repository.
 
 ## Define a custom layer in Python
-The following example shows how to customize OpenCV's layers in Python.
+The following example shows how to define a custom layer in Python. The layer computes
+`y = scale * x + bias`. It is used in a tiny ONNX model with one node of type `ScaleBias`.
+ONNX has no such operation, so OpenCV takes it from the layers registered by the user.
+The sample builds this model in memory, so it does not need any model files.
 
-Let's consider the [Holistically-Nested Edge Detection](https://arxiv.org/abs/1504.06375)
-model. Its `Crop` layers receive two input blobs and crop the first one to match the
-spatial dimensions of the second. OpenCV's built-in `Crop` layer trims from the
-top-left corner, whereas this model expects cropping from the center, so using the
-built-in behaviour directly would produce shifted results with filled borders.
+- Create a class with a constructor and a `forward` method
 
-Next we're going to replace OpenCV's `Crop` layer that makes top-left cropping by
-a centric one.
-
-- Create a class with `getMemoryShapes` and `forward` methods
-
-@snippet dnn/custom_layer.py CropLayer
+@snippet dnn/custom_layer.py ScaleBiasLayer
 
 A Python layer is not derived from cv::dnn::Layer. Its methods only look similar to
 the C++ ones, so they have their own arguments and return values:
@@ -148,10 +142,10 @@ the C++ ones, so they have their own arguments and return values:
 - Constructor `__init__(self, params, blobs)`
 
 Called once for every layer of this type when OpenCV creates it. `params` is a `dict`
-with the layer's hyper-parameters from cv::dnn::LayerParams. Keys are strings and values
-are `int`, `float` or `str` (a tuple of them if a parameter has several values). `blobs`
-is a sequence of numpy arrays with the layer's trained weights. It is empty if the layer
-has no weights.
+with the layer's hyper-parameters from cv::dnn::LayerParams. For an ONNX model these are
+the attributes of the node. Keys are strings and values are `int`, `float` or `str`
+(a tuple of them if a parameter has several values). `blobs` is a sequence of numpy arrays
+with the layer's trained weights. It is empty if the layer has no weights.
 
 - Run a layer `forward(self, inputs)`
 
@@ -160,9 +154,10 @@ one per output blob. Every output must have the same shape and data type as the 
 blob allocated by OpenCV (usually `numpy.float32`). By default, OpenCV allocates the
 output with the shape of the first input.
 
-@note `forward` should return a list. The example above also defines `getMemoryShapes`,
-but with the new DNN engine this method of the Python class is not called, so the output
-shape cannot be changed from Python.
+@note With the new DNN engine the `getMemoryShapes` method of a Python class is not called,
+so the output shape cannot be changed from Python. Layers that have more inputs than
+outputs, for example a layer with two inputs and one output, currently fail when OpenCV
+allocates the outputs, before `forward` is called.
 
 - Register a new layer.
 
@@ -170,14 +165,14 @@ shape cannot be changed from Python.
 
 `cv.dnn_registerLayer(type, class)` takes the layer type as it is written in the model
 file and the class that creates the layer. Register the layer before reading the model.
+
+- Import the model and run it.
+
+@snippet dnn/custom_layer.py Run
+
 Call `cv.dnn_unregisterLayer(type)` to remove your layer when you do not need it anymore.
 
-That's it! We have replaced an implemented OpenCV's layer to a custom one.
-You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/custom_layer.py).
+@snippet dnn/custom_layer.py Unregister
 
-<table border="0">
-<tr>
-<td>![](js_tutorials/js_assets/lena.jpg)</td>
-<td>![](images/lena_hed.jpg)</td>
-</tr>
-</table>
+That's it! We have created a custom layer in Python and used it to run a network.
+You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/custom_layer.py).
