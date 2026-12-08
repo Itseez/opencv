@@ -142,14 +142,38 @@ a centric one.
 
 @snippet dnn/custom_layer.py CropLayer
 
-@note Both methods should return lists.
+A Python layer is not derived from cv::dnn::Layer. Its methods only look similar to
+the C++ ones, so they have their own arguments and return values:
+
+- Constructor `__init__(self, params, blobs)`
+
+Called once for every layer of this type when OpenCV creates it. `params` is a `dict`
+with the layer's hyper-parameters from cv::dnn::LayerParams. Keys are strings and values
+are `int`, `float` or `str` (a tuple of them if a parameter has several values). `blobs`
+is a sequence of numpy arrays with the layer's trained weights. It is empty if the layer
+has no weights.
+
+- Run a layer `forward(self, inputs)`
+
+`inputs` is a sequence of numpy arrays, one per input blob. Return a list of numpy arrays,
+one per output blob. Every output must have the same shape and data type as the output
+blob allocated by OpenCV (usually `numpy.float32`). By default, OpenCV allocates the
+output with the shape of the first input.
+
+@note `forward` should return a list. The example above also defines `getMemoryShapes`,
+but with the new DNN engine this method of the Python class is not called, so the output
+shape cannot be changed from Python.
 
 - Register a new layer.
 
 @snippet dnn/custom_layer.py Register
 
+`cv.dnn_registerLayer(type, class)` takes the layer type as it is written in the model
+file and the class that creates the layer. Register the layer before reading the model.
+Call `cv.dnn_unregisterLayer(type)` to remove your layer when you do not need it anymore.
+
 That's it! We have replaced an implemented OpenCV's layer to a custom one.
-You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/edge_detection.py).
+You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/custom_layer.py).
 
 <table border="0">
 <tr>
