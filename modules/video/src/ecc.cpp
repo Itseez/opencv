@@ -578,8 +578,6 @@ double cv::findTransformECCWithMask( InputArray templateImage,
         meanStdDev(templateFloat, tmpMean, tmpStd, imageMask);
 
         subtract(imageWarped, imgMean, imageWarped, imageMask);  // zero-mean input
-        if (!templateMask.empty() || !inputMask.empty())
-            imageWarped.setTo(0, imageMask == 0);
         templateZM = Mat::zeros(templateZM.rows, templateZM.cols, templateZM.type());
         subtract(templateFloat, tmpMean, templateZM, imageMask);  // zero-mean template
 

@@ -615,6 +615,22 @@ TEST_P(Video_ECC_EuclideanLargeAngle, converges_past_90_degrees)
     double estAngle = std::atan2((double)warp.at<float>(1, 0), (double)warp.at<float>(0, 0));
     double angleDiff = std::abs(std::atan2(std::sin(estAngle - trueRad), std::cos(estAngle - trueRad)));
     EXPECT_LT(angleDiff, 0.02);
+
+    // Also verify multiscale Euclidean path preserves angles past +/-90 deg
+    Mat msWarp = getRotationMatrix2D(Point2f(sz.width * 0.5f, sz.height * 0.5f), -(angleDeg - 3.0), 1.0);
+    msWarp.convertTo(msWarp, CV_32F);
+    msWarp.at<float>(0, 2) = trueWarp.at<float>(0, 2) - 1.0f;
+    msWarp.at<float>(1, 2) = trueWarp.at<float>(1, 2) + 1.0f;
+
+    ECCParameters msParams;
+    msParams.motionType = MOTION_EUCLIDEAN;
+    msParams.criteria = criteria;
+    double msRho = findTransformECCMultiScale(tmpl, input, msWarp, msParams);
+    EXPECT_GT(msRho, 0.90);
+    EXPECT_FALSE(cvIsNaN(msRho));
+    double msEstAngle = std::atan2((double)msWarp.at<float>(1, 0), (double)msWarp.at<float>(0, 0));
+    double msAngleDiff = std::abs(std::atan2(std::sin(msEstAngle - trueRad), std::cos(msEstAngle - trueRad)));
+    EXPECT_LT(msAngleDiff, 0.02);
 }
 
 INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_EuclideanLargeAngle,
