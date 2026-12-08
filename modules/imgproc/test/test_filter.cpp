@@ -1070,7 +1070,7 @@ TEST(Imgproc_MedianBlur, sortnet_exact_all_depths_and_shapes)
     const int depths[] = { CV_8U, CV_16U, CV_16S, CV_32F };
     const int ksizes[] = { 3, 5, 7 };
     const int channels_list[] = { 1, 2, 3, 4 };
-    const Size sizes[] = { Size(1, 17), Size(17, 1), Size(2, 13), Size(13, 2), Size(3, 13), Size(37, 41) };
+    const Size sizes[] = { Size(1, 17), Size(17, 1), Size(2, 13), Size(13, 2), Size(3, 13), Size(37, 41), Size(37, 65) };
 
     for (int depth : depths)
     {

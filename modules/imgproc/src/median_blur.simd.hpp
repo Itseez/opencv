@@ -644,227 +644,51 @@ template<class VecOp>
 static inline void sortRun5(VecOp& vop, const typename VecOp::value_type* row, int j, int cn, typename VecOp::value_type* dst, int nlanes)
 {
     typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(row + j - cn * 2);
-    VT v1 = vop.load(row + j - cn);
-    VT v2 = vop.load(row + j );
-    VT v3 = vop.load(row + j + cn);
-    VT v4 = vop.load(row + j + cn * 2);
-    vop(v0, v3);
-    vop(v1, v4);
-    vop(v0, v2);
-    vop(v1, v3);
-    vop(v0, v1);
-    vop(v2, v4);
-    vop(v1, v2);
-    vop(v3, v4);
-    vop(v2, v3);
-    vop.store(dst + 0 * nlanes, v0);
-    vop.store(dst + 1 * nlanes, v1);
-    vop.store(dst + 2 * nlanes, v2);
-    vop.store(dst + 3 * nlanes, v3);
+    VT v0 = vop.load(row + j - cn * 2), v1 = vop.load(row + j - cn), v2 = vop.load(row + j);
+    VT v3 = vop.load(row + j + cn), v4 = vop.load(row + j + cn * 2);
+    vop(v0, v3); vop(v1, v4); vop(v0, v2); vop(v1, v3); vop(v0, v1);
+    vop(v2, v4); vop(v1, v2); vop(v3, v4); vop(v2, v3);
+    vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1);
+    vop.store(dst + 2 * nlanes, v2); vop.store(dst + 3 * nlanes, v3);
     vop.store(dst + 4 * nlanes, v4);
 }
 
 template<class VecOp>
-static inline typename VecOp::arg_type med2dRun5(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes)
+static inline typename VecOp::arg_type medBranch5(
+    VecOp& vop,
+    typename VecOp::arg_type b0, typename VecOp::arg_type b1, typename VecOp::arg_type b2,
+    typename VecOp::arg_type b3, typename VecOp::arg_type b4, typename VecOp::arg_type b5,
+    const typename VecOp::value_type* ext, int nlanes)
 {
     typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(runs[0] + 0 * nlanes);
-    VT v1 = vop.load(runs[0] + 1 * nlanes);
-    VT v2 = vop.load(runs[0] + 2 * nlanes);
-    VT v3 = vop.load(runs[0] + 3 * nlanes);
-    VT v4 = vop.load(runs[0] + 4 * nlanes);
-    VT v5 = vop.load(runs[1] + 0 * nlanes);
-    VT v6 = vop.load(runs[1] + 1 * nlanes);
-    VT v7 = vop.load(runs[1] + 2 * nlanes);
-    VT v8 = vop.load(runs[1] + 3 * nlanes);
-    VT v9 = vop.load(runs[1] + 4 * nlanes);
-    VT v10 = vop.load(runs[2] + 0 * nlanes);
-    VT v11 = vop.load(runs[2] + 1 * nlanes);
-    VT v12 = vop.load(runs[2] + 2 * nlanes);
-    VT v13 = vop.load(runs[2] + 3 * nlanes);
-    VT v14 = vop.load(runs[2] + 4 * nlanes);
-    VT v15 = vop.load(runs[3] + 0 * nlanes);
-    VT v16 = vop.load(runs[3] + 1 * nlanes);
-    VT v17 = vop.load(runs[3] + 2 * nlanes);
-    VT v18 = vop.load(runs[3] + 3 * nlanes);
-    VT v19 = vop.load(runs[3] + 4 * nlanes);
-    VT v20 = vop.load(runs[4] + 0 * nlanes);
-    VT v21 = vop.load(runs[4] + 1 * nlanes);
-    VT v22 = vop.load(runs[4] + 2 * nlanes);
-    VT v23 = vop.load(runs[4] + 3 * nlanes);
-    VT v24 = vop.load(runs[4] + 4 * nlanes);
-    vop(v0, v20);
-    vop(v1, v16);
-    vop(v2, v7);
-    vop(v3, v18);
-    vop(v4, v19);
-    vop(v5, v15);
-    vop(v6, v21);
-    vop(v8, v23);
-    vop(v17, v22);
-    vop.maxOnly(v1, v6);
-    vop(v2, v17);
-    vop(v3, v8);
-    vop(v7, v22);
-    vop(v15, v20);
-    vop(v16, v21);
-    vop.minOnly(v18, v23);
-    vop.maxOnly(v2, v13);
-    vop.maxOnly(v3, v15);
-    vop(v6, v16);
-    vop(v7, v17);
-    vop(v8, v18);
-    vop.minOnly(v9, v22);
-    vop.minOnly(v19, v21);
-    vop.maxOnly(v0, v15);
-    vop.maxOnly(v6, v13);
-    vop(v7, v12);
-    vop(v8, v16);
-    vop(v9, v24);
-    vop.minOnly(v14, v17);
-    vop(v4, v9);
-    vop.maxOnly(v5, v15);
-    vop.maxOnly(v7, v10);
-    vop.maxOnly(v8, v11);
-    vop.minOnly(v13, v16);
-    vop.minOnly(v18, v24);
-    vop.minOnly(v9, v18);
-    vop(v11, v14);
-    vop(v12, v15);
-    vop(v13, v20);
-    vop.maxOnly(v10, v13);
-    vop.maxOnly(v11, v12);
-    vop.minOnly(v15, v19);
-    vop(v4, v13);
-    vop.minOnly(v9, v15);
-    vop(v12, v20);
-    vop.maxOnly(v4, v12);
-    vop.minOnly(v13, v14);
-    vop(v9, v12);
-    vop.minOnly(v13, v20);
-    vop.maxOnly(v9, v13);
-    vop.minOnly(v12, v13);
-    return v12;
+    VT b6 = vop.load(ext + 0 * nlanes), b7 = vop.load(ext + 1 * nlanes), b8 = vop.load(ext + 2 * nlanes);
+    VT b9 = vop.load(ext + 3 * nlanes), b10 = vop.load(ext + 4 * nlanes);
+    vop.maxOnly(b0, b10); vop.maxOnly(b1, b9); vop.maxOnly(b2, b8); vop.maxOnly(b3, b7);
+    vop.maxOnly(b4, b6); vop.minOnly(b7, b8); vop.minOnly(b9, b10); vop.minOnly(b5, b9);
+    vop.minOnly(b6, b7); vop.minOnly(b5, b6);
+    return b5;
 }
 
+// Compute two adjacent 5x5 output rows by sharing the 4 overlapping sorted rows (runs[1..4]).
 template<class VecOp>
 static inline void medJoint2Run5(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes, typename VecOp::value_type* dst0, typename VecOp::value_type* dst1)
 {
     typedef typename VecOp::arg_type VT;
-    VT c0 = vop.load(runs[1] + 0 * nlanes);
-    VT c1 = vop.load(runs[1] + 1 * nlanes);
-    VT c2 = vop.load(runs[1] + 2 * nlanes);
-    VT c3 = vop.load(runs[1] + 3 * nlanes);
-    VT c4 = vop.load(runs[1] + 4 * nlanes);
-    VT c5 = vop.load(runs[2] + 0 * nlanes);
-    VT c6 = vop.load(runs[2] + 1 * nlanes);
-    VT c7 = vop.load(runs[2] + 2 * nlanes);
-    VT c8 = vop.load(runs[2] + 3 * nlanes);
-    VT c9 = vop.load(runs[2] + 4 * nlanes);
-    VT c10 = vop.load(runs[3] + 0 * nlanes);
-    VT c11 = vop.load(runs[3] + 1 * nlanes);
-    VT c12 = vop.load(runs[3] + 2 * nlanes);
-    VT c13 = vop.load(runs[3] + 3 * nlanes);
-    VT c14 = vop.load(runs[3] + 4 * nlanes);
-    VT c15 = vop.load(runs[4] + 0 * nlanes);
-    VT c16 = vop.load(runs[4] + 1 * nlanes);
-    VT c17 = vop.load(runs[4] + 2 * nlanes);
-    VT c18 = vop.load(runs[4] + 3 * nlanes);
-    VT c19 = vop.load(runs[4] + 4 * nlanes);
-    vop(c0, c5);
-    vop(c1, c6);
-    vop(c2, c10);
-    vop(c3, c8);
-    vop(c4, c19);
-    vop(c11, c16);
-    vop(c13, c18);
-    vop(c2, c17);
-    vop(c3, c6);
-    vop(c4, c9);
-    vop(c5, c15);
-    vop(c7, c10);
-    vop(c13, c16);
-    vop.minOnly(c14, c19);
-    vop.maxOnly(c0, c5);
-    vop.maxOnly(c1, c13);
-    vop.maxOnly(c3, c11);
-    vop.minOnly(c6, c18);
-    vop.minOnly(c8, c16);
-    vop.minOnly(c9, c14);
-    vop(c12, c15);
-    vop(c4, c12);
-    vop(c6, c13);
-    vop(c8, c11);
-    vop(c9, c17);
-    vop.maxOnly(c2, c4);
-    vop(c7, c9);
-    vop.minOnly(c10, c17);
-    vop.maxOnly(c4, c7);
-    vop(c9, c12);
-    vop(c10, c15);
-    vop.maxOnly(c5, c7);
-    vop(c9, c10);
-    vop.minOnly(c12, c15);
-    vop(c6, c7);
-    vop(c8, c9);
-    vop(c10, c13);
-    vop(c11, c12);
-    vop.maxOnly(c6, c8);
-    vop(c7, c9);
-    vop(c10, c11);
-    vop.minOnly(c12, c13);
-    vop(c7, c8);
-    vop(c9, c10);
-    vop(c11, c12);
-    {
-        VT b0 = c7;
-        VT b1 = c8;
-        VT b2 = c9;
-        VT b3 = c10;
-        VT b4 = c11;
-        VT b5 = c12;
-        VT b6 = vop.load(runs[0] + 0 * nlanes);
-        VT b7 = vop.load(runs[0] + 1 * nlanes);
-        VT b8 = vop.load(runs[0] + 2 * nlanes);
-        VT b9 = vop.load(runs[0] + 3 * nlanes);
-        VT b10 = vop.load(runs[0] + 4 * nlanes);
-        vop.maxOnly(b0, b10);
-        vop.maxOnly(b1, b9);
-        vop.maxOnly(b2, b8);
-        vop.maxOnly(b3, b7);
-        vop.maxOnly(b4, b6);
-        vop.minOnly(b7, b8);
-        vop.minOnly(b9, b10);
-        vop.minOnly(b5, b9);
-        vop.minOnly(b6, b7);
-        vop.minOnly(b5, b6);
-        vop.store(dst0, b5);
-    }
-    {
-        VT b0 = c7;
-        VT b1 = c8;
-        VT b2 = c9;
-        VT b3 = c10;
-        VT b4 = c11;
-        VT b5 = c12;
-        VT b6 = vop.load(runs[5] + 0 * nlanes);
-        VT b7 = vop.load(runs[5] + 1 * nlanes);
-        VT b8 = vop.load(runs[5] + 2 * nlanes);
-        VT b9 = vop.load(runs[5] + 3 * nlanes);
-        VT b10 = vop.load(runs[5] + 4 * nlanes);
-        vop.maxOnly(b0, b10);
-        vop.maxOnly(b1, b9);
-        vop.maxOnly(b2, b8);
-        vop.maxOnly(b3, b7);
-        vop.maxOnly(b4, b6);
-        vop.minOnly(b7, b8);
-        vop.minOnly(b9, b10);
-        vop.minOnly(b5, b9);
-        vop.minOnly(b6, b7);
-        vop.minOnly(b5, b6);
-        vop.store(dst1, b5);
-    }
+    VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes);
+    VT c5 = vop.load(runs[2] + 0 * nlanes), c6 = vop.load(runs[2] + 1 * nlanes), c7 = vop.load(runs[2] + 2 * nlanes), c8 = vop.load(runs[2] + 3 * nlanes), c9 = vop.load(runs[2] + 4 * nlanes);
+    VT c10 = vop.load(runs[3] + 0 * nlanes), c11 = vop.load(runs[3] + 1 * nlanes), c12 = vop.load(runs[3] + 2 * nlanes), c13 = vop.load(runs[3] + 3 * nlanes), c14 = vop.load(runs[3] + 4 * nlanes);
+    VT c15 = vop.load(runs[4] + 0 * nlanes), c16 = vop.load(runs[4] + 1 * nlanes), c17 = vop.load(runs[4] + 2 * nlanes), c18 = vop.load(runs[4] + 3 * nlanes), c19 = vop.load(runs[4] + 4 * nlanes);
+    vop(c0, c5); vop(c1, c6); vop(c2, c10); vop(c3, c8); vop(c4, c19);
+    vop(c11, c16); vop(c13, c18); vop(c2, c17); vop(c3, c6); vop(c4, c9);
+    vop(c5, c15); vop(c7, c10); vop(c13, c16); vop.minOnly(c14, c19); vop.maxOnly(c0, c5);
+    vop.maxOnly(c1, c13); vop.maxOnly(c3, c11); vop.minOnly(c6, c18); vop.minOnly(c8, c16); vop.minOnly(c9, c14);
+    vop(c12, c15); vop(c4, c12); vop(c6, c13); vop(c8, c11); vop(c9, c17);
+    vop.maxOnly(c2, c4); vop(c7, c9); vop.minOnly(c10, c17); vop.maxOnly(c4, c7); vop(c9, c12);
+    vop(c10, c15); vop.maxOnly(c5, c7); vop(c9, c10); vop.minOnly(c12, c15); vop(c6, c7);
+    vop(c8, c9); vop(c10, c13); vop(c11, c12); vop.maxOnly(c6, c8); vop(c7, c9);
+    vop(c10, c11); vop.minOnly(c12, c13); vop(c7, c8); vop(c9, c10); vop(c11, c12);
+    vop.store(dst0, medBranch5(vop, c7, c8, c9, c10, c11, c12, runs[0], nlanes));
+    vop.store(dst1, medBranch5(vop, c7, c8, c9, c10, c11, c12, runs[5], nlanes));
 }
 
 template<class VecOp>
@@ -910,11 +734,15 @@ static void medianBlur_Joint2_SIMD_5(const typename VecOp::value_type* src, int 
             }
             if (y < y_end)
             {
-                int s_n0 = (head + 4) % 6;
-                sortRun5(vop, src + (size_t)std::min(y + 2, height - 1) * sstep, j, cn, ring[s_n0], nlanes);
-                const T* runs[5];
-                for (int r = 0; r < 5; r++) runs[r] = ring[(head + r) % 6];
-                vop.store(dst + (size_t)y * dstep + j, med2dRun5(vop, runs, nlanes));
+                // Odd height: overlap the final pair (height - 2, height - 1).
+                const int y_last = y_end - 2;
+                for (int r = 0; r < 6; r++)
+                {
+                    int ry = std::max(0, std::min(y_last + r - 2, height - 1));
+                    sortRun5(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
+                }
+                const T* runs[6] = { ring[0], ring[1], ring[2], ring[3], ring[4], ring[5] };
+                medJoint2Run5(vop, runs, nlanes, dst + (size_t)y_last * dstep + j, dst + (size_t)(y_last + 1) * dstep + j);
             }
             if (j == j_end - nlanes) break;
         }
@@ -925,488 +753,77 @@ template<class VecOp>
 static inline void sortRun7(VecOp& vop, const typename VecOp::value_type* row, int j, int cn, typename VecOp::value_type* dst, int nlanes)
 {
     typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(row + j - cn * 3);
-    VT v1 = vop.load(row + j - cn * 2);
-    VT v2 = vop.load(row + j - cn);
-    VT v3 = vop.load(row + j );
-    VT v4 = vop.load(row + j + cn);
-    VT v5 = vop.load(row + j + cn * 2);
+    VT v0 = vop.load(row + j - cn * 3), v1 = vop.load(row + j - cn * 2), v2 = vop.load(row + j - cn);
+    VT v3 = vop.load(row + j), v4 = vop.load(row + j + cn), v5 = vop.load(row + j + cn * 2);
     VT v6 = vop.load(row + j + cn * 3);
-    vop(v0, v6);
-    vop(v2, v3);
-    vop(v4, v5);
-    vop(v0, v2);
-    vop(v1, v4);
-    vop(v3, v6);
-    vop(v0, v1);
-    vop(v2, v5);
-    vop(v3, v4);
-    vop(v1, v2);
-    vop(v4, v6);
-    vop(v2, v3);
-    vop(v4, v5);
-    vop(v1, v2);
-    vop(v3, v4);
-    vop(v5, v6);
-    vop.store(dst + 0 * nlanes, v0);
-    vop.store(dst + 1 * nlanes, v1);
-    vop.store(dst + 2 * nlanes, v2);
-    vop.store(dst + 3 * nlanes, v3);
-    vop.store(dst + 4 * nlanes, v4);
-    vop.store(dst + 5 * nlanes, v5);
+    vop(v0, v6); vop(v2, v3); vop(v4, v5); vop(v0, v2); vop(v1, v4); vop(v3, v6);
+    vop(v0, v1); vop(v2, v5); vop(v3, v4); vop(v1, v2); vop(v4, v6); vop(v2, v3);
+    vop(v4, v5); vop(v1, v2); vop(v3, v4); vop(v5, v6);
+    vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1); vop.store(dst + 2 * nlanes, v2);
+    vop.store(dst + 3 * nlanes, v3); vop.store(dst + 4 * nlanes, v4); vop.store(dst + 5 * nlanes, v5);
     vop.store(dst + 6 * nlanes, v6);
 }
 
 template<class VecOp>
-static inline typename VecOp::arg_type med2dRun7(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes)
+static inline typename VecOp::arg_type medBranch7(
+    VecOp& vop,
+    typename VecOp::arg_type b0, typename VecOp::arg_type b1, typename VecOp::arg_type b2, typename VecOp::arg_type b3,
+    typename VecOp::arg_type b4, typename VecOp::arg_type b5, typename VecOp::arg_type b6, typename VecOp::arg_type b7,
+    const typename VecOp::value_type* ext, int nlanes)
 {
     typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(runs[0] + 0 * nlanes);
-    VT v1 = vop.load(runs[0] + 1 * nlanes);
-    VT v2 = vop.load(runs[0] + 2 * nlanes);
-    VT v3 = vop.load(runs[0] + 3 * nlanes);
-    VT v4 = vop.load(runs[0] + 4 * nlanes);
-    VT v5 = vop.load(runs[0] + 5 * nlanes);
-    VT v6 = vop.load(runs[0] + 6 * nlanes);
-    VT v7 = vop.load(runs[1] + 0 * nlanes);
-    VT v8 = vop.load(runs[1] + 1 * nlanes);
-    VT v9 = vop.load(runs[1] + 2 * nlanes);
-    VT v10 = vop.load(runs[1] + 3 * nlanes);
-    VT v11 = vop.load(runs[1] + 4 * nlanes);
-    VT v12 = vop.load(runs[1] + 5 * nlanes);
-    VT v13 = vop.load(runs[1] + 6 * nlanes);
-    VT v14 = vop.load(runs[2] + 0 * nlanes);
-    VT v15 = vop.load(runs[2] + 1 * nlanes);
-    VT v16 = vop.load(runs[2] + 2 * nlanes);
-    VT v17 = vop.load(runs[2] + 3 * nlanes);
-    VT v18 = vop.load(runs[2] + 4 * nlanes);
-    VT v19 = vop.load(runs[2] + 5 * nlanes);
-    VT v20 = vop.load(runs[2] + 6 * nlanes);
-    VT v21 = vop.load(runs[3] + 0 * nlanes);
-    VT v22 = vop.load(runs[3] + 1 * nlanes);
-    VT v23 = vop.load(runs[3] + 2 * nlanes);
-    VT v24 = vop.load(runs[3] + 3 * nlanes);
-    VT v25 = vop.load(runs[3] + 4 * nlanes);
-    VT v26 = vop.load(runs[3] + 5 * nlanes);
-    VT v27 = vop.load(runs[3] + 6 * nlanes);
-    VT v28 = vop.load(runs[4] + 0 * nlanes);
-    VT v29 = vop.load(runs[4] + 1 * nlanes);
-    VT v30 = vop.load(runs[4] + 2 * nlanes);
-    VT v31 = vop.load(runs[4] + 3 * nlanes);
-    VT v32 = vop.load(runs[4] + 4 * nlanes);
-    VT v33 = vop.load(runs[4] + 5 * nlanes);
-    VT v34 = vop.load(runs[4] + 6 * nlanes);
-    VT v35 = vop.load(runs[5] + 0 * nlanes);
-    VT v36 = vop.load(runs[5] + 1 * nlanes);
-    VT v37 = vop.load(runs[5] + 2 * nlanes);
-    VT v38 = vop.load(runs[5] + 3 * nlanes);
-    VT v39 = vop.load(runs[5] + 4 * nlanes);
-    VT v40 = vop.load(runs[5] + 5 * nlanes);
-    VT v41 = vop.load(runs[5] + 6 * nlanes);
-    VT v42 = vop.load(runs[6] + 0 * nlanes);
-    VT v43 = vop.load(runs[6] + 1 * nlanes);
-    VT v44 = vop.load(runs[6] + 2 * nlanes);
-    VT v45 = vop.load(runs[6] + 3 * nlanes);
-    VT v46 = vop.load(runs[6] + 4 * nlanes);
-    VT v47 = vop.load(runs[6] + 5 * nlanes);
-    VT v48 = vop.load(runs[6] + 6 * nlanes);
-    vop(v0, v42);
-    vop(v1, v43);
-    vop(v2, v44);
-    vop(v3, v45);
-    vop(v4, v46);
-    vop(v5, v47);
-    vop(v6, v48);
-    vop(v7, v35);
-    vop(v9, v37);
-    vop(v14, v21);
-    vop(v15, v22);
-    vop(v16, v30);
-    vop(v17, v24);
-    vop(v18, v25);
-    vop(v19, v26);
-    vop(v20, v27);
-    vop(v29, v36);
-    vop(v31, v38);
-    vop(v32, v39);
-    vop(v33, v40);
-    vop(v34, v41);
-    vop.maxOnly(v0, v7);
-    vop(v1, v15);
-    vop(v3, v17);
-    vop(v4, v18);
-    vop(v5, v19);
-    vop(v6, v20);
-    vop(v8, v29);
-    vop(v9, v16);
-    vop(v10, v31);
-    vop(v11, v32);
-    vop(v12, v33);
-    vop(v13, v34);
-    vop(v21, v28);
-    vop(v22, v43);
-    vop(v23, v37);
-    vop(v24, v45);
-    vop(v25, v46);
-    vop(v26, v47);
-    vop.minOnly(v27, v48);
-    vop(v30, v44);
-    vop(v35, v42);
-    vop.maxOnly(v1, v8);
-    vop.maxOnly(v2, v9);
-    vop.maxOnly(v3, v10);
-    vop(v4, v11);
-    vop(v5, v12);
-    vop(v6, v13);
-    vop.maxOnly(v7, v21);
-    vop.maxOnly(v14, v35);
-    vop(v15, v36);
-    vop(v17, v38);
-    vop(v18, v39);
-    vop(v19, v40);
-    vop.minOnly(v20, v41);
-    vop(v22, v29);
-    vop(v23, v30);
-    vop(v24, v31);
-    vop(v25, v32);
-    vop(v26, v33);
-    vop.minOnly(v27, v34);
-    vop(v28, v42);
-    vop(v37, v44);
-    vop.maxOnly(v8, v15);
-    vop(v9, v16);
-    vop(v10, v17);
-    vop(v11, v18);
-    vop(v12, v19);
-    vop(v13, v20);
-    vop(v21, v35);
-    vop(v29, v43);
-    vop(v30, v37);
-    vop(v31, v45);
-    vop.minOnly(v32, v46);
-    vop.minOnly(v33, v47);
-    vop.maxOnly(v9, v23);
-    vop.maxOnly(v15, v22);
-    vop(v16, v30);
-    vop(v17, v24);
-    vop(v18, v25);
-    vop(v19, v26);
-    vop.minOnly(v20, v27);
-    vop.maxOnly(v21, v28);
-    vop(v29, v36);
-    vop(v31, v38);
-    vop.minOnly(v32, v39);
-    vop.minOnly(v33, v40);
-    vop(v10, v17);
-    vop(v11, v18);
-    vop(v12, v19);
-    vop(v13, v20);
-    vop(v16, v23);
-    vop(v22, v29);
-    vop(v24, v31);
-    vop(v25, v32);
-    vop.minOnly(v26, v33);
-    vop(v28, v35);
-    vop(v30, v37);
-    vop(v36, v43);
-    vop.minOnly(v38, v45);
-    vop(v5, v30);
-    vop.maxOnly(v11, v23);
-    vop(v12, v24);
-    vop(v13, v19);
-    vop.maxOnly(v16, v29);
-    vop.minOnly(v18, v44);
-    vop.minOnly(v20, v26);
-    vop.maxOnly(v22, v28);
-    vop.minOnly(v25, v37);
-    vop.minOnly(v32, v38);
-    vop.maxOnly(v4, v5);
-    vop(v6, v25);
-    vop.maxOnly(v12, v29);
-    vop.minOnly(v13, v31);
-    vop.maxOnly(v17, v28);
-    vop(v18, v30);
-    vop.minOnly(v19, v36);
-    vop.minOnly(v32, v43);
-    vop.maxOnly(v5, v28);
-    vop(v6, v42);
-    vop.maxOnly(v10, v32);
-    vop(v13, v35);
-    vop.maxOnly(v6, v28);
-    vop.maxOnly(v13, v18);
-    vop.minOnly(v24, v32);
-    vop.minOnly(v25, v35);
-    vop(v29, v42);
-    vop(v18, v24);
-    vop(v19, v28);
-    vop.minOnly(v20, v42);
-    vop.maxOnly(v18, v29);
-    vop.maxOnly(v19, v23);
-    vop.minOnly(v20, v30);
-    vop(v25, v28);
-    vop(v20, v29);
-    vop(v23, v25);
-    vop.minOnly(v24, v28);
-    vop.maxOnly(v20, v23);
-    vop.minOnly(v25, v29);
-    vop(v24, v25);
-    vop.maxOnly(v23, v24);
-    vop.minOnly(v24, v25);
-    return v24;
+    VT b8 = vop.load(ext + 0 * nlanes), b9 = vop.load(ext + 1 * nlanes), b10 = vop.load(ext + 2 * nlanes);
+    VT b11 = vop.load(ext + 3 * nlanes), b12 = vop.load(ext + 4 * nlanes), b13 = vop.load(ext + 5 * nlanes);
+    VT b14 = vop.load(ext + 6 * nlanes);
+    vop.maxOnly(b0, b14); vop.maxOnly(b1, b8); vop.minOnly(b2, b13); vop.minOnly(b4, b12);
+    vop.maxOnly(b5, b9); vop.minOnly(b6, b10); vop.minOnly(b7, b11); vop.maxOnly(b2, b4);
+    vop.minOnly(b3, b14); vop.maxOnly(b6, b8); vop.minOnly(b7, b9); vop.maxOnly(b3, b7);
+    vop.maxOnly(b4, b8); vop.minOnly(b7, b8);
+    return b7;
 }
 
+// Compute two adjacent 7x7 output rows by sharing the 6 overlapping sorted rows (runs[1..6]).
 template<class VecOp>
 static inline void medJoint2Run7(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes, typename VecOp::value_type* dst0, typename VecOp::value_type* dst1)
 {
     typedef typename VecOp::arg_type VT;
-    VT c0 = vop.load(runs[1] + 0 * nlanes);
-    VT c1 = vop.load(runs[1] + 1 * nlanes);
-    VT c2 = vop.load(runs[1] + 2 * nlanes);
-    VT c3 = vop.load(runs[1] + 3 * nlanes);
-    VT c4 = vop.load(runs[1] + 4 * nlanes);
-    VT c5 = vop.load(runs[1] + 5 * nlanes);
-    VT c6 = vop.load(runs[1] + 6 * nlanes);
-    VT c7 = vop.load(runs[2] + 0 * nlanes);
-    VT c8 = vop.load(runs[2] + 1 * nlanes);
-    VT c9 = vop.load(runs[2] + 2 * nlanes);
-    VT c10 = vop.load(runs[2] + 3 * nlanes);
-    VT c11 = vop.load(runs[2] + 4 * nlanes);
-    VT c12 = vop.load(runs[2] + 5 * nlanes);
-    VT c13 = vop.load(runs[2] + 6 * nlanes);
-    VT c14 = vop.load(runs[3] + 0 * nlanes);
-    VT c15 = vop.load(runs[3] + 1 * nlanes);
-    VT c16 = vop.load(runs[3] + 2 * nlanes);
-    VT c17 = vop.load(runs[3] + 3 * nlanes);
-    VT c18 = vop.load(runs[3] + 4 * nlanes);
-    VT c19 = vop.load(runs[3] + 5 * nlanes);
-    VT c20 = vop.load(runs[3] + 6 * nlanes);
-    VT c21 = vop.load(runs[4] + 0 * nlanes);
-    VT c22 = vop.load(runs[4] + 1 * nlanes);
-    VT c23 = vop.load(runs[4] + 2 * nlanes);
-    VT c24 = vop.load(runs[4] + 3 * nlanes);
-    VT c25 = vop.load(runs[4] + 4 * nlanes);
-    VT c26 = vop.load(runs[4] + 5 * nlanes);
-    VT c27 = vop.load(runs[4] + 6 * nlanes);
-    VT c28 = vop.load(runs[5] + 0 * nlanes);
-    VT c29 = vop.load(runs[5] + 1 * nlanes);
-    VT c30 = vop.load(runs[5] + 2 * nlanes);
-    VT c31 = vop.load(runs[5] + 3 * nlanes);
-    VT c32 = vop.load(runs[5] + 4 * nlanes);
-    VT c33 = vop.load(runs[5] + 5 * nlanes);
-    VT c34 = vop.load(runs[5] + 6 * nlanes);
-    VT c35 = vop.load(runs[6] + 0 * nlanes);
-    VT c36 = vop.load(runs[6] + 1 * nlanes);
-    VT c37 = vop.load(runs[6] + 2 * nlanes);
-    VT c38 = vop.load(runs[6] + 3 * nlanes);
-    VT c39 = vop.load(runs[6] + 4 * nlanes);
-    VT c40 = vop.load(runs[6] + 5 * nlanes);
-    VT c41 = vop.load(runs[6] + 6 * nlanes);
-    vop(c0, c35);
-    vop(c1, c36);
-    vop(c2, c37);
-    vop(c3, c38);
-    vop(c4, c39);
-    vop(c5, c40);
-    vop(c6, c41);
-    vop(c7, c21);
-    vop(c8, c22);
-    vop(c9, c23);
-    vop(c10, c24);
-    vop(c11, c25);
-    vop(c12, c26);
-    vop(c13, c27);
-    vop(c14, c28);
-    vop(c15, c29);
-    vop(c16, c30);
-    vop(c17, c31);
-    vop(c18, c32);
-    vop(c19, c33);
-    vop(c20, c34);
-    vop.maxOnly(c7, c14);
-    vop(c8, c15);
-    vop(c9, c16);
-    vop(c10, c17);
-    vop(c11, c18);
-    vop(c12, c19);
-    vop(c13, c20);
-    vop(c21, c28);
-    vop(c22, c29);
-    vop(c23, c30);
-    vop(c24, c31);
-    vop(c25, c32);
-    vop(c26, c33);
-    vop.minOnly(c27, c34);
-    vop.maxOnly(c0, c21);
-    vop(c1, c22);
-    vop(c2, c23);
-    vop(c3, c24);
-    vop(c4, c25);
-    vop(c5, c26);
-    vop(c6, c27);
-    vop(c14, c35);
-    vop(c15, c36);
-    vop(c16, c37);
-    vop(c17, c38);
-    vop(c18, c39);
-    vop(c19, c40);
-    vop.minOnly(c20, c41);
-    vop.maxOnly(c1, c8);
-    vop.maxOnly(c2, c9);
-    vop(c3, c10);
-    vop(c4, c11);
-    vop(c5, c12);
-    vop(c6, c13);
-    vop.maxOnly(c14, c21);
-    vop(c15, c22);
-    vop(c16, c23);
-    vop(c17, c24);
-    vop(c18, c25);
-    vop(c19, c26);
-    vop.minOnly(c20, c27);
-    vop(c28, c35);
-    vop(c29, c36);
-    vop(c30, c37);
-    vop(c31, c38);
-    vop.minOnly(c32, c39);
-    vop.minOnly(c33, c40);
-    vop.minOnly(c5, c38);
-    vop.maxOnly(c8, c15);
-    vop(c9, c16);
-    vop(c10, c17);
-    vop(c11, c18);
-    vop(c12, c19);
-    vop(c13, c20);
-    vop(c21, c28);
-    vop(c22, c29);
-    vop(c23, c30);
-    vop(c24, c31);
-    vop(c25, c32);
-    vop.minOnly(c26, c33);
-    vop(c12, c25);
-    vop.minOnly(c13, c37);
-    vop.maxOnly(c15, c21);
-    vop(c16, c29);
-    vop(c17, c36);
-    vop.minOnly(c19, c31);
-    vop(c23, c35);
-    vop.maxOnly(c3, c29);
-    vop.maxOnly(c5, c16);
-    vop(c6, c12);
-    vop.maxOnly(c9, c17);
-    vop(c13, c24);
-    vop(c18, c36);
-    vop.minOnly(c25, c32);
-    vop.minOnly(c26, c35);
-    vop.maxOnly(c6, c21);
-    vop(c11, c16);
-    vop(c12, c30);
-    vop(c18, c23);
-    vop.minOnly(c20, c26);
-    vop.maxOnly(c11, c22);
-    vop(c12, c23);
-    vop(c16, c29);
-    vop(c18, c28);
-    vop(c20, c21);
-    vop.minOnly(c30, c36);
-    vop.maxOnly(c4, c28);
-    vop.maxOnly(c10, c18);
-    vop(c12, c22);
-    vop(c19, c29);
-    vop.minOnly(c25, c30);
-    vop(c13, c28);
-    vop(c16, c18);
-    vop(c19, c23);
-    vop.minOnly(c24, c29);
-    vop(c12, c18);
-    vop(c13, c17);
-    vop(c19, c22);
-    vop(c21, c24);
-    vop(c23, c25);
-    vop.maxOnly(c12, c16);
-    vop(c17, c20);
-    vop(c18, c19);
-    vop(c21, c28);
-    vop.maxOnly(c16, c17);
-    vop(c20, c21);
-    vop(c23, c28);
-    vop(c13, c17);
-    vop(c18, c20);
-    vop(c19, c21);
-    vop(c22, c23);
-    vop.minOnly(c24, c28);
-    vop.maxOnly(c13, c18);
-    vop(c17, c19);
-    vop(c20, c22);
-    vop(c21, c23);
-    vop.minOnly(c24, c25);
-    vop(c17, c18);
-    vop(c19, c20);
-    vop(c21, c22);
-    vop(c23, c24);
-    {
-        VT b0 = c17;
-        VT b1 = c18;
-        VT b2 = c19;
-        VT b3 = c20;
-        VT b4 = c21;
-        VT b5 = c22;
-        VT b6 = c23;
-        VT b7 = c24;
-        VT b8 = vop.load(runs[0] + 0 * nlanes);
-        VT b9 = vop.load(runs[0] + 1 * nlanes);
-        VT b10 = vop.load(runs[0] + 2 * nlanes);
-        VT b11 = vop.load(runs[0] + 3 * nlanes);
-        VT b12 = vop.load(runs[0] + 4 * nlanes);
-        VT b13 = vop.load(runs[0] + 5 * nlanes);
-        VT b14 = vop.load(runs[0] + 6 * nlanes);
-        vop.maxOnly(b0, b14);
-        vop.maxOnly(b1, b8);
-        vop.minOnly(b2, b13);
-        vop.minOnly(b4, b12);
-        vop.maxOnly(b5, b9);
-        vop.minOnly(b6, b10);
-        vop.minOnly(b7, b11);
-        vop.maxOnly(b2, b4);
-        vop.minOnly(b3, b14);
-        vop.maxOnly(b6, b8);
-        vop.minOnly(b7, b9);
-        vop.maxOnly(b3, b7);
-        vop.maxOnly(b4, b8);
-        vop.minOnly(b7, b8);
-        vop.store(dst0, b7);
-    }
-    {
-        VT b0 = c17;
-        VT b1 = c18;
-        VT b2 = c19;
-        VT b3 = c20;
-        VT b4 = c21;
-        VT b5 = c22;
-        VT b6 = c23;
-        VT b7 = c24;
-        VT b8 = vop.load(runs[7] + 0 * nlanes);
-        VT b9 = vop.load(runs[7] + 1 * nlanes);
-        VT b10 = vop.load(runs[7] + 2 * nlanes);
-        VT b11 = vop.load(runs[7] + 3 * nlanes);
-        VT b12 = vop.load(runs[7] + 4 * nlanes);
-        VT b13 = vop.load(runs[7] + 5 * nlanes);
-        VT b14 = vop.load(runs[7] + 6 * nlanes);
-        vop.maxOnly(b0, b14);
-        vop.maxOnly(b1, b8);
-        vop.minOnly(b2, b13);
-        vop.minOnly(b4, b12);
-        vop.maxOnly(b5, b9);
-        vop.minOnly(b6, b10);
-        vop.minOnly(b7, b11);
-        vop.maxOnly(b2, b4);
-        vop.minOnly(b3, b14);
-        vop.maxOnly(b6, b8);
-        vop.minOnly(b7, b9);
-        vop.maxOnly(b3, b7);
-        vop.maxOnly(b4, b8);
-        vop.minOnly(b7, b8);
-        vop.store(dst1, b7);
-    }
+    VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes), c5 = vop.load(runs[1] + 5 * nlanes), c6 = vop.load(runs[1] + 6 * nlanes);
+    VT c7 = vop.load(runs[2] + 0 * nlanes), c8 = vop.load(runs[2] + 1 * nlanes), c9 = vop.load(runs[2] + 2 * nlanes), c10 = vop.load(runs[2] + 3 * nlanes), c11 = vop.load(runs[2] + 4 * nlanes), c12 = vop.load(runs[2] + 5 * nlanes), c13 = vop.load(runs[2] + 6 * nlanes);
+    VT c14 = vop.load(runs[3] + 0 * nlanes), c15 = vop.load(runs[3] + 1 * nlanes), c16 = vop.load(runs[3] + 2 * nlanes), c17 = vop.load(runs[3] + 3 * nlanes), c18 = vop.load(runs[3] + 4 * nlanes), c19 = vop.load(runs[3] + 5 * nlanes), c20 = vop.load(runs[3] + 6 * nlanes);
+    VT c21 = vop.load(runs[4] + 0 * nlanes), c22 = vop.load(runs[4] + 1 * nlanes), c23 = vop.load(runs[4] + 2 * nlanes), c24 = vop.load(runs[4] + 3 * nlanes), c25 = vop.load(runs[4] + 4 * nlanes), c26 = vop.load(runs[4] + 5 * nlanes), c27 = vop.load(runs[4] + 6 * nlanes);
+    VT c28 = vop.load(runs[5] + 0 * nlanes), c29 = vop.load(runs[5] + 1 * nlanes), c30 = vop.load(runs[5] + 2 * nlanes), c31 = vop.load(runs[5] + 3 * nlanes), c32 = vop.load(runs[5] + 4 * nlanes), c33 = vop.load(runs[5] + 5 * nlanes), c34 = vop.load(runs[5] + 6 * nlanes);
+    VT c35 = vop.load(runs[6] + 0 * nlanes), c36 = vop.load(runs[6] + 1 * nlanes), c37 = vop.load(runs[6] + 2 * nlanes), c38 = vop.load(runs[6] + 3 * nlanes), c39 = vop.load(runs[6] + 4 * nlanes), c40 = vop.load(runs[6] + 5 * nlanes), c41 = vop.load(runs[6] + 6 * nlanes);
+    vop(c0, c35); vop(c1, c36); vop(c2, c37); vop(c3, c38); vop(c4, c39);
+    vop(c5, c40); vop(c6, c41); vop(c7, c21); vop(c8, c22); vop(c9, c23);
+    vop(c10, c24); vop(c11, c25); vop(c12, c26); vop(c13, c27); vop(c14, c28);
+    vop(c15, c29); vop(c16, c30); vop(c17, c31); vop(c18, c32); vop(c19, c33);
+    vop(c20, c34); vop.maxOnly(c7, c14); vop(c8, c15); vop(c9, c16); vop(c10, c17);
+    vop(c11, c18); vop(c12, c19); vop(c13, c20); vop(c21, c28); vop(c22, c29);
+    vop(c23, c30); vop(c24, c31); vop(c25, c32); vop(c26, c33); vop.minOnly(c27, c34);
+    vop.maxOnly(c0, c21); vop(c1, c22); vop(c2, c23); vop(c3, c24); vop(c4, c25);
+    vop(c5, c26); vop(c6, c27); vop(c14, c35); vop(c15, c36); vop(c16, c37);
+    vop(c17, c38); vop(c18, c39); vop(c19, c40); vop.minOnly(c20, c41); vop.maxOnly(c1, c8);
+    vop.maxOnly(c2, c9); vop(c3, c10); vop(c4, c11); vop(c5, c12); vop(c6, c13);
+    vop.maxOnly(c14, c21); vop(c15, c22); vop(c16, c23); vop(c17, c24); vop(c18, c25);
+    vop(c19, c26); vop.minOnly(c20, c27); vop(c28, c35); vop(c29, c36); vop(c30, c37);
+    vop(c31, c38); vop.minOnly(c32, c39); vop.minOnly(c33, c40); vop.minOnly(c5, c38); vop.maxOnly(c8, c15);
+    vop(c9, c16); vop(c10, c17); vop(c11, c18); vop(c12, c19); vop(c13, c20);
+    vop(c21, c28); vop(c22, c29); vop(c23, c30); vop(c24, c31); vop(c25, c32);
+    vop.minOnly(c26, c33); vop(c12, c25); vop.minOnly(c13, c37); vop.maxOnly(c15, c21); vop(c16, c29);
+    vop(c17, c36); vop.minOnly(c19, c31); vop(c23, c35); vop.maxOnly(c3, c29); vop.maxOnly(c5, c16);
+    vop(c6, c12); vop.maxOnly(c9, c17); vop(c13, c24); vop(c18, c36); vop.minOnly(c25, c32);
+    vop.minOnly(c26, c35); vop.maxOnly(c6, c21); vop(c11, c16); vop(c12, c30); vop(c18, c23);
+    vop.minOnly(c20, c26); vop.maxOnly(c11, c22); vop(c12, c23); vop(c16, c29); vop(c18, c28);
+    vop(c20, c21); vop.minOnly(c30, c36); vop.maxOnly(c4, c28); vop.maxOnly(c10, c18); vop(c12, c22);
+    vop(c19, c29); vop.minOnly(c25, c30); vop(c13, c28); vop(c16, c18); vop(c19, c23);
+    vop.minOnly(c24, c29); vop(c12, c18); vop(c13, c17); vop(c19, c22); vop(c21, c24);
+    vop(c23, c25); vop.maxOnly(c12, c16); vop(c17, c20); vop(c18, c19); vop(c21, c28);
+    vop.maxOnly(c16, c17); vop(c20, c21); vop(c23, c28); vop(c13, c17); vop(c18, c20);
+    vop(c19, c21); vop(c22, c23); vop.minOnly(c24, c28); vop.maxOnly(c13, c18); vop(c17, c19);
+    vop(c20, c22); vop(c21, c23); vop.minOnly(c24, c25); vop(c17, c18); vop(c19, c20);
+    vop(c21, c22); vop(c23, c24);
+    vop.store(dst0, medBranch7(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[0], nlanes));
+    vop.store(dst1, medBranch7(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[7], nlanes));
 }
 
 template<class VecOp>
@@ -1452,11 +869,15 @@ static void medianBlur_Joint2_SIMD_7(const typename VecOp::value_type* src, int 
             }
             if (y < y_end)
             {
-                int s_n0 = (head + 6) % 8;
-                sortRun7(vop, src + (size_t)std::min(y + 3, height - 1) * sstep, j, cn, ring[s_n0], nlanes);
-                const T* runs[7];
-                for (int r = 0; r < 7; r++) runs[r] = ring[(head + r) % 8];
-                vop.store(dst + (size_t)y * dstep + j, med2dRun7(vop, runs, nlanes));
+                // Odd height: overlap the final pair (height - 2, height - 1).
+                const int y_last = y_end - 2;
+                for (int r = 0; r < 8; r++)
+                {
+                    int ry = std::max(0, std::min(y_last + r - 3, height - 1));
+                    sortRun7(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
+                }
+                const T* runs[8] = { ring[0], ring[1], ring[2], ring[3], ring[4], ring[5], ring[6], ring[7] };
+                medJoint2Run7(vop, runs, nlanes, dst + (size_t)y_last * dstep + j, dst + (size_t)(y_last + 1) * dstep + j);
             }
             if (j == j_end - nlanes) break;
         }
@@ -1464,6 +885,32 @@ static void medianBlur_Joint2_SIMD_7(const typename VecOp::value_type* src, int 
 }
 
 #endif
+
+template<typename T>
+static inline T selectMedianScalar(T* a, int n)
+{
+    int l = 0, m = n - 1, k = n / 2;
+    while (l < m)
+    {
+        T x = a[k];
+        int i = l, j = m;
+        do
+        {
+            while (a[i] < x) i++;
+            while (x < a[j]) j--;
+            if (i <= j)
+            {
+                std::swap(a[i], a[j]);
+                i++;
+                j--;
+            }
+        }
+        while (i <= j);
+        if (j < k) l = i;
+        if (k < i) m = j;
+    }
+    return a[k];
+}
 
 template<class Op, class VecOp>
 static void
@@ -1681,11 +1128,7 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
                     int i5 = i < len-2 ? sdelta*2 : i4;
                     int i6 = i < len-3 ? sdelta*3 : i5;
                     WT p[7] = { src[i0], src[i1], src[i2], src[0], src[i4], src[i5], src[i6] };
-                    op(p[0], p[6]); op(p[1], p[2]); op(p[0], p[2]); op(p[3], p[4]);
-                    op(p[1], p[4]); op.maxOnly(p[0], p[1]); op.minOnly(p[4], p[6]); op(p[3], p[5]);
-                    op.minOnly(p[2], p[5]); op.maxOnly(p[1], p[3]); op(p[2], p[4]); op.minOnly(p[3], p[4]);
-                    op.maxOnly(p[2], p[3]);
-                    dst[j] = (T)p[3];
+                    dst[j] = (T)selectMedianScalar(p, 7);
                 }
             return;
         }
@@ -1730,66 +1173,7 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
                         p[k*7+4] = rowk[j4]; p[k*7+5] = rowk[j5]; p[k*7+6] = rowk[j6];
                     }
 
-                    // Verified 229-comparator (410 min/max op) median-49 network, register-scheduled
-                    op(p[0], p[1]); op(p[46], p[47]); op(p[2], p[3]); op(p[0], p[2]);
-                    op(p[1], p[3]); op(p[4], p[5]); op(p[8], p[9]); op(p[38], p[39]);
-                    op(p[42], p[43]); op(p[44], p[45]); op(p[45], p[47]); op(p[44], p[46]);
-                    op(p[6], p[7]); op(p[4], p[6]); op(p[0], p[4]); op(p[2], p[6]);
-                    op(p[5], p[7]); op(p[1], p[5]); op(p[3], p[7]); op(p[10], p[11]);
-                    op(p[8], p[10]); op(p[9], p[11]); op(p[12], p[13]); op(p[34], p[35]);
-                    op(p[36], p[37]); op(p[37], p[39]); op(p[36], p[38]); op(p[40], p[41]);
-                    op(p[41], p[43]); op(p[43], p[47]); op(p[41], p[45]); op(p[40], p[42]);
-                    op(p[42], p[46]); op(p[40], p[44]); op(p[16], p[17]); op(p[30], p[31]);
-                    op(p[14], p[15]); op(p[12], p[14]); op(p[8], p[12]); op(p[0], p[8]);
-                    op(p[4], p[12]); op(p[10], p[14]); op(p[2], p[10]); op(p[6], p[14]);
-                    op(p[13], p[15]); op(p[9], p[13]); op(p[1], p[9]); op(p[11], p[15]);
-                    op(p[3], p[11]); op(p[5], p[13]); op(p[7], p[15]); op(p[18], p[19]);
-                    op(p[16], p[18]); op(p[17], p[19]); op(p[28], p[29]); op(p[29], p[31]);
-                    op(p[28], p[30]); op(p[32], p[33]); op(p[33], p[35]); op(p[35], p[39]);
-                    op(p[39], p[47]); op(p[7], p[39]); op(p[35], p[43]); op(p[11], p[43]);
-                    op(p[3], p[35]); op(p[33], p[37]); op(p[37], p[45]); op(p[13], p[45]);
-                    op(p[33], p[41]); op(p[1], p[33]); op(p[9], p[41]); op(p[5], p[37]);
-                    op(p[32], p[34]); op(p[34], p[38]); op(p[38], p[46]); op(p[14], p[46]);
-                    op(p[6], p[38]); op(p[32], p[36]); op(p[36], p[44]); op(p[4], p[36]);
-                    op(p[12], p[44]); op(p[34], p[42]); op(p[2], p[34]); op(p[10], p[42]);
-                    op(p[32], p[40]); op(p[8], p[40]); op(p[22], p[23]); op(p[24], p[25]);
-                    op(p[20], p[21]); op(p[20], p[22]); op(p[16], p[20]); op(p[18], p[22]);
-                    op(p[21], p[23]); op(p[17], p[21]); op(p[19], p[23]); op(p[26], p[27]);
-                    op(p[25], p[27]); op(p[27], p[31]); op(p[23], p[31]); op(p[23], p[35]);
-                    op(p[25], p[29]); op(p[21], p[29]); op(p[29], p[44]); op.minOnly(p[35], p[44]);
-                    op(p[23], p[29]); op(p[17], p[25]); op(p[9], p[17]); op.maxOnly(p[9], p[32]);
-                    op(p[19], p[27]); op(p[27], p[41]); op.minOnly(p[41], p[47]); op(p[19], p[21]);
-                    op(p[21], p[36]); op(p[13], p[36]); op(p[19], p[40]); op.maxOnly(p[4], p[19]);
-                    op(p[24], p[26]); op(p[26], p[30]); op(p[18], p[26]); op(p[3], p[18]);
-                    op(p[22], p[30]); op(p[30], p[38]); op.minOnly(p[15], p[38]); op.minOnly(p[15], p[41]);
-                    op(p[22], p[40]); op(p[37], p[40]); op.minOnly(p[31], p[40]); op.minOnly(p[31], p[46]);
-                    op(p[5], p[22]); op.maxOnly(p[2], p[5]); op(p[27], p[30]); op(p[14], p[30]);
-                    op.minOnly(p[30], p[35]); op(p[14], p[22]); op(p[24], p[28]); op(p[16], p[24]);
-                    op(p[12], p[24]); op.maxOnly(p[3], p[12]); op(p[18], p[24]); op(p[18], p[21]);
-                    op.maxOnly(p[8], p[18]); op(p[24], p[27]); op(p[20], p[28]); op(p[6], p[20]);
-                    op.maxOnly(p[0], p[6]); op.maxOnly(p[6], p[32]); op(p[17], p[20]); op(p[17], p[33]);
-                    op.maxOnly(p[12], p[17]); op(p[26], p[28]); op(p[11], p[26]); op(p[11], p[34]);
-                    op.maxOnly(p[11], p[18]); op(p[14], p[34]); op(p[7], p[28]); op.minOnly(p[28], p[43]);
-                    op(p[7], p[25]); op(p[7], p[10]); op.maxOnly(p[7], p[16]); op.maxOnly(p[1], p[16]);
-                    op(p[10], p[21]); op(p[10], p[24]); op(p[26], p[29]); op.minOnly(p[29], p[39]);
-                    op.minOnly(p[29], p[36]); op(p[26], p[37]); op(p[26], p[34]); op(p[25], p[42]);
-                    op.minOnly(p[42], p[45]); op(p[27], p[42]); op.minOnly(p[30], p[42]); op(p[25], p[33]);
-                    op(p[13], p[33]); op(p[27], p[33]); op.minOnly(p[31], p[33]); op(p[27], p[34]);
-                    op(p[13], p[21]); op(p[21], p[31]); op(p[21], p[27]); op(p[22], p[28]);
-                    op.minOnly(p[28], p[29]); op(p[22], p[30]); op.minOnly(p[15], p[30]); op(p[19], p[25]);
-                    op.maxOnly(p[18], p[19]); op(p[19], p[24]); op(p[20], p[23]); op(p[5], p[20]);
-                    op.maxOnly(p[5], p[17]); op(p[23], p[37]); op.minOnly(p[27], p[37]); op(p[14], p[20]);
-                    op.maxOnly(p[14], p[16]); op(p[17], p[25]); op.maxOnly(p[17], p[32]); op(p[13], p[20]);
-                    op.maxOnly(p[13], p[19]); op(p[16], p[26]); op.maxOnly(p[16], p[19]); op(p[22], p[27]);
-                    op(p[24], p[32]); op.maxOnly(p[19], p[24]); op(p[23], p[28]); op.minOnly(p[28], p[34]);
-                    op.minOnly(p[28], p[31]); op(p[15], p[23]); op.minOnly(p[23], p[28]); op(p[15], p[21]);
-                    op(p[21], p[23]); op(p[20], p[26]); op.maxOnly(p[10], p[20]); op(p[26], p[32]);
-                    op.minOnly(p[27], p[32]); op.minOnly(p[23], p[27]); op(p[20], p[25]); op.maxOnly(p[15], p[20]);
-                    op(p[21], p[25]); op(p[24], p[26]); op.maxOnly(p[20], p[24]); op(p[22], p[26]);
-                    op.maxOnly(p[21], p[22]); op.minOnly(p[25], p[26]); op(p[22], p[23]); op(p[24], p[25]);
-                    op.maxOnly(p[22], p[24]); op.minOnly(p[23], p[25]); op(p[23], p[24]); op.minOnly(p[24], p[48]);
-                    op.maxOnly(p[23], p[24]);
-                    dst[j] = (T)p[24];
+                    dst[j] = (T)selectMedianScalar(p, 49);
                 }
 
                 if( limit == size.width )
