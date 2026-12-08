@@ -2320,6 +2320,8 @@ public:
         dsize.width *= cn;
         ssize.width *= cn;
         int dy, dx, k = 0;
+        const int* const aofs = ofs;
+        const int* const axofs = xofs;
 
         VecOp vop(scale_x, scale_y, src.channels(), (int)src.step/*, area_ofs*/);
 
@@ -2336,18 +2338,19 @@ public:
                 continue;
             }
 
-            dx = vop(src.template ptr<T>(sy0), D, w);
+            const T* S0 = src.template ptr<T>(sy0);
+            dx = vop(S0, D, w);
             for( ; dx < w; dx++ )
             {
-                const T* S = src.template ptr<T>(sy0) + xofs[dx];
+                const T* S = S0 + axofs[dx];
                 WT sum = 0;
                 k = 0;
                 #if CV_ENABLE_UNROLLED
                 for( ; k <= area - 4; k += 4 )
-                    sum += S[ofs[k]] + S[ofs[k+1]] + S[ofs[k+2]] + S[ofs[k+3]];
+                    sum += S[aofs[k]] + S[aofs[k+1]] + S[aofs[k+2]] + S[aofs[k+3]];
                 #endif
                 for( ; k < area; k++ )
-                    sum += S[ofs[k]];
+                    sum += S[aofs[k]];
 
                 D[dx] = saturate_cast<T>(sum * scale);
             }
