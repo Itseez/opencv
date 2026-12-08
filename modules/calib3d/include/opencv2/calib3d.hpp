@@ -536,15 +536,16 @@ This latter conversion can be useful when using a rendering software to mimic a 
     v = f_y y' + c_y \end{array} \f]
 
     where \f$\alpha\f$ is the skew coefficient. @ref fisheye::calibrate and @ref fisheye::stereoCalibrate
-    estimate it unless @ref fisheye::CALIB_FIX_SKEW or @ref fisheye::CALIB_FIX_INTRINSIC is set (the
-    latter is the default for @ref fisheye::stereoCalibrate), and store it in the camera matrix as
+    estimate it unless @ref fisheye::CALIB_FIX_SKEW is set, or, for @ref fisheye::stereoCalibrate only,
+    @ref fisheye::CALIB_FIX_INTRINSIC (its default), and store it in the camera matrix as
     \f$K_{0,1} = f_x \alpha\f$. When the skew is held fixed and the calibration starts from supplied camera
     matrices (@ref fisheye::CALIB_USE_INTRINSIC_GUESS, or @ref fisheye::stereoCalibrate), it keeps the
     supplied value \f$K_{0,1}/f_x\f$. @ref fisheye::projectPoints and @ref fisheye::distortPoints take
     \f$\alpha\f$ as a separate argument (default 0). @ref fisheye::undistortPoints,
     @ref fisheye::initUndistortRectifyMap and @ref fisheye::undistortImage ignore the source
-    \f$K_{0,1}\f$ and assume \f$\alpha = 0\f$ when removing distortion; a new camera matrix \f$P\f$ passed
-    to them is applied in full. @ref fisheye::estimateNewCameraMatrixForUndistortRectify and
+    \f$K_{0,1}\f$ and assume \f$\alpha = 0\f$ when removing distortion; they apply the leading 3x3 part of
+    the new camera matrix \f$P\f$ in full, including its skew term, and ignore the fourth column of a
+    3x4 \f$P\f$. @ref fisheye::estimateNewCameraMatrixForUndistortRectify and
     @ref fisheye::stereoRectify also ignore the source \f$K_{0,1}\f$. @ref fisheye::solvePnP and
     @ref fisheye::solvePnPRansac remove distortion with \f$\alpha = 0\f$ but then use the full camera
     matrix, including \f$K_{0,1}\f$, so a nonzero skew makes the estimated pose inconsistent. If you
