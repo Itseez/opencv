@@ -1301,17 +1301,6 @@ static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out
 }
 
 #if CV_SIMD256 && defined(__AVX2__)
-#if CV_AVX512_SKX
-// One 512-bit register out of the same 8 floats of two neighbouring blocks.
-static inline __m512 loadPair_(const float* a, const float* b)
-{
-    return _mm512_insertf32x8(_mm512_castps256_ps512(_mm256_loadu_ps(a)), _mm256_loadu_ps(b), 1);
-}
-
-// The sums are separate variables: Clang keeps an array of them in memory.
-#define KPAIR3_512_POSITIONS(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9)
-#endif
-
 // Fast AVX2/AVX-512 3x3 conv for any stride: computes two blocks of 8 output channels at once.
 // Covers the first Kpair_ pairs of full blocks.
 static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void* out__,
@@ -1405,11 +1394,13 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
 #if CV_AVX512_SKX
             // 10 output positions per step, 16 output channels in each register.
             constexpr int NPOS = 10;
-            const __m512 vscale = loadPair_(scalebufA, scalebufB);
-            const __m512 vbias = loadPair_(biasbufA, biasbufB);
-            const __m512 valpha = loadPair_(alphabufA, alphabufB);
+            const __m512 vscale = v512_load_halves(scalebufA, scalebufB).val;
+            const __m512 vbias = v512_load_halves(biasbufA, biasbufB).val;
+            const __m512 valpha = v512_load_halves(alphabufA, alphabufB).val;
             const __m512 vmaxval = _mm512_set1_ps(maxval);
             const float zbuf[C0] = {};
+            // The sums are separate variables: Clang keeps an array of them in memory.
+            #define KPAIR3_512_POSITIONS(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9)
 
             for (int p = p0; p < p1; p += NPOS)
             {
@@ -1442,7 +1433,7 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
                         KPAIR3_512_POSITIONS(KPAIR3_512_BASE)
                         #undef KPAIR3_512_BASE
                         for (int kk = 0; kk < C0; kk++, wA += K0, wB += K0) {
-                            const __m512 w = loadPair_(wA, wB);
+                            const __m512 w = v512_load_halves(wA, wB).val;
                             #define KPAIR3_512_FMA(j) s##j = _mm512_fmadd_ps(_mm512_set1_ps(b##j[kk]), w, s##j);
                             KPAIR3_512_POSITIONS(KPAIR3_512_FMA)
                             #undef KPAIR3_512_FMA
@@ -1458,8 +1449,8 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
                 for (int j = 0; j < npos; j++) {
                     __m512 v = _mm512_fmadd_ps(sum[j], vscale, vbias);
                     if (resbaseA)
-                        v = _mm512_add_ps(v, loadPair_(resbaseA + (size_t)(p + j) * K0,
-                                                       resbaseB + (size_t)(p + j) * K0));
+                        v = _mm512_add_ps(v, v512_load_halves(resbaseA + (size_t)(p + j) * K0,
+                                                              resbaseB + (size_t)(p + j) * K0).val);
                     const __mmask16 negative = _mm512_cmp_ps_mask(v, _mm512_setzero_ps(), _CMP_NGE_UQ);
                     v = _mm512_min_ps(_mm512_mask_mul_ps(v, negative, v, valpha), vmaxval);
                     _mm256_storeu_ps(outA + j * K0, _mm512_castps512_ps256(v));
@@ -1471,6 +1462,7 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
                     activation(outB, outB, npos*K0, activParams);
                 }
             }
+            #undef KPAIR3_512_POSITIONS
 #else
             constexpr int SPAT_BLOCK_SIZE = 6;
             constexpr int MAX_CONV_DIMS = ConvState::MAX_CONV_DIMS;
