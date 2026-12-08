@@ -3927,6 +3927,17 @@ TEST_P(Test_ONNX_layers, MultiHeadAttention_KeyPaddingMaskAndAttentionBias) {
     testONNXModels("multi_head_attention_key_padding_mask_attention_bias", npy, 1e-4, 1e-3, false, true, 5);
 }
 
+// com.microsoft RotaryEmbedding takes position_ids second, unlike ONNX-23 where it comes last.
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_3dInferHeads) {
+    testONNXModels("rotary_embedding_ms_3d_infer_heads", npy, 0, 0, false, true, 4);
+}
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_4dInterleaved) {
+    testONNXModels("rotary_embedding_ms_4d_interleaved", npy, 0, 0, false, true, 4);
+}
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_StartPositionRotaryDim) {
+    testONNXModels("rotary_embedding_ms_start_position_rotary_dim", npy, 0, 0, false, true, 4);
+}
+
 // Batch + multi-head, square attention (B=2, H=4, S_q=S_kv=16, D=D_v=32).
 TEST_P(Test_ONNX_layers, SDPA_MultiHead) {
     testSDPAModel("sdpa_multi_head", 1e-4, 5e-4);
