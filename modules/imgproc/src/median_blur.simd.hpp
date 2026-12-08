@@ -640,246 +640,205 @@ typedef MinMax32f MinMaxVec32f;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
 
-template<class VecOp>
-static inline void sortRun5(VecOp& vop, const typename VecOp::value_type* row, int j, int cn, typename VecOp::value_type* dst, int nlanes)
-{
-    typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(row + j - cn * 2), v1 = vop.load(row + j - cn), v2 = vop.load(row + j);
-    VT v3 = vop.load(row + j + cn), v4 = vop.load(row + j + cn * 2);
-    vop(v0, v3); vop(v1, v4); vop(v0, v2); vop(v1, v3); vop(v0, v1);
-    vop(v2, v4); vop(v1, v2); vop(v3, v4); vop(v2, v3);
-    vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1);
-    vop.store(dst + 2 * nlanes, v2); vop.store(dst + 3 * nlanes, v3);
-    vop.store(dst + 4 * nlanes, v4);
-}
+template<int K, class VecOp>
+struct Joint2Kernel;
 
 template<class VecOp>
-static inline typename VecOp::arg_type medBranch5(
-    VecOp& vop,
-    typename VecOp::arg_type b0, typename VecOp::arg_type b1, typename VecOp::arg_type b2,
-    typename VecOp::arg_type b3, typename VecOp::arg_type b4, typename VecOp::arg_type b5,
-    const typename VecOp::value_type* ext, int nlanes)
-{
-    typedef typename VecOp::arg_type VT;
-    VT b6 = vop.load(ext + 0 * nlanes), b7 = vop.load(ext + 1 * nlanes), b8 = vop.load(ext + 2 * nlanes);
-    VT b9 = vop.load(ext + 3 * nlanes), b10 = vop.load(ext + 4 * nlanes);
-    vop.maxOnly(b0, b10); vop.maxOnly(b1, b9); vop.maxOnly(b2, b8); vop.maxOnly(b3, b7);
-    vop.maxOnly(b4, b6); vop.minOnly(b7, b8); vop.minOnly(b9, b10); vop.minOnly(b5, b9);
-    vop.minOnly(b6, b7); vop.minOnly(b5, b6);
-    return b5;
-}
-
-// Compute two adjacent 5x5 output rows by sharing the 4 overlapping sorted rows (runs[1..4]).
-template<class VecOp>
-static inline void medJoint2Run5(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes, typename VecOp::value_type* dst0, typename VecOp::value_type* dst1)
-{
-    typedef typename VecOp::arg_type VT;
-    VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes);
-    VT c5 = vop.load(runs[2] + 0 * nlanes), c6 = vop.load(runs[2] + 1 * nlanes), c7 = vop.load(runs[2] + 2 * nlanes), c8 = vop.load(runs[2] + 3 * nlanes), c9 = vop.load(runs[2] + 4 * nlanes);
-    VT c10 = vop.load(runs[3] + 0 * nlanes), c11 = vop.load(runs[3] + 1 * nlanes), c12 = vop.load(runs[3] + 2 * nlanes), c13 = vop.load(runs[3] + 3 * nlanes), c14 = vop.load(runs[3] + 4 * nlanes);
-    VT c15 = vop.load(runs[4] + 0 * nlanes), c16 = vop.load(runs[4] + 1 * nlanes), c17 = vop.load(runs[4] + 2 * nlanes), c18 = vop.load(runs[4] + 3 * nlanes), c19 = vop.load(runs[4] + 4 * nlanes);
-    vop(c0, c5); vop(c1, c6); vop(c2, c10); vop(c3, c8); vop(c4, c19);
-    vop(c11, c16); vop(c13, c18); vop(c2, c17); vop(c3, c6); vop(c4, c9);
-    vop(c5, c15); vop(c7, c10); vop(c13, c16); vop.minOnly(c14, c19); vop.maxOnly(c0, c5);
-    vop.maxOnly(c1, c13); vop.maxOnly(c3, c11); vop.minOnly(c6, c18); vop.minOnly(c8, c16); vop.minOnly(c9, c14);
-    vop(c12, c15); vop(c4, c12); vop(c6, c13); vop(c8, c11); vop(c9, c17);
-    vop.maxOnly(c2, c4); vop(c7, c9); vop.minOnly(c10, c17); vop.maxOnly(c4, c7); vop(c9, c12);
-    vop(c10, c15); vop.maxOnly(c5, c7); vop(c9, c10); vop.minOnly(c12, c15); vop(c6, c7);
-    vop(c8, c9); vop(c10, c13); vop(c11, c12); vop.maxOnly(c6, c8); vop(c7, c9);
-    vop(c10, c11); vop.minOnly(c12, c13); vop(c7, c8); vop(c9, c10); vop(c11, c12);
-    vop.store(dst0, medBranch5(vop, c7, c8, c9, c10, c11, c12, runs[0], nlanes));
-    vop.store(dst1, medBranch5(vop, c7, c8, c9, c10, c11, c12, runs[5], nlanes));
-}
-
-template<class VecOp>
-static void medianBlur_Joint2_SIMD_5(const typename VecOp::value_type* src, int sstep, typename VecOp::value_type* dst, int dstep, int width_cn, int height, int cn)
+struct Joint2Kernel<5, VecOp>
 {
     typedef typename VecOp::value_type T;
-    VecOp vop;
-    const int nlanes = VTraits<typename VecOp::arg_type>::vlanes();
-    const int j_start = cn * 2;
-    const int j_end = width_cn - cn * 2;
-    if (j_end - j_start < nlanes) return;
-    AutoBuffer<T, 1920> ring_buf((size_t)30 * nlanes);
-    T* ring[6];
-    for (int s = 0; s < 6; s++) ring[s] = ring_buf.data() + (size_t)s * 5 * nlanes;
-    const int Y_TILE = 64;
-    for (int y0 = 0; y0 < height; y0 += Y_TILE)
+    typedef typename VecOp::arg_type VT;
+
+    static CV_ALWAYS_INLINE void sortRun(VecOp& vop, const T* row, int j, int cn, T* dst, int nlanes)
     {
-        const int y_end = std::min(y0 + Y_TILE, height);
-        for (int j = j_start; j < j_end; j += nlanes)
-        {
-            if (j > j_end - nlanes)
-            {
-                if (j == j_start) break;
-                j = j_end - nlanes;
-            }
-            for (int r = 0; r < 4; r++)
-            {
-                int ry = std::max(0, std::min(y0 + r - 2, height - 1));
-                sortRun5(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
-            }
-            int head = 0;
-            int y = y0;
-            for (; y + 1 < y_end; y += 2)
-            {
-                int s_n0 = (head + 4) % 6;
-                int s_n1 = (head + 5) % 6;
-                sortRun5(vop, src + (size_t)std::min(y + 2, height - 1) * sstep, j, cn, ring[s_n0], nlanes);
-                sortRun5(vop, src + (size_t)std::min(y + 3, height - 1) * sstep, j, cn, ring[s_n1], nlanes);
-                const T* runs[6];
-                for (int r = 0; r < 6; r++) runs[r] = ring[(head + r) % 6];
-                medJoint2Run5(vop, runs, nlanes, dst + (size_t)y * dstep + j, dst + (size_t)(y + 1) * dstep + j);
-                head = (head + 2) % 6;
-            }
-            if (y < y_end)
-            {
-                // Odd height: overlap the final pair (height - 2, height - 1).
-                const int y_last = y_end - 2;
-                for (int r = 0; r < 6; r++)
-                {
-                    int ry = std::max(0, std::min(y_last + r - 2, height - 1));
-                    sortRun5(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
-                }
-                const T* runs[6] = { ring[0], ring[1], ring[2], ring[3], ring[4], ring[5] };
-                medJoint2Run5(vop, runs, nlanes, dst + (size_t)y_last * dstep + j, dst + (size_t)(y_last + 1) * dstep + j);
-            }
-            if (j == j_end - nlanes) break;
-        }
+        VT v0 = vop.load(row + j - cn * 2), v1 = vop.load(row + j - cn), v2 = vop.load(row + j);
+        VT v3 = vop.load(row + j + cn), v4 = vop.load(row + j + cn * 2);
+        vop(v0, v3); vop(v1, v4); vop(v0, v2); vop(v1, v3); vop(v0, v1);
+        vop(v2, v4); vop(v1, v2); vop(v3, v4); vop(v2, v3);
+        vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1);
+        vop.store(dst + 2 * nlanes, v2); vop.store(dst + 3 * nlanes, v3);
+        vop.store(dst + 4 * nlanes, v4);
     }
-}
+
+    static CV_ALWAYS_INLINE VT medBranch(VecOp& vop, VT b0, VT b1, VT b2, VT b3, VT b4, VT b5, const T* ext, int nlanes)
+    {
+        VT b6 = vop.load(ext + 0 * nlanes), b7 = vop.load(ext + 1 * nlanes), b8 = vop.load(ext + 2 * nlanes);
+        VT b9 = vop.load(ext + 3 * nlanes), b10 = vop.load(ext + 4 * nlanes);
+        vop.maxOnly(b0, b10); vop.maxOnly(b1, b9); vop.maxOnly(b2, b8); vop.maxOnly(b3, b7);
+        vop.maxOnly(b4, b6); vop.minOnly(b7, b8); vop.minOnly(b9, b10); vop.minOnly(b5, b9);
+        vop.minOnly(b6, b7); vop.minOnly(b5, b6);
+        return b5;
+    }
+
+    // Compute two adjacent 5x5 output rows by sharing the 4 overlapping sorted rows (runs[1..4]).
+    static CV_ALWAYS_INLINE void medJoint2(VecOp& vop, const T* const* runs, int nlanes, T* dst0, T* dst1)
+    {
+        VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes);
+        VT c5 = vop.load(runs[2] + 0 * nlanes), c6 = vop.load(runs[2] + 1 * nlanes), c7 = vop.load(runs[2] + 2 * nlanes), c8 = vop.load(runs[2] + 3 * nlanes), c9 = vop.load(runs[2] + 4 * nlanes);
+        VT c10 = vop.load(runs[3] + 0 * nlanes), c11 = vop.load(runs[3] + 1 * nlanes), c12 = vop.load(runs[3] + 2 * nlanes), c13 = vop.load(runs[3] + 3 * nlanes), c14 = vop.load(runs[3] + 4 * nlanes);
+        VT c15 = vop.load(runs[4] + 0 * nlanes), c16 = vop.load(runs[4] + 1 * nlanes), c17 = vop.load(runs[4] + 2 * nlanes), c18 = vop.load(runs[4] + 3 * nlanes), c19 = vop.load(runs[4] + 4 * nlanes);
+        vop(c0, c5); vop(c1, c6); vop(c2, c10); vop(c3, c8); vop(c4, c19);
+        vop(c11, c16); vop(c13, c18); vop(c2, c17); vop(c3, c6); vop(c4, c9);
+        vop(c5, c15); vop(c7, c10); vop(c13, c16); vop.minOnly(c14, c19); vop.maxOnly(c0, c5);
+        vop.maxOnly(c1, c13); vop.maxOnly(c3, c11); vop.minOnly(c6, c18); vop.minOnly(c8, c16); vop.minOnly(c9, c14);
+        vop(c12, c15); vop(c4, c12); vop(c6, c13); vop(c8, c11); vop(c9, c17);
+        vop.maxOnly(c2, c4); vop(c7, c9); vop.minOnly(c10, c17); vop.maxOnly(c4, c7); vop(c9, c12);
+        vop(c10, c15); vop.maxOnly(c5, c7); vop(c9, c10); vop.minOnly(c12, c15); vop(c6, c7);
+        vop(c8, c9); vop(c10, c13); vop(c11, c12); vop.maxOnly(c6, c8); vop(c7, c9);
+        vop(c10, c11); vop.minOnly(c12, c13); vop(c7, c8); vop(c9, c10); vop(c11, c12);
+        vop.store(dst0, medBranch(vop, c7, c8, c9, c10, c11, c12, runs[0], nlanes));
+        vop.store(dst1, medBranch(vop, c7, c8, c9, c10, c11, c12, runs[5], nlanes));
+    }
+};
 
 template<class VecOp>
-static inline void sortRun7(VecOp& vop, const typename VecOp::value_type* row, int j, int cn, typename VecOp::value_type* dst, int nlanes)
-{
-    typedef typename VecOp::arg_type VT;
-    VT v0 = vop.load(row + j - cn * 3), v1 = vop.load(row + j - cn * 2), v2 = vop.load(row + j - cn);
-    VT v3 = vop.load(row + j), v4 = vop.load(row + j + cn), v5 = vop.load(row + j + cn * 2);
-    VT v6 = vop.load(row + j + cn * 3);
-    vop(v0, v6); vop(v2, v3); vop(v4, v5); vop(v0, v2); vop(v1, v4); vop(v3, v6);
-    vop(v0, v1); vop(v2, v5); vop(v3, v4); vop(v1, v2); vop(v4, v6); vop(v2, v3);
-    vop(v4, v5); vop(v1, v2); vop(v3, v4); vop(v5, v6);
-    vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1); vop.store(dst + 2 * nlanes, v2);
-    vop.store(dst + 3 * nlanes, v3); vop.store(dst + 4 * nlanes, v4); vop.store(dst + 5 * nlanes, v5);
-    vop.store(dst + 6 * nlanes, v6);
-}
-
-template<class VecOp>
-static inline typename VecOp::arg_type medBranch7(
-    VecOp& vop,
-    typename VecOp::arg_type b0, typename VecOp::arg_type b1, typename VecOp::arg_type b2, typename VecOp::arg_type b3,
-    typename VecOp::arg_type b4, typename VecOp::arg_type b5, typename VecOp::arg_type b6, typename VecOp::arg_type b7,
-    const typename VecOp::value_type* ext, int nlanes)
-{
-    typedef typename VecOp::arg_type VT;
-    VT b8 = vop.load(ext + 0 * nlanes), b9 = vop.load(ext + 1 * nlanes), b10 = vop.load(ext + 2 * nlanes);
-    VT b11 = vop.load(ext + 3 * nlanes), b12 = vop.load(ext + 4 * nlanes), b13 = vop.load(ext + 5 * nlanes);
-    VT b14 = vop.load(ext + 6 * nlanes);
-    vop.maxOnly(b0, b14); vop.maxOnly(b1, b8); vop.minOnly(b2, b13); vop.minOnly(b4, b12);
-    vop.maxOnly(b5, b9); vop.minOnly(b6, b10); vop.minOnly(b7, b11); vop.maxOnly(b2, b4);
-    vop.minOnly(b3, b14); vop.maxOnly(b6, b8); vop.minOnly(b7, b9); vop.maxOnly(b3, b7);
-    vop.maxOnly(b4, b8); vop.minOnly(b7, b8);
-    return b7;
-}
-
-// Compute two adjacent 7x7 output rows by sharing the 6 overlapping sorted rows (runs[1..6]).
-template<class VecOp>
-static inline void medJoint2Run7(VecOp& vop, const typename VecOp::value_type* const* runs, int nlanes, typename VecOp::value_type* dst0, typename VecOp::value_type* dst1)
-{
-    typedef typename VecOp::arg_type VT;
-    VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes), c5 = vop.load(runs[1] + 5 * nlanes), c6 = vop.load(runs[1] + 6 * nlanes);
-    VT c7 = vop.load(runs[2] + 0 * nlanes), c8 = vop.load(runs[2] + 1 * nlanes), c9 = vop.load(runs[2] + 2 * nlanes), c10 = vop.load(runs[2] + 3 * nlanes), c11 = vop.load(runs[2] + 4 * nlanes), c12 = vop.load(runs[2] + 5 * nlanes), c13 = vop.load(runs[2] + 6 * nlanes);
-    VT c14 = vop.load(runs[3] + 0 * nlanes), c15 = vop.load(runs[3] + 1 * nlanes), c16 = vop.load(runs[3] + 2 * nlanes), c17 = vop.load(runs[3] + 3 * nlanes), c18 = vop.load(runs[3] + 4 * nlanes), c19 = vop.load(runs[3] + 5 * nlanes), c20 = vop.load(runs[3] + 6 * nlanes);
-    VT c21 = vop.load(runs[4] + 0 * nlanes), c22 = vop.load(runs[4] + 1 * nlanes), c23 = vop.load(runs[4] + 2 * nlanes), c24 = vop.load(runs[4] + 3 * nlanes), c25 = vop.load(runs[4] + 4 * nlanes), c26 = vop.load(runs[4] + 5 * nlanes), c27 = vop.load(runs[4] + 6 * nlanes);
-    VT c28 = vop.load(runs[5] + 0 * nlanes), c29 = vop.load(runs[5] + 1 * nlanes), c30 = vop.load(runs[5] + 2 * nlanes), c31 = vop.load(runs[5] + 3 * nlanes), c32 = vop.load(runs[5] + 4 * nlanes), c33 = vop.load(runs[5] + 5 * nlanes), c34 = vop.load(runs[5] + 6 * nlanes);
-    VT c35 = vop.load(runs[6] + 0 * nlanes), c36 = vop.load(runs[6] + 1 * nlanes), c37 = vop.load(runs[6] + 2 * nlanes), c38 = vop.load(runs[6] + 3 * nlanes), c39 = vop.load(runs[6] + 4 * nlanes), c40 = vop.load(runs[6] + 5 * nlanes), c41 = vop.load(runs[6] + 6 * nlanes);
-    vop(c0, c35); vop(c1, c36); vop(c2, c37); vop(c3, c38); vop(c4, c39);
-    vop(c5, c40); vop(c6, c41); vop(c7, c21); vop(c8, c22); vop(c9, c23);
-    vop(c10, c24); vop(c11, c25); vop(c12, c26); vop(c13, c27); vop(c14, c28);
-    vop(c15, c29); vop(c16, c30); vop(c17, c31); vop(c18, c32); vop(c19, c33);
-    vop(c20, c34); vop.maxOnly(c7, c14); vop(c8, c15); vop(c9, c16); vop(c10, c17);
-    vop(c11, c18); vop(c12, c19); vop(c13, c20); vop(c21, c28); vop(c22, c29);
-    vop(c23, c30); vop(c24, c31); vop(c25, c32); vop(c26, c33); vop.minOnly(c27, c34);
-    vop.maxOnly(c0, c21); vop(c1, c22); vop(c2, c23); vop(c3, c24); vop(c4, c25);
-    vop(c5, c26); vop(c6, c27); vop(c14, c35); vop(c15, c36); vop(c16, c37);
-    vop(c17, c38); vop(c18, c39); vop(c19, c40); vop.minOnly(c20, c41); vop.maxOnly(c1, c8);
-    vop.maxOnly(c2, c9); vop(c3, c10); vop(c4, c11); vop(c5, c12); vop(c6, c13);
-    vop.maxOnly(c14, c21); vop(c15, c22); vop(c16, c23); vop(c17, c24); vop(c18, c25);
-    vop(c19, c26); vop.minOnly(c20, c27); vop(c28, c35); vop(c29, c36); vop(c30, c37);
-    vop(c31, c38); vop.minOnly(c32, c39); vop.minOnly(c33, c40); vop.minOnly(c5, c38); vop.maxOnly(c8, c15);
-    vop(c9, c16); vop(c10, c17); vop(c11, c18); vop(c12, c19); vop(c13, c20);
-    vop(c21, c28); vop(c22, c29); vop(c23, c30); vop(c24, c31); vop(c25, c32);
-    vop.minOnly(c26, c33); vop(c12, c25); vop.minOnly(c13, c37); vop.maxOnly(c15, c21); vop(c16, c29);
-    vop(c17, c36); vop.minOnly(c19, c31); vop(c23, c35); vop.maxOnly(c3, c29); vop.maxOnly(c5, c16);
-    vop(c6, c12); vop.maxOnly(c9, c17); vop(c13, c24); vop(c18, c36); vop.minOnly(c25, c32);
-    vop.minOnly(c26, c35); vop.maxOnly(c6, c21); vop(c11, c16); vop(c12, c30); vop(c18, c23);
-    vop.minOnly(c20, c26); vop.maxOnly(c11, c22); vop(c12, c23); vop(c16, c29); vop(c18, c28);
-    vop(c20, c21); vop.minOnly(c30, c36); vop.maxOnly(c4, c28); vop.maxOnly(c10, c18); vop(c12, c22);
-    vop(c19, c29); vop.minOnly(c25, c30); vop(c13, c28); vop(c16, c18); vop(c19, c23);
-    vop.minOnly(c24, c29); vop(c12, c18); vop(c13, c17); vop(c19, c22); vop(c21, c24);
-    vop(c23, c25); vop.maxOnly(c12, c16); vop(c17, c20); vop(c18, c19); vop(c21, c28);
-    vop.maxOnly(c16, c17); vop(c20, c21); vop(c23, c28); vop(c13, c17); vop(c18, c20);
-    vop(c19, c21); vop(c22, c23); vop.minOnly(c24, c28); vop.maxOnly(c13, c18); vop(c17, c19);
-    vop(c20, c22); vop(c21, c23); vop.minOnly(c24, c25); vop(c17, c18); vop(c19, c20);
-    vop(c21, c22); vop(c23, c24);
-    vop.store(dst0, medBranch7(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[0], nlanes));
-    vop.store(dst1, medBranch7(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[7], nlanes));
-}
-
-template<class VecOp>
-static void medianBlur_Joint2_SIMD_7(const typename VecOp::value_type* src, int sstep, typename VecOp::value_type* dst, int dstep, int width_cn, int height, int cn)
+struct Joint2Kernel<7, VecOp>
 {
     typedef typename VecOp::value_type T;
+    typedef typename VecOp::arg_type VT;
+
+    static CV_ALWAYS_INLINE void sortRun(VecOp& vop, const T* row, int j, int cn, T* dst, int nlanes)
+    {
+        VT v0 = vop.load(row + j - cn * 3), v1 = vop.load(row + j - cn * 2), v2 = vop.load(row + j - cn);
+        VT v3 = vop.load(row + j), v4 = vop.load(row + j + cn), v5 = vop.load(row + j + cn * 2);
+        VT v6 = vop.load(row + j + cn * 3);
+        vop(v0, v6); vop(v2, v3); vop(v4, v5); vop(v0, v2); vop(v1, v4); vop(v3, v6);
+        vop(v0, v1); vop(v2, v5); vop(v3, v4); vop(v1, v2); vop(v4, v6); vop(v2, v3);
+        vop(v4, v5); vop(v1, v2); vop(v3, v4); vop(v5, v6);
+        vop.store(dst + 0 * nlanes, v0); vop.store(dst + 1 * nlanes, v1); vop.store(dst + 2 * nlanes, v2);
+        vop.store(dst + 3 * nlanes, v3); vop.store(dst + 4 * nlanes, v4); vop.store(dst + 5 * nlanes, v5);
+        vop.store(dst + 6 * nlanes, v6);
+    }
+
+    static CV_ALWAYS_INLINE VT medBranch(VecOp& vop, VT b0, VT b1, VT b2, VT b3, VT b4, VT b5, VT b6, VT b7, const T* ext, int nlanes)
+    {
+        VT b8 = vop.load(ext + 0 * nlanes), b9 = vop.load(ext + 1 * nlanes), b10 = vop.load(ext + 2 * nlanes);
+        VT b11 = vop.load(ext + 3 * nlanes), b12 = vop.load(ext + 4 * nlanes), b13 = vop.load(ext + 5 * nlanes);
+        VT b14 = vop.load(ext + 6 * nlanes);
+        vop.maxOnly(b0, b14); vop.maxOnly(b1, b8); vop.minOnly(b2, b13); vop.minOnly(b4, b12);
+        vop.maxOnly(b5, b9); vop.minOnly(b6, b10); vop.minOnly(b7, b11); vop.maxOnly(b2, b4);
+        vop.minOnly(b3, b14); vop.maxOnly(b6, b8); vop.minOnly(b7, b9); vop.maxOnly(b3, b7);
+        vop.maxOnly(b4, b8); vop.minOnly(b7, b8);
+        return b7;
+    }
+
+    // Compute two adjacent 7x7 output rows by sharing the 6 overlapping sorted rows (runs[1..6]).
+    static CV_ALWAYS_INLINE void medJoint2(VecOp& vop, const T* const* runs, int nlanes, T* dst0, T* dst1)
+    {
+        VT c0 = vop.load(runs[1] + 0 * nlanes), c1 = vop.load(runs[1] + 1 * nlanes), c2 = vop.load(runs[1] + 2 * nlanes), c3 = vop.load(runs[1] + 3 * nlanes), c4 = vop.load(runs[1] + 4 * nlanes), c5 = vop.load(runs[1] + 5 * nlanes), c6 = vop.load(runs[1] + 6 * nlanes);
+        VT c7 = vop.load(runs[2] + 0 * nlanes), c8 = vop.load(runs[2] + 1 * nlanes), c9 = vop.load(runs[2] + 2 * nlanes), c10 = vop.load(runs[2] + 3 * nlanes), c11 = vop.load(runs[2] + 4 * nlanes), c12 = vop.load(runs[2] + 5 * nlanes), c13 = vop.load(runs[2] + 6 * nlanes);
+        VT c14 = vop.load(runs[3] + 0 * nlanes), c15 = vop.load(runs[3] + 1 * nlanes), c16 = vop.load(runs[3] + 2 * nlanes), c17 = vop.load(runs[3] + 3 * nlanes), c18 = vop.load(runs[3] + 4 * nlanes), c19 = vop.load(runs[3] + 5 * nlanes), c20 = vop.load(runs[3] + 6 * nlanes);
+        VT c21 = vop.load(runs[4] + 0 * nlanes), c22 = vop.load(runs[4] + 1 * nlanes), c23 = vop.load(runs[4] + 2 * nlanes), c24 = vop.load(runs[4] + 3 * nlanes), c25 = vop.load(runs[4] + 4 * nlanes), c26 = vop.load(runs[4] + 5 * nlanes), c27 = vop.load(runs[4] + 6 * nlanes);
+        VT c28 = vop.load(runs[5] + 0 * nlanes), c29 = vop.load(runs[5] + 1 * nlanes), c30 = vop.load(runs[5] + 2 * nlanes), c31 = vop.load(runs[5] + 3 * nlanes), c32 = vop.load(runs[5] + 4 * nlanes), c33 = vop.load(runs[5] + 5 * nlanes), c34 = vop.load(runs[5] + 6 * nlanes);
+        VT c35 = vop.load(runs[6] + 0 * nlanes), c36 = vop.load(runs[6] + 1 * nlanes), c37 = vop.load(runs[6] + 2 * nlanes), c38 = vop.load(runs[6] + 3 * nlanes), c39 = vop.load(runs[6] + 4 * nlanes), c40 = vop.load(runs[6] + 5 * nlanes), c41 = vop.load(runs[6] + 6 * nlanes);
+        vop(c0, c35); vop(c1, c36); vop(c2, c37); vop(c3, c38); vop(c4, c39);
+        vop(c5, c40); vop(c6, c41); vop(c7, c21); vop(c8, c22); vop(c9, c23);
+        vop(c10, c24); vop(c11, c25); vop(c12, c26); vop(c13, c27); vop(c14, c28);
+        vop(c15, c29); vop(c16, c30); vop(c17, c31); vop(c18, c32); vop(c19, c33);
+        vop(c20, c34); vop.maxOnly(c7, c14); vop(c8, c15); vop(c9, c16); vop(c10, c17);
+        vop(c11, c18); vop(c12, c19); vop(c13, c20); vop(c21, c28); vop(c22, c29);
+        vop(c23, c30); vop(c24, c31); vop(c25, c32); vop(c26, c33); vop.minOnly(c27, c34);
+        vop.maxOnly(c0, c21); vop(c1, c22); vop(c2, c23); vop(c3, c24); vop(c4, c25);
+        vop(c5, c26); vop(c6, c27); vop(c14, c35); vop(c15, c36); vop(c16, c37);
+        vop(c17, c38); vop(c18, c39); vop(c19, c40); vop.minOnly(c20, c41); vop.maxOnly(c1, c8);
+        vop.maxOnly(c2, c9); vop(c3, c10); vop(c4, c11); vop(c5, c12); vop(c6, c13);
+        vop.maxOnly(c14, c21); vop(c15, c22); vop(c16, c23); vop(c17, c24); vop(c18, c25);
+        vop(c19, c26); vop.minOnly(c20, c27); vop(c28, c35); vop(c29, c36); vop(c30, c37);
+        vop(c31, c38); vop.minOnly(c32, c39); vop.minOnly(c33, c40); vop.minOnly(c5, c38); vop.maxOnly(c8, c15);
+        vop(c9, c16); vop(c10, c17); vop(c11, c18); vop(c12, c19); vop(c13, c20);
+        vop(c21, c28); vop(c22, c29); vop(c23, c30); vop(c24, c31); vop(c25, c32);
+        vop.minOnly(c26, c33); vop(c12, c25); vop.minOnly(c13, c37); vop.maxOnly(c15, c21); vop(c16, c29);
+        vop(c17, c36); vop.minOnly(c19, c31); vop(c23, c35); vop.maxOnly(c3, c29); vop.maxOnly(c5, c16);
+        vop(c6, c12); vop.maxOnly(c9, c17); vop(c13, c24); vop(c18, c36); vop.minOnly(c25, c32);
+        vop.minOnly(c26, c35); vop.maxOnly(c6, c21); vop(c11, c16); vop(c12, c30); vop(c18, c23);
+        vop.minOnly(c20, c26); vop.maxOnly(c11, c22); vop(c12, c23); vop(c16, c29); vop(c18, c28);
+        vop(c20, c21); vop.minOnly(c30, c36); vop.maxOnly(c4, c28); vop.maxOnly(c10, c18); vop(c12, c22);
+        vop(c19, c29); vop.minOnly(c25, c30); vop(c13, c28); vop(c16, c18); vop(c19, c23);
+        vop.minOnly(c24, c29); vop(c12, c18); vop(c13, c17); vop(c19, c22); vop(c21, c24);
+        vop(c23, c25); vop.maxOnly(c12, c16); vop(c17, c20); vop(c18, c19); vop(c21, c28);
+        vop.maxOnly(c16, c17); vop(c20, c21); vop(c23, c28); vop(c13, c17); vop(c18, c20);
+        vop(c19, c21); vop(c22, c23); vop.minOnly(c24, c28); vop.maxOnly(c13, c18); vop(c17, c19);
+        vop(c20, c22); vop(c21, c23); vop.minOnly(c24, c25); vop(c17, c18); vop(c19, c20);
+        vop(c21, c22); vop(c23, c24);
+        vop.store(dst0, medBranch(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[0], nlanes));
+        vop.store(dst1, medBranch(vop, c17, c18, c19, c20, c21, c22, c23, c24, runs[7], nlanes));
+    }
+};
+
+template<int K, class VecOp>
+static void sortRunBorder(VecOp& vop, const typename VecOp::value_type* row, int j, int width_cn, int cn, typename VecOp::value_type* pad, typename VecOp::value_type* dst, int nlanes)
+{
+    const int R = K / 2;
+    const int pad_len = nlanes + cn * (2 * R);
+    for (int t = 0; t < pad_len; t++)
+    {
+        int idx = j + t - cn * R;
+        while (idx < 0) idx += cn;
+        while (idx >= width_cn) idx -= cn;
+        pad[t] = row[idx];
+    }
+    Joint2Kernel<K, VecOp>::sortRun(vop, pad, cn * R, cn, dst, nlanes);
+}
+
+template<int K, class VecOp>
+static CV_ALWAYS_INLINE void sortRow(
+    VecOp& vop, const typename VecOp::value_type* src, int sstep, int ry,
+    int j, int width_cn, int cn, bool is_border,
+    typename VecOp::value_type* pad, typename VecOp::value_type* dst, int nlanes)
+{
+    const typename VecOp::value_type* row = src + (size_t)ry * sstep;
+    if (is_border)
+        sortRunBorder<K>(vop, row, j, width_cn, cn, pad, dst, nlanes);
+    else
+        Joint2Kernel<K, VecOp>::sortRun(vop, row, j, cn, dst, nlanes);
+}
+
+template<int K, class VecOp>
+static void medianBlur_Joint2_SIMD(const typename VecOp::value_type* src, int sstep, typename VecOp::value_type* dst, int dstep, int width_cn, int height, int cn)
+{
+    typedef typename VecOp::value_type T;
+    const int R = K / 2;
+    const int RING = K + 1;
     VecOp vop;
     const int nlanes = VTraits<typename VecOp::arg_type>::vlanes();
-    const int j_start = cn * 3;
-    const int j_end = width_cn - cn * 3;
-    if (j_end - j_start < nlanes) return;
-    AutoBuffer<T, 3584> ring_buf((size_t)56 * nlanes);
-    T* ring[8];
-    for (int s = 0; s < 8; s++) ring[s] = ring_buf.data() + (size_t)s * 7 * nlanes;
+    if (width_cn < nlanes || height < 2) return;
+    AutoBuffer<T, RING * K * (64 / sizeof(T))> ring_buf((size_t)(RING * K) * nlanes);
+    AutoBuffer<T, 128> pad_buf((size_t)nlanes + (size_t)cn * (2 * R));
+    T* ring[RING];
+    for (int s = 0; s < RING; s++) ring[s] = ring_buf.data() + (size_t)s * K * nlanes;
     const int Y_TILE = 64;
     for (int y0 = 0; y0 < height; y0 += Y_TILE)
     {
         const int y_end = std::min(y0 + Y_TILE, height);
-        for (int j = j_start; j < j_end; j += nlanes)
+        for (int j = 0; j < width_cn; j += nlanes)
         {
-            if (j > j_end - nlanes)
-            {
-                if (j == j_start) break;
-                j = j_end - nlanes;
-            }
-            for (int r = 0; r < 6; r++)
-            {
-                int ry = std::max(0, std::min(y0 + r - 3, height - 1));
-                sortRun7(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
-            }
+            if (j > width_cn - nlanes)
+                j = width_cn - nlanes;
+            const bool is_border = (j < cn * R) || (j + nlanes > width_cn - cn * R);
+            for (int r = 0; r < K - 1; r++)
+                sortRow<K>(vop, src, sstep, std::max(0, std::min(y0 + r - R, height - 1)), j, width_cn, cn, is_border, pad_buf.data(), ring[r], nlanes);
             int head = 0;
-            int y = y0;
-            for (; y + 1 < y_end; y += 2)
+            for (int y = y0; y < y_end; y += 2)
             {
-                int s_n0 = (head + 6) % 8;
-                int s_n1 = (head + 7) % 8;
-                sortRun7(vop, src + (size_t)std::min(y + 3, height - 1) * sstep, j, cn, ring[s_n0], nlanes);
-                sortRun7(vop, src + (size_t)std::min(y + 4, height - 1) * sstep, j, cn, ring[s_n1], nlanes);
-                const T* runs[8];
-                for (int r = 0; r < 8; r++) runs[r] = ring[(head + r) % 8];
-                medJoint2Run7(vop, runs, nlanes, dst + (size_t)y * dstep + j, dst + (size_t)(y + 1) * dstep + j);
-                head = (head + 2) % 8;
-            }
-            if (y < y_end)
-            {
-                // Odd height: overlap the final pair (height - 2, height - 1).
-                const int y_last = y_end - 2;
-                for (int r = 0; r < 8; r++)
+                if (y > y_end - 2)
                 {
-                    int ry = std::max(0, std::min(y_last + r - 3, height - 1));
-                    sortRun7(vop, src + (size_t)ry * sstep, j, cn, ring[r], nlanes);
+                    // Odd height: overlap the final pair (height - 2, height - 1).
+                    y = y_end - 2;
+                    for (int r = 0; r < K - 1; r++)
+                        sortRow<K>(vop, src, sstep, std::max(0, std::min(y + r - R, height - 1)), j, width_cn, cn, is_border, pad_buf.data(), ring[r], nlanes);
+                    head = 0;
                 }
-                const T* runs[8] = { ring[0], ring[1], ring[2], ring[3], ring[4], ring[5], ring[6], ring[7] };
-                medJoint2Run7(vop, runs, nlanes, dst + (size_t)y_last * dstep + j, dst + (size_t)(y_last + 1) * dstep + j);
+                int s_n0 = (head + K - 1) % RING;
+                int s_n1 = (head + K) % RING;
+                sortRow<K>(vop, src, sstep, std::min(y + R, height - 1), j, width_cn, cn, is_border, pad_buf.data(), ring[s_n0], nlanes);
+                sortRow<K>(vop, src, sstep, std::min(y + R + 1, height - 1), j, width_cn, cn, is_border, pad_buf.data(), ring[s_n1], nlanes);
+                const T* runs[RING];
+                for (int r = 0; r < RING; r++) runs[r] = ring[(head + r) % RING];
+                Joint2Kernel<K, VecOp>::medJoint2(vop, runs, nlanes, dst + (size_t)y * dstep + j, dst + (size_t)(y + 1) * dstep + j);
+                head = (head + 2) % RING;
+                if (y == y_end - 2) break;
             }
-            if (j == j_end - nlanes) break;
+            if (j == width_cn - nlanes) break;
         }
     }
 }
@@ -1042,11 +1001,11 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         size.width *= cn;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int nlanes5 = VTraits<typename VecOp::arg_type>::vlanes();
-        const bool use_joint5 = (src != dst) && (size.width - cn * 4 >= nlanes5);
-        if (use_joint5)
-            medianBlur_Joint2_SIMD_5<VecOp>(src, sstep, dst, dstep, size.width, size.height, cn);
-#else
-        const bool use_joint5 = false;
+        if (src != dst && size.width >= nlanes5)
+        {
+            medianBlur_Joint2_SIMD<5, VecOp>(src, sstep, dst, dstep, size.width, size.height, cn);
+            return;
+        }
 #endif
         for( i = 0; i < size.height; i++, dst += dstep )
         {
@@ -1056,12 +1015,9 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
             row[2] = src + (size_t)i*sstep;
             row[3] = src + (size_t)std::min(i + 1, size.height-1)*sstep;
             row[4] = src + (size_t)std::min(i + 2, size.height-1)*sstep;
-            int limit = use_joint5 ? std::min(cn*2, size.width) : size.width;
 
-            for(j = 0;; )
+            for( j = 0; j < size.width; j++ )
             {
-                for( ; j < limit; j++ )
-                {
                     WT p[25];
                     int j1 = j >= cn ? j - cn : j;
                     int j0 = j >= cn*2 ? j - cn*2 : j1;
@@ -1075,37 +1031,7 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
                         p[k*5+4] = rowk[j4];
                     }
 
-                    // Optimal 85-comparator (146 min/max op) median-25 network, register-scheduled
-                    op(p[2], p[3]); op(p[4], p[5]); op(p[10], p[11]); op(p[0], p[1]);
-                    op(p[0], p[2]); op(p[1], p[3]); op(p[22], p[23]); op(p[8], p[9]);
-                    op(p[9], p[11]); op(p[8], p[10]); op(p[6], p[7]); op(p[4], p[6]);
-                    op(p[0], p[4]); op(p[5], p[7]); op(p[3], p[7]); op(p[2], p[6]);
-                    op(p[1], p[5]); op(p[14], p[15]); op(p[12], p[13]); op(p[13], p[15]);
-                    op(p[11], p[15]); op.minOnly(p[7], p[15]); op(p[12], p[14]); op(p[10], p[14]);
-                    op(p[3], p[11]); op(p[6], p[14]); op(p[9], p[13]); op(p[1], p[9]);
-                    op(p[8], p[12]); op.maxOnly(p[0], p[8]); op(p[2], p[10]); op(p[4], p[12]);
-                    op(p[5], p[13]); op(p[20], p[21]); op(p[21], p[23]); op(p[20], p[22]);
-                    op(p[16], p[17]); op(p[18], p[19]); op(p[16], p[18]); op(p[16], p[20]);
-                    op.maxOnly(p[8], p[16]); op(p[12], p[20]); op.maxOnly(p[1], p[12]); op(p[17], p[19]);
-                    op(p[19], p[23]); op.minOnly(p[7], p[23]); op(p[17], p[21]); op(p[9], p[17]);
-                    op.maxOnly(p[2], p[9]); op(p[18], p[22]); op(p[3], p[19]); op.minOnly(p[14], p[19]);
-                    op(p[10], p[18]); op.maxOnly(p[4], p[10]); op(p[5], p[21]); op.minOnly(p[11], p[21]);
-                    op(p[3], p[5]); op(p[6], p[22]); op.minOnly(p[13], p[22]); op(p[11], p[13]);
-                    op.minOnly(p[7], p[13]); op(p[18], p[20]); op(p[9], p[10]); op(p[10], p[12]);
-                    op.maxOnly(p[10], p[16]); op.maxOnly(p[9], p[16]); op(p[11], p[14]); op(p[5], p[11]);
-                    op.maxOnly(p[5], p[16]); op.minOnly(p[11], p[20]); op(p[12], p[18]); op.minOnly(p[14], p[18]);
-                    op.minOnly(p[7], p[14]); op.maxOnly(p[3], p[12]); op(p[7], p[16]); op(p[6], p[12]);
-                    op(p[11], p[17]); op.minOnly(p[12], p[17]); op(p[11], p[24]); op.maxOnly(p[7], p[11]);
-                    op.maxOnly(p[6], p[11]); op.minOnly(p[16], p[24]); op(p[12], p[16]); op.maxOnly(p[11], p[12]);
-                    op.minOnly(p[12], p[16]);
-                    dst[j] = (T)p[12];
-                }
-
-                if( limit == size.width )
-                    break;
-
-                j = size.width - cn*2;
-                limit = size.width;
+                    dst[j] = (T)selectMedianScalar(p, 25);
             }
         }
     }
@@ -1136,11 +1062,11 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
         size.width *= cn;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int nlanes7 = VTraits<typename VecOp::arg_type>::vlanes();
-        const bool use_joint7 = (src != dst) && (size.width - cn * 6 >= nlanes7);
-        if (use_joint7)
-            medianBlur_Joint2_SIMD_7<VecOp>(src, sstep, dst, dstep, size.width, size.height, cn);
-#else
-        const bool use_joint7 = false;
+        if (src != dst && size.width >= nlanes7)
+        {
+            medianBlur_Joint2_SIMD<7, VecOp>(src, sstep, dst, dstep, size.width, size.height, cn);
+            return;
+        }
 #endif
         for( i = 0; i < size.height; i++, dst += dstep )
         {
@@ -1152,35 +1078,24 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
             row[4] = src + (size_t)std::min(i + 1, size.height-1)*sstep;
             row[5] = src + (size_t)std::min(i + 2, size.height-1)*sstep;
             row[6] = src + (size_t)std::min(i + 3, size.height-1)*sstep;
-            int limit = use_joint7 ? std::min(cn*3, size.width) : size.width;
 
-            for(j = 0;; )
+            for( j = 0; j < size.width; j++ )
             {
-                for( ; j < limit; j++ )
+                WT p[49];
+                int j2 = j >= cn ? j - cn : j;
+                int j1 = j >= cn*2 ? j - cn*2 : j2;
+                int j0 = j >= cn*3 ? j - cn*3 : j1;
+                int j4 = j < size.width - cn ? j + cn : j;
+                int j5 = j < size.width - cn*2 ? j + cn*2 : j4;
+                int j6 = j < size.width - cn*3 ? j + cn*3 : j5;
+                for( k = 0; k < 7; k++ )
                 {
-                    WT p[49];
-                    int j2 = j >= cn ? j - cn : j;
-                    int j1 = j >= cn*2 ? j - cn*2 : j2;
-                    int j0 = j >= cn*3 ? j - cn*3 : j1;
-                    int j4 = j < size.width - cn ? j + cn : j;
-                    int j5 = j < size.width - cn*2 ? j + cn*2 : j4;
-                    int j6 = j < size.width - cn*3 ? j + cn*3 : j5;
-                    for( k = 0; k < 7; k++ )
-                    {
-                        const T* rowk = row[k];
-                        p[k*7] = rowk[j0]; p[k*7+1] = rowk[j1]; p[k*7+2] = rowk[j2];
-                        p[k*7+3] = rowk[j];
-                        p[k*7+4] = rowk[j4]; p[k*7+5] = rowk[j5]; p[k*7+6] = rowk[j6];
-                    }
-
-                    dst[j] = (T)selectMedianScalar(p, 49);
+                    const T* rowk = row[k];
+                    p[k*7] = rowk[j0]; p[k*7+1] = rowk[j1]; p[k*7+2] = rowk[j2];
+                    p[k*7+3] = rowk[j];
+                    p[k*7+4] = rowk[j4]; p[k*7+5] = rowk[j5]; p[k*7+6] = rowk[j6];
                 }
-
-                if( limit == size.width )
-                    break;
-
-                j = size.width - cn*3;
-                limit = size.width;
+                dst[j] = (T)selectMedianScalar(p, 49);
             }
         }
     }
