@@ -71,7 +71,7 @@ for m in mods:              # Execution mode (trad/stream)
                       , ("--noshow=%s" % fmt_bool(u[1]))    # UI mode (show/no show)
                       ]
                 out = str(subprocess.check_output(cmd))
-                match = re.search('Processed [0-9]+ frames \(([0-9]+\.[0-9]+) FPS\)', out)
+                match = re.search(r'Processed [0-9]+ frames \(([0-9]+\.[0-9]+) FPS\)', out)
                 fps = float(match.group(1))
                 print(cmd, fps, "FPS")
                 table[m[0],u[0],f,p] = fps
