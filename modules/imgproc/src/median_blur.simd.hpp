@@ -48,6 +48,15 @@
 
 #include "opencv2/core/hal/intrin.hpp"
 
+// The SVE implementation of the 8-bit sorting networks below is compiled in when this file is
+// built with SVE enabled (__ARM_FEATURE_SVE, e.g. -march=armv8.2-a+sve2).
+#if defined(__ARM_FEATURE_SVE)
+#include <arm_sve.h>
+#define CV_MEDIANBLUR_SVE 1
+#else
+#define CV_MEDIANBLUR_SVE 0
+#endif
+
 #ifdef _MSC_VER
 #pragma warning(disable: 4244)  // warning C4244: 'argument': conversion from 'int' to 'ushort', possible loss of data
                                 // triggered on intrinsic code from medianBlur_8u_O1()
@@ -858,6 +867,159 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
     }
 }
 
+
+#if CV_MEDIANBLUR_SVE
+
+// SVE version of medianBlur_SortNet for 8-bit images, based on the same sorting networks:
+//  1. the M values of every column of the image (the pixels above and below each other) are
+//     sorted with SVE vectors, one column per lane, and stored to M scratch rows holding the
+//     sorted levels (3 comparators per column for 3x3, 9 for 5x5);
+//  2. every output pixel then only needs the already sorted columns of its window, i.e. the
+//     part of the network following the column sorts (10 comparators for 3x3, 77 for 5x5,
+//     obtained from the original network by removing the comparators that are redundant for
+//     sorted columns), so that 13 instead of 19 (86 instead of 113) comparators are executed
+//     per pixel.
+// The scratch rows hold the channels of the first (last) pixel replicated on their left (right)
+// side, so that the shifted loads of the second pass never leave them.
+#define CV_SVE_MINMAX(a, b) { svuint8_t t_ = a; a = svmin_u8_x(pg, a, b); b = svmax_u8_x(pg, b, t_); }
+
+// sorting network of 3 (5) elements: a <= b <= c (<= d <= e)
+#define CV_SVE_COLSORT_3(a, b, c) \
+    CV_SVE_MINMAX(a, b); CV_SVE_MINMAX(b, c); CV_SVE_MINMAX(a, b);
+
+#define CV_SVE_COLSORT_5(a, b, c, d, e) \
+    CV_SVE_MINMAX(a, b); CV_SVE_MINMAX(d, e); CV_SVE_MINMAX(c, e); CV_SVE_MINMAX(c, d); CV_SVE_MINMAX(b, e); \
+    CV_SVE_MINMAX(a, d); CV_SVE_MINMAX(a, c); CV_SVE_MINMAX(b, d); CV_SVE_MINMAX(b, c);
+
+// median of the 3x3 window from its sorted columns: p[3*c + k] = level k of column c
+// (c = 0, 1, 2 are the columns at x - 1, x, x + 1); the result is p4
+#define CV_SVE_MEDIAN_NETWORK_3x3 \
+    CV_SVE_MINMAX(p0, p3); CV_SVE_MINMAX(p5, p8); CV_SVE_MINMAX(p4, p7); CV_SVE_MINMAX(p3, p6); \
+    CV_SVE_MINMAX(p1, p4); CV_SVE_MINMAX(p2, p5); CV_SVE_MINMAX(p4, p7); CV_SVE_MINMAX(p4, p2); \
+    CV_SVE_MINMAX(p6, p4); CV_SVE_MINMAX(p4, p2);
+
+// median of the 5x5 window from its sorted columns: p[5*k + c] = level k of column c
+// (c = 0 ... 4 are the columns at x - 2 ... x + 2); the result is p12
+#define CV_SVE_MEDIAN_NETWORK_5x5 \
+    CV_SVE_MINMAX(p1, p2); CV_SVE_MINMAX(p0, p1); CV_SVE_MINMAX(p1, p2); CV_SVE_MINMAX(p3, p4); CV_SVE_MINMAX(p4, p5); \
+    CV_SVE_MINMAX(p2, p5); CV_SVE_MINMAX(p2, p3); CV_SVE_MINMAX(p1, p4); CV_SVE_MINMAX(p3, p4); CV_SVE_MINMAX(p7, p8); \
+    CV_SVE_MINMAX(p6, p7); CV_SVE_MINMAX(p7, p8); CV_SVE_MINMAX(p10, p11); CV_SVE_MINMAX(p9, p10); CV_SVE_MINMAX(p10, p11); \
+    CV_SVE_MINMAX(p8, p11); CV_SVE_MINMAX(p8, p9); CV_SVE_MINMAX(p7, p10); CV_SVE_MINMAX(p7, p8); CV_SVE_MINMAX(p9, p10); \
+    CV_SVE_MINMAX(p4, p10); CV_SVE_MINMAX(p4, p6); CV_SVE_MINMAX(p6, p8); CV_SVE_MINMAX(p5, p7); CV_SVE_MINMAX(p3, p9); \
+    CV_SVE_MINMAX(p3, p5); CV_SVE_MINMAX(p7, p9); CV_SVE_MINMAX(p5, p6); CV_SVE_MINMAX(p7, p8); CV_SVE_MINMAX(p9, p10); \
+    CV_SVE_MINMAX(p13, p14); CV_SVE_MINMAX(p12, p13); CV_SVE_MINMAX(p13, p14); CV_SVE_MINMAX(p16, p17); CV_SVE_MINMAX(p15, p16); \
+    CV_SVE_MINMAX(p16, p17); CV_SVE_MINMAX(p12, p15); CV_SVE_MINMAX(p14, p15); CV_SVE_MINMAX(p13, p16); CV_SVE_MINMAX(p13, p14); \
+    CV_SVE_MINMAX(p15, p16); CV_SVE_MINMAX(p19, p20); CV_SVE_MINMAX(p18, p19); CV_SVE_MINMAX(p19, p20); CV_SVE_MINMAX(p21, p22); \
+    CV_SVE_MINMAX(p23, p24); CV_SVE_MINMAX(p21, p23); CV_SVE_MINMAX(p22, p24); CV_SVE_MINMAX(p22, p23); CV_SVE_MINMAX(p18, p21); \
+    CV_SVE_MINMAX(p20, p21); CV_SVE_MINMAX(p19, p22); CV_SVE_MINMAX(p19, p20); CV_SVE_MINMAX(p21, p22); CV_SVE_MINMAX(p16, p18); \
+    CV_SVE_MINMAX(p14, p20); CV_SVE_MINMAX(p14, p16); CV_SVE_MINMAX(p18, p20); CV_SVE_MINMAX(p13, p19); CV_SVE_MINMAX(p17, p19); \
+    CV_SVE_MINMAX(p15, p21); CV_SVE_MINMAX(p15, p17); CV_SVE_MINMAX(p13, p14); CV_SVE_MINMAX(p15, p16); CV_SVE_MINMAX(p17, p18); \
+    CV_SVE_MINMAX(p8, p12); CV_SVE_MINMAX(p12, p16); CV_SVE_MINMAX(p10, p14); CV_SVE_MINMAX(p6, p18); CV_SVE_MINMAX(p6, p10); \
+    CV_SVE_MINMAX(p10, p12); CV_SVE_MINMAX(p9, p13); CV_SVE_MINMAX(p13, p17); CV_SVE_MINMAX(p11, p15); CV_SVE_MINMAX(p7, p11); \
+    CV_SVE_MINMAX(p11, p13); CV_SVE_MINMAX(p11, p12);
+
+template<int M>
+static void medianBlur_SortNet_SVE8u_(const Mat& _src, Mat& _dst)
+{
+    const uchar* src = _src.ptr<uchar>();
+    uchar* dst = _dst.ptr<uchar>();
+    const size_t sstep = _src.step, dstep = _dst.step;
+    const int height = _dst.rows, cn = _src.channels();
+    const uint32_t rowBytes = (uint32_t)_dst.cols * cn;
+    const uint32_t VL = (uint32_t)svcntb();
+    const uint32_t L = M / 2;              // columns on each side of the window
+    const uint32_t stride = (rowBytes + 2 * L * cn + 63) & ~63u;   // bytes per scratch row (data starts at L * cn)
+    // The scratch rows are read and written with unaligned vector accesses; with a scratch buffer
+    // that is not aligned to the cache line the two passes can be several times slower for some
+    // image addresses, so the buffer is aligned to 64 bytes and the rows are padded to whole lines.
+    AutoBuffer<uchar> _scratch(M * stride + VL + 64);
+    uchar* const scratch = cv::alignPtr(_scratch.data(), 64);
+
+    for (int i = 0; i < height; i++, dst += dstep)
+    {
+        const uchar* row[5];
+        for (int k = 0; k < M; k++)
+            row[k] = src + (size_t)std::max(0, std::min(i + k - M / 2, height - 1)) * sstep;
+
+        // first pass: sort the columns, one column per lane
+        for (uint32_t j = 0; j < rowBytes; j += VL)
+        {
+            const svbool_t pg = svwhilelt_b8_u32(j, rowBytes);
+            if (M == 3)
+            {
+                svuint8_t a = svld1_u8(pg, row[0] + j), b = svld1_u8(pg, row[1] + j), c = svld1_u8(pg, row[2] + j);
+                CV_SVE_COLSORT_3(a, b, c)
+                svst1_u8(pg, scratch + L * cn + j, a);
+                svst1_u8(pg, scratch + stride + L * cn + j, b);
+                svst1_u8(pg, scratch + 2 * stride + L * cn + j, c);
+            }
+            else
+            {
+                svuint8_t a = svld1_u8(pg, row[0] + j), b = svld1_u8(pg, row[1] + j), c = svld1_u8(pg, row[2] + j),
+                         d = svld1_u8(pg, row[3] + j), e = svld1_u8(pg, row[4] + j);
+                CV_SVE_COLSORT_5(a, b, c, d, e)
+                svst1_u8(pg, scratch + L * cn + j, a);
+                svst1_u8(pg, scratch + stride + L * cn + j, b);
+                svst1_u8(pg, scratch + 2 * stride + L * cn + j, c);
+                svst1_u8(pg, scratch + 3 * stride + L * cn + j, d);
+                svst1_u8(pg, scratch + 4 * stride + L * cn + j, e);
+            }
+        }
+        // replicate the channels of the first and of the last pixel on both sides of the scratch rows
+        for (uint32_t k = 0; k < M; k++)
+        {
+            uchar* s = scratch + k * stride;
+            for (uint32_t t = 0; t < L; t++)
+            {
+                memcpy(s + t * cn, s + L * cn, cn);
+                memcpy(s + L * cn + rowBytes + t * cn, s + L * cn + rowBytes - cn, cn);
+            }
+        }
+
+        // second pass: the median network on the sorted columns of the window
+        for (uint32_t j = 0; j < rowBytes; j += VL)
+        {
+            const svbool_t pg = svwhilelt_b8_u32(j, rowBytes);
+            if (M == 3)
+            {
+                svuint8_t p0 = svld1_u8(pg, scratch + j), p1 = svld1_u8(pg, scratch + stride + j), p2 = svld1_u8(pg, scratch + 2 * stride + j);
+                svuint8_t p3 = svld1_u8(pg, scratch + cn + j), p4 = svld1_u8(pg, scratch + stride + cn + j), p5 = svld1_u8(pg, scratch + 2 * stride + cn + j);
+                svuint8_t p6 = svld1_u8(pg, scratch + 2 * cn + j), p7 = svld1_u8(pg, scratch + stride + 2 * cn + j), p8 = svld1_u8(pg, scratch + 2 * stride + 2 * cn + j);
+                CV_SVE_MEDIAN_NETWORK_3x3
+                svst1_u8(pg, dst + j, p4);
+            }
+            else
+            {
+                // p[5 * k + c]: level k of the column at x - 2 + c
+                svuint8_t p0 = svld1_u8(pg, scratch + 0 * stride + 0 * cn + j), p1 = svld1_u8(pg, scratch + 0 * stride + 1 * cn + j), p2 = svld1_u8(pg, scratch + 0 * stride + 2 * cn + j), p3 = svld1_u8(pg, scratch + 0 * stride + 3 * cn + j), p4 = svld1_u8(pg, scratch + 0 * stride + 4 * cn + j);
+                svuint8_t p5 = svld1_u8(pg, scratch + 1 * stride + 0 * cn + j), p6 = svld1_u8(pg, scratch + 1 * stride + 1 * cn + j), p7 = svld1_u8(pg, scratch + 1 * stride + 2 * cn + j), p8 = svld1_u8(pg, scratch + 1 * stride + 3 * cn + j), p9 = svld1_u8(pg, scratch + 1 * stride + 4 * cn + j);
+                svuint8_t p10 = svld1_u8(pg, scratch + 2 * stride + 0 * cn + j), p11 = svld1_u8(pg, scratch + 2 * stride + 1 * cn + j), p12 = svld1_u8(pg, scratch + 2 * stride + 2 * cn + j), p13 = svld1_u8(pg, scratch + 2 * stride + 3 * cn + j), p14 = svld1_u8(pg, scratch + 2 * stride + 4 * cn + j);
+                svuint8_t p15 = svld1_u8(pg, scratch + 3 * stride + 0 * cn + j), p16 = svld1_u8(pg, scratch + 3 * stride + 1 * cn + j), p17 = svld1_u8(pg, scratch + 3 * stride + 2 * cn + j), p18 = svld1_u8(pg, scratch + 3 * stride + 3 * cn + j), p19 = svld1_u8(pg, scratch + 3 * stride + 4 * cn + j);
+                svuint8_t p20 = svld1_u8(pg, scratch + 4 * stride + 0 * cn + j), p21 = svld1_u8(pg, scratch + 4 * stride + 1 * cn + j), p22 = svld1_u8(pg, scratch + 4 * stride + 2 * cn + j), p23 = svld1_u8(pg, scratch + 4 * stride + 3 * cn + j), p24 = svld1_u8(pg, scratch + 4 * stride + 4 * cn + j);
+                CV_SVE_MEDIAN_NETWORK_5x5
+                svst1_u8(pg, dst + j, p12);
+            }
+        }
+    }
+}
+
+#undef CV_SVE_MEDIAN_NETWORK_5x5
+#undef CV_SVE_MEDIAN_NETWORK_3x3
+#undef CV_SVE_COLSORT_5
+#undef CV_SVE_COLSORT_3
+#undef CV_SVE_MINMAX
+
+static void medianBlur_SortNet_SVE8u(const Mat& src, Mat& dst, int m)
+{
+    CV_DbgAssert(m == 3 || m == 5);
+    if (m == 3)
+        medianBlur_SortNet_SVE8u_<3>(src, dst);
+    else
+        medianBlur_SortNet_SVE8u_<5>(src, dst);
+}
+
+#endif // CV_MEDIANBLUR_SVE
+
 } // namespace anon
 
 void medianBlur(const Mat& src0, /*const*/ Mat& dst, int ksize)
@@ -879,7 +1041,18 @@ void medianBlur(const Mat& src0, /*const*/ Mat& dst, int ksize)
             src0.copyTo(src);
 
         if( src.depth() == CV_8U )
+        {
+#if CV_MEDIANBLUR_SVE
+            // the SVE version also handles the borders with vectors; single-row and single-column
+            // images keep using the generic code path below
+            if( src.cols > 1 && src.rows > 1 )
+            {
+                medianBlur_SortNet_SVE8u( src, dst, ksize );
+                return;
+            }
+#endif
             medianBlur_SortNet<MinMax8u, MinMaxVec8u>( src, dst, ksize );
+        }
         else if( src.depth() == CV_16U )
             medianBlur_SortNet<MinMax16u, MinMaxVec16u>( src, dst, ksize );
         else if( src.depth() == CV_16S )
