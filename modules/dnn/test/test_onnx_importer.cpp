@@ -29,6 +29,26 @@ static std::string _tf(TString filename, bool required = true)
     return findDataFile(std::string("dnn/onnx/") + filename, required);
 }
 
+TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
+{
+    const MatShape dims({2, 2, 3});
+    float data[] = {3.e-6f, 0, 0, 0, 0, 0, 4.e-6f, 0, 0, 0, 0, 0};
+    Mat input(dims, CV_32F, data);
+    for (bool l2 : {false, true})
+    {
+        const std::string name = l2 ? "test_l2normalization_axis_0" : "test_l1normalization_axis_last";
+        Net net = readNetFromONNX(_tf("conformance/node/" + name + "/model.onnx"), ENGINE_OPENCV);
+        net.setInput(input);
+        Mat output = net.forward();
+        Mat expected(dims, CV_32F, Scalar(0));
+        expected.ptr<float>()[0] = l2 ? 0.6f : 1.f;
+        expected.ptr<float>()[6] = l2 ? 0.8f : 1.f;
+        ASSERT_EQ(output.shape(), expected.shape());
+        ASSERT_TRUE(checkRange(output));
+        EXPECT_LT(cvtest::norm(output, expected, NORM_INF), 1e-6);
+    }
+}
+
 static Mat sdpaReference(const Mat& Q, const Mat& KT, const Mat& V, float scale)
 {
     CV_Assert(Q.dims == 4 && KT.dims == 4 && V.dims == 4);
