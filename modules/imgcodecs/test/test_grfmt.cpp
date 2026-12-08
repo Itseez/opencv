@@ -615,6 +615,43 @@ TEST(Imgcodecs_Pam, decode_graya_as_gray)
     EXPECT_EQ(1, decoded.channels());
     EXPECT_EQ(0, cvtest::norm(gray_ref, decoded, NORM_INF));
 }
+
+// PAM stores one sample per byte even with MAXVAL 1, unlike packed P4 (issue #31428).
+TEST(Imgcodecs_Pam, decode_maxval_1)
+{
+    std::string header = "P7\nWIDTH 8\nHEIGHT 1\nDEPTH 1\nMAXVAL 1\nTUPLTYPE BLACKANDWHITE\nENDHDR\n";
+    std::vector<uchar> buf(header.begin(), header.end());
+    const uchar samples[] = {1, 0, 1, 0, 1, 1, 1, 1};
+    buf.insert(buf.end(), samples, samples + 8);
+    uchar expected[] = {255, 0, 255, 0, 255, 255, 255, 255};
+    const Mat ref(1, 8, CV_8UC1, expected);
+
+    Mat gray;
+    ASSERT_NO_THROW(gray = imdecode(buf, IMREAD_UNCHANGED));
+    ASSERT_EQ(CV_8UC1, gray.type());
+    EXPECT_EQ(0, cvtest::norm(ref, gray, NORM_INF));
+
+    Mat color, color_ref;
+    ASSERT_NO_THROW(color = imdecode(buf, IMREAD_COLOR));
+    ASSERT_EQ(CV_8UC3, color.type());
+    cvtColor(ref, color_ref, COLOR_GRAY2BGR);
+    EXPECT_EQ(0, cvtest::norm(color_ref, color, NORM_INF));
+}
+
+TEST(Imgcodecs_Pam, decode_maxval_1_graya)
+{
+    std::string header = "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 2\nMAXVAL 1\nTUPLTYPE GRAYSCALE_ALPHA\nENDHDR\n";
+    std::vector<uchar> buf(header.begin(), header.end());
+    const uchar samples[] = {1, 0, 0, 1};
+    buf.insert(buf.end(), samples, samples + 4);
+    uchar expected[] = {255, 0, 0, 255};
+    const Mat ref(1, 2, CV_8UC2, expected);
+
+    Mat decoded;
+    ASSERT_NO_THROW(decoded = imdecode(buf, IMREAD_UNCHANGED));
+    ASSERT_EQ(CV_8UC2, decoded.type());
+    EXPECT_EQ(0, cvtest::norm(ref, decoded, NORM_INF));
+}
 #endif
 
 #ifdef HAVE_IMGCODEC_PFM
