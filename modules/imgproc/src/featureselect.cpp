@@ -389,6 +389,12 @@ void cv::goodFeaturesToTrack( InputArray _image, OutputArray _corners,
     CV_Assert( qualityLevel > 0 && minDistance >= 0 && maxCorners >= 0 );
     CV_Assert( _mask.empty() || (_mask.type() == CV_8UC1 && _mask.sameSize(_image)) );
 
+    // Two corners of an image are always less than width + height apart, so a larger
+    // minDistance gives the same result. Clamping it keeps cvRound() and the size of
+    // the grid below in the int range (the OpenCL and the CPU code share this value).
+    if (_image.dims() <= 2)
+        minDistance = std::min(minDistance, (double)(_image.cols() + _image.rows()));
+
     CV_OCL_RUN(_image.dims() <= 2 && _image.isUMat(),
                ocl_goodFeaturesToTrack(_image, _corners, maxCorners, qualityLevel, minDistance,
                                        _mask, _cornersQuality, blockSize, gradientSize, useHarrisDetector, harrisK))

@@ -142,7 +142,7 @@ OCL_TEST_P(GoodFeaturesToTrack, EmptyCorners)
 }
 
 OCL_INSTANTIATE_TEST_CASE_P(Imgproc, GoodFeaturesToTrack,
-                            ::testing::Combine(testing::Values(0.0, 3.0), Bool()));
+                            ::testing::Combine(testing::Values(0.0, 3.0, 1e10), Bool()));
 
 } } // namespace opencv_test::ocl
 
