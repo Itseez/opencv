@@ -454,8 +454,13 @@ OCV_OPTION(BUILD_ANDROID_EXAMPLES   "Build examples for Android platform"       
 OCV_OPTION(BUILD_DOCS               "Create build rules for OpenCV Documentation" OFF  IF (NOT WINRT AND NOT APPLE_FRAMEWORK))
 OCV_OPTION(BUILD_EXAMPLES           "Build all examples"                          OFF )
 OCV_OPTION(BUILD_PACKAGE            "Enables 'make package_source' command"       ON  IF NOT WINRT)
-OCV_OPTION(BUILD_FUZZ_TESTS         "Build fuzz tests"                            OFF IF (CV_CLANG AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_VERSION VERSION_LESS 3.19) )
-if(BUILD_FUZZ_TESTS AND NOT (CV_CLANG AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_VERSION VERSION_LESS 3.19))
+if(CV_CLANG AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_VERSION VERSION_LESS 3.19)
+  set(OPENCV_FUZZ_TESTS_SUPPORTED ON)
+else()
+  set(OPENCV_FUZZ_TESTS_SUPPORTED OFF)
+endif()
+OCV_OPTION(BUILD_FUZZ_TESTS         "Build fuzz tests"                            OFF IF OPENCV_FUZZ_TESTS_SUPPORTED )
+if(BUILD_FUZZ_TESTS AND NOT OPENCV_FUZZ_TESTS_SUPPORTED)
   message(STATUS "BUILD_FUZZ_TESTS requires a native non-Apple/non-Android Unix Clang build with CMake >= 3.19. Disabling BUILD_FUZZ_TESTS.")
   set(BUILD_FUZZ_TESTS OFF CACHE BOOL "Build fuzz tests" FORCE)
 endif()
@@ -811,6 +816,15 @@ endif()
 
 include(cmake/OpenCVFindFrameworks.cmake)
 
+# FuzzTest dependency (added before 3rdparty libraries and OpenCV modules so
+# fuzzing/ASan flags instrument bundled decoders and protobuf as well)
+if(BUILD_FUZZ_TESTS)
+  include(cmake/OpenCVFindFuzzTest.cmake)
+endif()
+if(HAVE_FUZZTEST)
+  fuzztest_setup_fuzzing_flags()
+endif()
+
 include(cmake/OpenCVFindLibsGrfmt.cmake)
 include(cmake/OpenCVFindHarfBuzz.cmake)
 include(cmake/OpenCVFindLibsGUI.cmake)
@@ -1084,17 +1098,8 @@ include(cmake/OpenCVExtraTargets.cmake)
 # opencv.hpp and legacy headers
 add_subdirectory(include)
 
-# FuzzTest dependency (added before module compiler options and fuzzing flags)
-if(BUILD_FUZZ_TESTS)
-  include(cmake/OpenCVFindFuzzTest.cmake)
-endif()
-
 # Enable compiler options for OpenCV modules/apps/samples only (ignore 3rdparty)
 ocv_add_modules_compiler_options()
-
-if(HAVE_FUZZTEST)
-  fuzztest_setup_fuzzing_flags()
-endif()
 
 # OpenCV modules
 ocv_register_modules()

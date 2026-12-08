@@ -6,17 +6,19 @@ set(HAVE_FUZZTEST OFF)
 
 if(BUILD_FUZZ_TESTS)
   set(_fuzztest_src_dir "")
-  if(IS_DIRECTORY "${OpenCV_SOURCE_DIR}/modules/ts/fuzztest")
-    set(_fuzztest_src_dir "${OpenCV_SOURCE_DIR}/modules/ts/fuzztest")
+  if(FUZZTEST_SOURCE_PATH AND EXISTS "${FUZZTEST_SOURCE_PATH}/CMakeLists.txt")
+    message(STATUS "Use external FuzzTest ${FUZZTEST_SOURCE_PATH}")
+    set(_fuzztest_src_dir "${FUZZTEST_SOURCE_PATH}")
   else()
-    set(FUZZTEST_VERSION "2026-06-29")
-    set(FUZZTEST_HASH "7a98889baf1fc17db983d40d2cf5db7b")
+    ocv_update(FUZZTEST_VERSION "2026-06-29")
+    ocv_update(FUZZTEST_HASH "7a98889baf1fc17db983d40d2cf5db7b")
     set(FUZZTEST_DOWNLOAD_DIR "${OpenCV_BINARY_DIR}/3rdparty/fuzztest")
     ocv_download(
       FILENAME "${FUZZTEST_VERSION}.tar.gz"
       HASH "${FUZZTEST_HASH}"
       URL
         "${OPENCV_FUZZTEST_URL}"
+        "$ENV{OPENCV_FUZZTEST_URL}"
         "https://github.com/google/fuzztest/archive/refs/tags/"
       DESTINATION_DIR "${FUZZTEST_DOWNLOAD_DIR}"
       ID FUZZTEST
@@ -40,6 +42,8 @@ if(BUILD_FUZZ_TESTS)
     string(REPLACE "-fvisibility-inlines-hidden" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
     string(REPLACE "-fvisibility=hidden" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     string(REPLACE "-fvisibility-inlines-hidden" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -w")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -w")
     set(CMAKE_SKIP_INSTALL_RULES_SAVED_DEFINED FALSE)
     if(DEFINED CMAKE_SKIP_INSTALL_RULES)
       set(CMAKE_SKIP_INSTALL_RULES_SAVED_DEFINED TRUE)

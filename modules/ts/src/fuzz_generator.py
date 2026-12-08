@@ -265,9 +265,11 @@ def main():
                 cpp_enum = enum_name.replace(".", "::")
                 short_enum = enum_name.split(".")[-1]
                 rel_enum = re.sub(r'^cv::', '', cpp_enum)
+                hdr_enum = rel_enum.replace("::", "_")
                 domain_expr = f"fuzztest::ElementOf<{cpp_enum}>({{{', '.join(values)}}})"
                 enum_domains[short_enum] = (cpp_enum, domain_expr)
                 enum_domains[rel_enum] = (cpp_enum, domain_expr)
+                enum_domains[hdr_enum] = (cpp_enum, domain_expr)
                 enum_domains[cpp_enum] = (cpp_enum, domain_expr)
                 enum_domains[enum_name] = (cpp_enum, domain_expr)
 

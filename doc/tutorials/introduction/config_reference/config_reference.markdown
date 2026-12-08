@@ -162,7 +162,7 @@ CC=clang CXX=clang++ cmake \
 ```
 
 @note
-Building fuzz tests requires network access during configuration: OpenCV downloads the FuzzTest archive via `ocv_download`, and FuzzTest's own `BuildDependencies.cmake` fetches Abseil, RE2, GoogleTest, and ANTLR from the internet.
+Building fuzz tests requires network access during configuration: OpenCV downloads the FuzzTest archive via `ocv_download` (unless `-DFUZZTEST_SOURCE_PATH=<path>` is provided), and FuzzTest's own `BuildDependencies.cmake` fetches Abseil, RE2, GoogleTest, and ANTLR from the internet.
 
 
 ## Build limited set of modules {#tutorial_config_reference_general_modules}

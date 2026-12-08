@@ -1412,14 +1412,7 @@ function(ocv_add_fuzz_tests)
           OPENCV_MODULES_BUILD
           fuzz_preprocessor_defs
         )
-        set(__fuzz_defs_str "{\n${fuzz_preprocessor_defs}\n}\n")
-        set(__fuzz_defs_existing "")
-        if(EXISTS "${fuzz_defs_file}")
-          file(READ "${fuzz_defs_file}" __fuzz_defs_existing)
-        endif()
-        if(NOT "${__fuzz_defs_existing}" STREQUAL "${__fuzz_defs_str}")
-          file(WRITE "${fuzz_defs_file}" "${__fuzz_defs_str}")
-        endif()
+        ocv_update_file("${fuzz_defs_file}" "{\n${fuzz_preprocessor_defs}\n}\n")
         set_property(GLOBAL PROPERTY OPENCV_FUZZ_DEFS_GENERATED TRUE)
       endif()
 

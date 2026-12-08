@@ -292,12 +292,10 @@ inline auto ArbitraryVector2DMat() {
     return fuzztest::VectorOf(Arbitrary2DMat());
 }
 
-// Initializes OpenCV to throw on errors and not redirect errors.
+// Redirects OpenCV error output and silences logging during fuzzing while
+// keeping cv::Exception throwing enabled.
 inline void InitializeOpenCV() {
-    // Disable aborting on error to allow multiple fuzzing runs. OpenCV now
-    // throws.
-    cv::setBreakOnError(false);
-    // Disable error reporting.
+    // Suppress stderr error reports from CV_Error while still throwing cv::Exception.
     cv::redirectError(
         [](int, const char*, const char*, const char*, int, void*) -> int {
             return 0;
