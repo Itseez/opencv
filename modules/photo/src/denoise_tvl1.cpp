@@ -128,9 +128,8 @@ namespace cv{
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
                     for (; column <= cols - 2 * lanes; column += 2 * lanes)
                     {
-                        // Both widening conversions are exact for 8-bit samples.
-                        const v_float32 pixels =
-                            v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(observed + column)));
+                        const v_int32 pixels =
+                            v_reinterpret_as_s32(vx_load_expand_q(observed + column));
                         v_float64 value = v_fma(v_cvt_f64(pixels), scale, vx_load(residual + column));
                         value = v_add(value, v_mul(step, vx_load(estimate + column)));
                         vx_store(residual + column, v_max(v_min(value, upper), lower));
