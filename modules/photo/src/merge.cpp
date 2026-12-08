@@ -683,8 +683,9 @@ public:
             LUT(lutImages[i], weight_lut, w);
             LUT(lutImages[i], response, im);
 
-            result += times.at<float>((int)i) * w.mul(im);
-            wsum += times.at<float>((int)i) * times.at<float>((int)i) * w;
+            float t = times.at<float>((int)i);
+            scaleAdd(w.mul(im), t, result, result);
+            scaleAdd(w, t * t, wsum, wsum);
         }
         wsum.reshape(1) += DBL_EPSILON;
         result = result.mul(1 / wsum);

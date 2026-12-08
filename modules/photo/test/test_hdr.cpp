@@ -41,7 +41,6 @@
 
 #include "test_precomp.hpp"
 
-
 namespace opencv_test { namespace {
 
 void loadImage(string path, Mat &img)
