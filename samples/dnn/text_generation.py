@@ -4,35 +4,23 @@
 # of this distribution and at http://opencv.org/license.html.
 
 '''
-Sample demonstrating cv.dnn.TextGenerationModel for autoregressive LLM inference:
-  1. Real-time token streaming for a single prompt (default).
-  2. Interactive multi-turn chatbot reusing the KV-cache across turns (--chat).
-  3. Parallel batched generation across multiple prompts (--prompts).
+Run causal-LM inference with cv.dnn.TextGenerationModel:
+  - single-prompt token streaming (default)
+  - interactive multi-turn chat reusing KV-cache (--chat)
+  - parallel batched generation (--prompts)
 
-Supported ONNX exports (all handled automatically by TextGenerationModel):
-  - Paged KV-cache: opset-23 dynamo export without past_key_values
-    (see samples/dnn/qwen_inference.py for the export snippet).
-  - Routed KV-cache: optimum-cli export onnx --task causal-lm-with-past.
-  - Stateless / no KV-cache: optimum-cli export onnx --task causal-lm or GPT-2.
+Works with opset-23 paged-attention exports, optimum-cli causal-lm-with-past
+exports, and stateless causal-lm / GPT-2 ONNX exports.
 
 Examples:
-  # Single-prompt streaming (Qwen2.5)
-  python text_generation.py --model qwen2.5/model.onnx \
-                            --tokenizer qwen2.5/ \
-                            --preset qwen2.5 \
-                            --prompt "Explain optical flow in two sentences."
+  python text_generation.py --model qwen2.5/model.onnx --tokenizer qwen2.5/ \
+                            --preset qwen2.5 --prompt "Explain optical flow."
 
-  # Interactive multi-turn chatbot (reuses KV-cache across turns)
-  python text_generation.py --model qwen2.5/model.onnx \
-                            --tokenizer qwen2.5/ \
-                            --preset qwen2.5 \
-                            --chat
+  python text_generation.py --model qwen2.5/model.onnx --tokenizer qwen2.5/ \
+                            --preset qwen2.5 --chat
 
-  # Parallel batched generation
-  python text_generation.py --model qwen2.5/model.onnx \
-                            --tokenizer qwen2.5/ \
-                            --preset qwen2.5 \
-                            --prompts "What is OpenCV?" "What is a Kalman filter?"
+  python text_generation.py --model qwen2.5/model.onnx --tokenizer qwen2.5/ \
+                            --preset qwen2.5 --prompts "What is OpenCV?" "What is a Kalman filter?"
 '''
 
 import argparse

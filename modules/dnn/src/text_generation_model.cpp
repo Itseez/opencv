@@ -78,10 +78,9 @@ bool hasRoutedKVCache(const Net& net)
     return false;
 }
 
-// Returns the byte offset in [start, s.size()] up to which `s` contains complete,
-// valid UTF-8 codepoints. When flush is false, an incomplete trailing multi-byte
-// sequence (or a trailing U+FFFD replacement emitted mid-sequence) is held back so
-// the next token can complete it cleanly.
+// Scan `s` from `start` and return the end offset of complete valid UTF-8.
+// While streaming (`!flush`), stop before a partial trailing codepoint (or trailing U+FFFD)
+// so the next BPE token can finish it without splitting bytes.
 size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
 {
     size_t i = start;
@@ -104,17 +103,13 @@ size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
             len = 4;
         else
         {
-            // Invalid leading/continuation byte cannot be completed by future bytes.
             if (!flush)
                 return i;
             break;
         }
 
         if (i + len > n)
-        {
-            // Truncated multi-byte sequence at the tail: wait for more tokens.
             break;
-        }
 
         bool valid = true;
         for (size_t k = 1; k < len; ++k)
@@ -148,7 +143,7 @@ size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
             }
             else if (!flush && cp == 0xFFFD && i + len == n)
             {
-                // Hold back trailing U+FFFD while streaming in case the next token resolves it.
+                // Wait one more token before emitting a trailing replacement char.
                 break;
             }
         }
@@ -161,7 +156,7 @@ size_t utf8CompleteEnd(const std::string& s, size_t start, bool flush)
     return i;
 }
 
-// Replaces any invalid UTF-8 bytes in `in` with U+FFFD so returned strings are always valid UTF-8.
+// Replace any leftover invalid UTF-8 bytes with U+FFFD on final flush.
 std::string sanitizeUtf8(const std::string& in)
 {
     std::string out;
@@ -274,7 +269,7 @@ struct TextGenerationModel::Impl
     Tokenizer tokenizer;
     bool hasTokenizer = false;
 
-    // Auto-detected or user-configured graph I/O names & dtypes.
+    // Graph I/O names and types (auto-detected unless overridden).
     bool customInputNames = false;
     bool customOutputName = false;
     std::string inputIdsName = "input_ids";
@@ -287,7 +282,7 @@ struct TextGenerationModel::Impl
     bool graphHasPagedKV = false;
     bool graphHasRoutedKV = false;
 
-    // Generation configuration.
+    // Sampling and stop settings.
     int maxNewTokens = 64;
     float temperature = 0.0f;
     int topK = 0;
@@ -300,7 +295,7 @@ struct TextGenerationModel::Impl
     int padToken = -1;
     bool useKVCache = true;
 
-    // Active generation state.
+    // Per-session decode state.
     bool active = false;
     int batchSize = 0;
     bool kvCacheActive = false;
@@ -502,7 +497,7 @@ struct TextGenerationModel::Impl
         std::vector<float> scores = pendingLogits[lane];
         const int vocabSize = static_cast<int>(scores.size());
 
-        // Apply repetition penalty (Keskar et al. / HuggingFace convention).
+        // CTRL-style repetition penalty: shrink positive logits, amplify negative ones.
         if (repetitionPenalty != 1.0f && !fullHistory[lane].empty())
         {
             std::unordered_set<int64_t> seen(fullHistory[lane].begin(), fullHistory[lane].end());
@@ -516,7 +511,6 @@ struct TextGenerationModel::Impl
             }
         }
 
-        // Greedy decoding when temperature <= 0.
         if (temperature <= 0.0f)
         {
             auto it = std::max_element(scores.begin(), scores.end());
@@ -529,7 +523,6 @@ struct TextGenerationModel::Impl
         for (int i = 0; i < vocabSize; ++i)
             candidates.emplace_back(scores[i] * invTemp, i);
 
-        // Top-k truncation.
         if (topK > 0 && topK < vocabSize)
         {
             std::nth_element(candidates.begin(), candidates.begin() + topK, candidates.end(),
@@ -539,7 +532,6 @@ struct TextGenerationModel::Impl
             candidates.resize(static_cast<size_t>(topK));
         }
 
-        // Sort descending for numerical stability and top-p filtering.
         std::sort(candidates.begin(), candidates.end(),
                   [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
                       return a.first > b.first;
@@ -560,7 +552,7 @@ struct TextGenerationModel::Impl
         for (double& p : probs)
             p /= sumExp;
 
-        // Top-p (nucleus) filtering: keep minimal prefix with cumulative probability >= topP.
+        // Keep the smallest prefix whose cumulative probability reaches topP.
         size_t keepCount = probs.size();
         if (topP > 0.0f && topP < 1.0f)
         {

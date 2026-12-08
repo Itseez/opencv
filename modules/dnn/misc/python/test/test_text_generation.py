@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 '''
-Self-contained Python binding tests for cv.dnn.TextGenerationModel.
+Tests for cv.dnn.TextGenerationModel Python bindings.
 '''
 
 import os
@@ -127,7 +127,7 @@ class TextGenerationModelTest(NewOpenCVTests):
         self.tmp_dir = tempfile.mkdtemp(prefix="ocv_py_tgm_")
         with open(os.path.join(self.tmp_dir, "config.json"), "w", encoding="utf-8") as f:
             f.write('{"method": "BPE"}\n')
-        # Vocab: a=0, b=1, c=2, d=3, e=4, U+00E2(0xE2)=5, U+0124(0x82)=6, U+00AC(0xAC)=7, x=8, <eos>=9
+        # Tokens 5, 6, 7 map to UTF-8 bytes 0xE2 0x82 0xAC ("€") under GPT-2 BPE.
         tok_json = (
             '{\n'
             '  "added_tokens": [{"id": 9, "content": "<eos>", "special": true}],\n'
@@ -144,7 +144,7 @@ class TextGenerationModelTest(NewOpenCVTests):
         with open(os.path.join(self.tmp_dir, "tokenizer.json"), "w", encoding="utf-8") as f:
             f.write(tok_json)
 
-        # a(0)->0xE2(5)->0x82(6)->0xAC(7)->b(1)-><eos>(9); d(3)->e(4)->x(8)-><eos>(9)
+        # a->0xE2->0x82->0xAC->b-><eos>; d->e->x-><eos>
         self.onnx_path = os.path.join(self.tmp_dir, "tiny_lm.onnx")
         with open(self.onnx_path, "wb") as f:
             f.write(_build_routed_kv_lm_onnx([5, 9, 9, 4, 8, 6, 7, 1, 9, 9]))
@@ -169,7 +169,7 @@ class TextGenerationModelTest(NewOpenCVTests):
         self.assertEqual(chunks, ["", "", "\u20ac", "b"])
         self.assertTrue(model.isFinished())
 
-        # Multi-turn continuation reuses active KV-cache.
+        # Reuse KV-cache on turn 2.
         model.appendPrompt("d")
         turn2 = ""
         while not model.isFinished():

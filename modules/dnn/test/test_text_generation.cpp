@@ -12,7 +12,7 @@
 
 namespace opencv_test { namespace {
 
-// Minimal ONNX protobuf serializer for self-contained synthetic causal-LM test graphs.
+// Minimal ONNX protobuf writer used to construct small causal-LM test graphs in memory.
 namespace pb {
 
 void writeVarint(std::vector<uchar>& out, uint64_t v)
@@ -54,10 +54,9 @@ void writeMsg(std::vector<uchar>& out, uint32_t field, const std::vector<uchar>&
     writeBytes(out, field, msg.data(), msg.size());
 }
 
-// ONNX TensorProto DataType enum values.
 enum { ONNX_FLOAT = 1, ONNX_INT64 = 7 };
 
-// ValueInfoProto with symbolic or fixed shape dims (< 0 encodes symbolic dim name).
+// Numeric strings become fixed dim_value entries; everything else is written as dim_param.
 std::vector<uchar> makeValueInfo(const std::string& name, int elemType,
                                  const std::vector<std::string>& dimSpecs)
 {
@@ -151,9 +150,8 @@ std::vector<uchar> makeModel(const std::vector<uchar>& graph, int64_t opset = 13
 
 }  // namespace pb
 
-// Builds a causal LM where logits[b, s, :] = table[input_ids[b, s]].
-// Optionally also declares attention_mask and position_ids inputs; when usePosition is true,
-// logits[b, s, :] = table[(input_ids[b, s] + position_ids[b, s]) % V] * mask (using position_ids directly).
+// Lookup-table causal LM: logits[b, s, :] = table[input_ids[b, s]].
+// With withMaskAndPos=true, also wires attention_mask and position_ids into the output graph.
 std::vector<uchar> buildTransitionLmOnnx(const std::vector<float>& table, int vocabSize,
                                          const std::string& inputName = "input_ids",
                                          bool withMaskAndPos = false)
@@ -169,8 +167,7 @@ std::vector<uchar> buildTransitionLmOnnx(const std::vector<float>& table, int vo
     }
     else
     {
-        // gather_idx = Gather(W, input_ids) + 0.001 * Cast(Unsqueeze(position_ids, -1))
-        // multiplied by Cast(Unsqueeze(attention_mask, -1)) so both mask and position_ids are live.
+        // Keep position_ids and attention_mask live in the graph without changing argmax.
         auto gather = pb::makeNode("Gather", {"W", inputName}, {"raw_logits"}, "gather_logits",
                                    {pb::makeIntAttr("axis", 0)});
         auto unsqPos = pb::makeNode("Unsqueeze", {"position_ids", "axis_neg1"}, {"pos_3d"}, "unsq_pos");
@@ -213,8 +210,7 @@ std::vector<uchar> buildTransitionLmOnnx(const std::vector<float>& table, int vo
     return pb::makeModel(g, 13);
 }
 
-// Builds a position-driven LM: logits[b, s, :] = posTable[position_ids[b, s]].
-// Any wrong position_id during decode, left-padded batching, or multi-turn append immediately changes output.
+// Position-driven LM (logits[b, s, :] = posTable[position_ids[b, s]]) to catch off-by-one position_ids.
 std::vector<uchar> buildPositionDrivenLmOnnx(const std::vector<float>& posTable, int maxPositions, int vocabSize)
 {
     CV_Assert(static_cast<int>(posTable.size()) == maxPositions * vocabSize);
@@ -246,9 +242,7 @@ std::vector<uchar> buildPositionDrivenLmOnnx(const std::vector<float>& posTable,
     return pb::makeModel(g, 13);
 }
 
-// Builds a routed KV-cache LM with present.0.key/value -> past_key_values.0.key/value.
-// Concatenates incoming per-token state onto past_key_values along axis 2, and drives logits
-// from Gather(W, input_ids) + 0 * ReduceSum(present.0.key) so KV routing runs at every step.
+// Routed KV-cache LM: appends incoming embeddings to past_key_values.0.{key,value} -> present.0.{key,value}.
 std::vector<uchar> buildRoutedKVCacheLmOnnx(const std::vector<float>& table, int vocabSize)
 {
     CV_Assert(static_cast<int>(table.size()) == vocabSize * vocabSize);
@@ -266,8 +260,7 @@ std::vector<uchar> buildRoutedKVCacheLmOnnx(const std::vector<float>& table, int
     auto concatV = pb::makeNode("Concat", {"past_key_values.0.value", "new_kv"}, {"present.0.value"},
                                 "concat_v", {pb::makeIntAttr("axis", 2)});
 
-    // Use ReduceSum(present.0.key) * 0 + Gather(W, input_ids) so present.0.key is live,
-    // and also touch attention_mask and position_ids with zero weight so shape mismatches fail.
+    // Keep present.0.key, attention_mask, and position_ids connected with zero weight so shape errors surface.
     auto gatherLogits = pb::makeNode("Gather", {"W", "input_ids"}, {"base_logits"}, "gather_logits",
                                      {pb::makeIntAttr("axis", 0)});
     auto sumK = pb::makeNode("ReduceSum", {"present.0.key", "axes_123"}, {"k_sum"}, "sum_k",
@@ -331,11 +324,7 @@ std::vector<uchar> buildRoutedKVCacheLmOnnx(const std::vector<float>& table, int
     return pb::makeModel(g, 13);
 }
 
-// Helper creating a temporary minimal BPE tokenizer directory with ASCII and multi-byte UTF-8 tokens.
-// Vocab:
-//   0: "a", 1: "b", 2: "c", 3: "d", 4: "e",
-//   5: "â" (byte 0xE2), 6: "Ĥ" (byte 0x82), 7: "¬" (byte 0xAC)  -> bytes 5,6,7 form "€" (U+20AC)
-//   8: "x", 9: "<eos>" (special)
+// Temporary BPE tokenizer with ASCII tokens plus three byte tokens (5, 6, 7 -> 0xE2 0x82 0xAC = "€").
 struct TempBpeTokenizerDir
 {
     std::string dir;
@@ -352,10 +341,7 @@ struct TempBpeTokenizerDir
             f << "{\"method\": \"BPE\"}\n";
         }
         {
-            // UTF-8 bytes for GPT-2 byte-level symbols:
-            //   U+00E2 ('â') = \xC3\xA2 -> raw byte 0xE2
-            //   U+0124 ('Ĥ') = \xC4\xA4 -> raw byte 0x82
-            //   U+00AC ('¬') = \xC2\xAC -> raw byte 0xAC
+            // GPT-2 byte-level symbols for raw UTF-8 bytes 0xE2 ('â'), 0x82 ('Ĥ'), 0xAC ('¬').
             std::ofstream f(dir + "/tokenizer.json");
             f << "{\n"
                  "  \"added_tokens\": [{\"id\": 9, \"content\": \"<eos>\", \"special\": true}],\n"
@@ -424,8 +410,7 @@ TEST(TextGenerationModel, StreamingUtf8SplitMultiByteBpe)
     Tokenizer tok = Tokenizer::load(tokDir.dir);
 
     const int V = 10;
-    // "a"(0) -> byte 0xE2 (5) -> byte 0x82 (6) -> byte 0xAC (7) -> "b"(1) -> <eos>(9)
-    // Tokens [5, 6, 7] form the 3-byte UTF-8 euro sign "€" ("\xE2\x82\xAC").
+    // a(0) -> 0xE2(5) -> 0x82(6) -> 0xAC(7) -> b(1) -> <eos>(9)
     auto table = makeDeterministicTable(V, {5, 9, 9, 9, 9, 6, 7, 1, 9, 9});
     auto onnxBytes = buildTransitionLmOnnx(table, V);
     Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
@@ -449,19 +434,18 @@ TEST(TextGenerationModel, StreamingUtf8SplitMultiByteBpe)
 
     EXPECT_EQ(ids, (std::vector<int>{5, 6, 7, 1}));
     ASSERT_EQ(pieces.size(), 4u);
-    // First two partial bytes must be buffered (empty chunks), third completes "€".
+    // Partial UTF-8 bytes stay buffered until token 7 completes "€".
     EXPECT_EQ(pieces[0], "");
     EXPECT_EQ(pieces[1], "");
     EXPECT_EQ(pieces[2], "\xE2\x82\xAC");
     EXPECT_EQ(pieces[3], "b");
 
-    // One-shot generate and callback overload match identically.
     EXPECT_EQ(model.generate("a"), "\xE2\x82\xAC" "b");
 
     std::vector<std::string> cbChunks;
     std::string cbFull = model.generate("a", [&](const std::string& chunk) {
         cbChunks.push_back(chunk);
-        return false;  // early stop after first emitted UTF-8 character ("€")
+        return false;  // stop after first emitted chunk
     });
     EXPECT_EQ(cbFull, "\xE2\x82\xAC");
     EXPECT_EQ(cbChunks, (std::vector<std::string>{"\xE2\x82\xAC"}));
@@ -485,7 +469,7 @@ TEST(TextGenerationModel, RoutedKVCacheParityAndMultiTurn)
     std::string turn1 = modelKv.generate("a");
     EXPECT_EQ(turn1, "bc");
 
-    // Multi-turn continuation reuses existing KV-cache without resetting turn 1.
+    // Continue on the same KV-cache for turn 2.
     modelKv.appendPrompt("d");
     std::string turn2;
     while (!modelKv.isFinished())
@@ -495,7 +479,7 @@ TEST(TextGenerationModel, RoutedKVCacheParityAndMultiTurn)
     }
     EXPECT_EQ(turn2, "ex");
 
-    // Verify exact parity with non-KV-cache path using a non-KV graph with same weights.
+    // Compare against the stateless (non-KV) path.
     auto plainBytes = buildTransitionLmOnnx(table, V, "input_ids", true);
     Net netPlain = readNetFromONNX(plainBytes, ENGINE_OPENCV);
     TextGenerationModel modelPlain(netPlain, tok);
@@ -527,13 +511,11 @@ TEST(TextGenerationModel, PositionIdsTrackingAndMultiTurn)
     TextGenerationModel model(net);
     model.setMaxNewTokens(3);
 
-    // Prompt length 2 (positions 0, 1) -> prefill last pos=1 predicts 2,
-    // step 2 feeds pos=2 -> predicts 3, step 3 feeds pos=3 -> predicts 4.
+    // Prefill covers pos 0..1 (predicts 2), then decode feeds pos 2 (->3) and pos 3 (->4).
     std::vector<int> t1 = model.generateTokens({0, 0});
     EXPECT_EQ(t1, (std::vector<int>{2, 3, 4}));
 
-    // Appending 1 token after maxNewTokens stop must feed unfed token (pos=4) + new token (pos=5)
-    // so next predicted tokens come from positions 5, 6 -> 6, 7.
+    // appendTokens must flush the unfed token (pos 4) plus the new token (pos 5).
     model.setMaxNewTokens(2);
     model.appendTokens({0});
     std::vector<int> t2;
@@ -549,8 +531,7 @@ TEST(TextGenerationModel, ParallelBatchedGenerationLeftPaddedWithRoutedKV)
     Tokenizer tok = Tokenizer::load(tokDir.dir);
 
     const int V = 10;
-    // Lane 0 prompt "a" (len 1): 0 -> 1 -> 2 -> 9 (stops in 2 tokens: "bc")
-    // Lane 1 prompt "cd" (len 2, ends in 'd'=3): 3 -> 4 -> 8 -> 1 -> 2 -> 9 (4 tokens: "exbc")
+    // Lane 0 ("a"): stops in 2 tokens ("bc"). Lane 1 ("cd"): runs 4 tokens ("exbc").
     auto table = makeDeterministicTable(V, {1, 2, 9, 4, 8, 9, 9, 9, 1, 9});
     auto onnxBytes = buildRoutedKVCacheLmOnnx(table, V);
     Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
@@ -563,7 +544,6 @@ TEST(TextGenerationModel, ParallelBatchedGenerationLeftPaddedWithRoutedKV)
     EXPECT_EQ(outputs[0], "bc");
     EXPECT_EQ(outputs[1], "exbc");
 
-    // Verify stepBatch streaming matches generateBatch and signals -1 on finished lanes.
     model.startBatch({"a", "cd"});
     std::vector<std::string> streamed(2);
     std::vector<int> ids;
@@ -575,7 +555,7 @@ TEST(TextGenerationModel, ParallelBatchedGenerationLeftPaddedWithRoutedKV)
         ASSERT_EQ(pieces.size(), 2u);
         if (steps >= 2)
         {
-            EXPECT_EQ(ids[0], -1);  // lane 0 already hit stop token
+            EXPECT_EQ(ids[0], -1);  // lane 0 already stopped
         }
         streamed[0] += pieces[0];
         streamed[1] += pieces[1];
@@ -606,28 +586,28 @@ TEST(TextGenerationModel, SamplingSeedTopKTopPRepetitionPenalty)
 
     std::vector<int> run1 = model.generateTokens({4});
     std::vector<int> run2 = model.generateTokens({4});
-    EXPECT_EQ(run1, run2);  // deterministic with fixed seed
+    EXPECT_EQ(run1, run2);
     ASSERT_EQ(run1.size(), 8u);
     for (int id : run1)
     {
         EXPECT_GE(id, 0);
-        EXPECT_LE(id, 2);   // topK=3 restricts strictly to {0, 1, 2}
+        EXPECT_LE(id, 2);  // topK=3 keeps only {0, 1, 2}
     }
 
-    // Greedy + strong repetition penalty must avoid repeating token 0 after it is seen.
+    // With penalty=5.0, each previously seen token drops below the next best unseen token.
     model.setTemperature(0.0f).setTopK(0).setTopP(1.0f).setRepetitionPenalty(5.0f).setMaxNewTokens(3);
     std::vector<int> pen = model.generateTokens({0});
     ASSERT_EQ(pen.size(), 3u);
-    EXPECT_EQ(pen[0], 1);  // token 0 penalized from 2.0 -> 0.4, so token 1 (1.9) wins
-    EXPECT_EQ(pen[1], 2);  // tokens 0,1 penalized, so token 2 (1.8) wins
-    EXPECT_EQ(pen[2], 3);  // tokens 0,1,2 penalized, so token 3 (0.5) wins
+    EXPECT_EQ(pen[0], 1);
+    EXPECT_EQ(pen[1], 2);
+    EXPECT_EQ(pen[2], 3);
 }
 
 TEST(TextGenerationModel, CustomInputNameAndErrorValidation)
 {
     const int V = 6;
     auto table = makeDeterministicTable(V, {1, 2, 3, 4, 5, 5});
-    // GPT-2 style "idx" input name must be auto-detected cleanly.
+    // Auto-detect GPT-2 style "idx" input.
     auto onnxBytes = buildTransitionLmOnnx(table, V, "idx", false);
     Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
 
@@ -635,15 +615,11 @@ TEST(TextGenerationModel, CustomInputNameAndErrorValidation)
     model.setMaxNewTokens(4).setStopTokens({5});
     EXPECT_EQ(model.generateTokens({0}), (std::vector<int>{1, 2, 3, 4}));
 
-    // Calling stepToken() before start() or after reset() throws.
     model.reset();
     int tid = -1;
     EXPECT_THROW(model.stepToken(tid), cv::Exception);
-
-    // Calling string API without a Tokenizer throws cleanly.
     EXPECT_THROW(model.generate("hello"), cv::Exception);
 
-    // Invalid config parameters throw cleanly.
     EXPECT_THROW(model.setMaxNewTokens(-1), cv::Exception);
     EXPECT_THROW(model.setTemperature(-0.5f), cv::Exception);
     EXPECT_THROW(model.setTopK(-1), cv::Exception);
@@ -653,8 +629,7 @@ TEST(TextGenerationModel, CustomInputNameAndErrorValidation)
     EXPECT_THROW(model.startTokens({}), cv::Exception);
 }
 
-// Builds an opset-23 causal LM with a fused Attention node (paged KV-cache supported).
-// Logits genuinely depend on causal attention over all past tokens.
+// Opset-23 causal LM with a fused Attention node so paged KV-cache + reserveKVCache() engage.
 std::vector<uchar> buildPagedAttentionLmOnnx(int vocabSize)
 {
     const int D = 4;
@@ -723,7 +698,7 @@ TEST(TextGenerationModel, PagedAttentionKVCacheAndReserve)
     ASSERT_EQ(outKv.size(), 6u);
     EXPECT_EQ(outKv, outNoKv);
 
-    // Multi-turn chunked prefill on paged KV-cache must also match non-KV-cache.
+    // Chunked prefill across turns should also match stateless decoding.
     modelKv.appendTokens({4, 0});
     modelNoKv.appendTokens({4, 0});
     std::vector<int> t2Kv, t2NoKv;

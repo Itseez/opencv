@@ -3,19 +3,16 @@
 // of this distribution and at http://opencv.org/license.html.
 
 /*
-Sample demonstrating cv::dnn::TextGenerationModel for streaming LLM generation,
-interactive multi-turn chat with KV-cache reuse, and parallel batched generation.
-
-Example usage:
-    Single-prompt streaming:
+Run causal-LM inference with cv::dnn::TextGenerationModel:
+    Streaming:
         ./example_dnn_text_generation --model=qwen2.5/model.onnx --tokenizer=qwen2.5/ \
             --preset=qwen2.5 --prompt="What is OpenCV?"
 
-    Interactive multi-turn chat:
+    Multi-turn chat:
         ./example_dnn_text_generation --model=qwen2.5/model.onnx --tokenizer=qwen2.5/ \
             --preset=qwen2.5 --chat
 
-    Parallel batched generation (semicolon-separated prompts):
+    Parallel batch (semicolon-separated prompts):
         ./example_dnn_text_generation --model=qwen2.5/model.onnx --tokenizer=qwen2.5/ \
             --preset=qwen2.5 --prompts="What is OpenCV?;What is a Kalman filter?"
 */
