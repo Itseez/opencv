@@ -661,26 +661,28 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     learningRate = learningRate >= 0 && nframes > 1 ? learningRate : 1./std::min( 2*nframes, history );
     CV_Assert(learningRate >= 0);
 
-    if (learningRate == 0.0)
-        return false;
-
     _fgmask.create(_image.size(), CV_8U);
     UMat fgmask = _fgmask.getUMat();
 
     UMat frame = _image.getUMat();
 
-    //recalculate update rates - in case alpha is changed
-    // calculate update parameters (using alpha)
-    int Kshort,Kmid,Klong;
-    //approximate exponential learning curve
-    Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-    Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-    Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
+    const bool updateModel = (learningRate > 0.0);
+    int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
+    if (updateModel)
+    {
+        //recalculate update rates - in case alpha is changed
+        // calculate update parameters (using alpha)
+        int Kshort,Kmid,Klong;
+        //approximate exponential learning curve
+        Kshort=(int)(log(0.7)/log(1-learningRate))+1;//Kshort
+        Kmid=(int)(log(0.4)/log(1-learningRate))-Kshort+1;//Kmid
+        Klong=(int)(log(0.1)/log(1-learningRate))-Kshort-Kmid+1;//Klong
 
-    //refresh rates
-    int nShortUpdate = (Kshort/nN)+1;
-    int nMidUpdate = (Kmid/nN)+1;
-    int nLongUpdate = (Klong/nN)+1;
+        //refresh rates
+        nShortUpdate = (Kshort/nN)+1;
+        nMidUpdate = (Kmid/nN)+1;
+        nLongUpdate = (Klong/nN)+1;
+    }
 
     int idxArg = 0;
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::ReadOnly(frame));
@@ -694,9 +696,18 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_sample));
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
 
-    idxArg = kernel_apply.set(idxArg, nLongCounter);
-    idxArg = kernel_apply.set(idxArg, nMidCounter);
-    idxArg = kernel_apply.set(idxArg, nShortCounter);
+    if (!updateModel)
+    {
+        idxArg = kernel_apply.set(idxArg, -1);
+        idxArg = kernel_apply.set(idxArg, -1);
+        idxArg = kernel_apply.set(idxArg, -1);
+    }else
+    {
+        idxArg = kernel_apply.set(idxArg, nLongCounter);
+        idxArg = kernel_apply.set(idxArg, nMidCounter);
+        idxArg = kernel_apply.set(idxArg, nShortCounter);
+    }
+
     idxArg = kernel_apply.set(idxArg, fTb);
     idxArg = kernel_apply.set(idxArg, nkNN);
     idxArg = kernel_apply.set(idxArg, fTau);
@@ -707,23 +718,26 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     if(!kernel_apply.run(2, globalsize, NULL, true))
         return false;
 
-    nShortCounter++;//0,1,...,nShortUpdate-1
-    nMidCounter++;
-    nLongCounter++;
-    if (nShortCounter >= nShortUpdate)
+    if (updateModel)
     {
-        nShortCounter = 0;
-        randu(u_nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
-    }
-    if (nMidCounter >= nMidUpdate)
-    {
-        nMidCounter = 0;
-        randu(u_nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
-    }
-    if (nLongCounter >= nLongUpdate)
-    {
-        nLongCounter = 0;
-        randu(u_nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        nShortCounter++;//0,1,...,nShortUpdate-1
+        nMidCounter++;
+        nLongCounter++;
+        if (nShortCounter >= nShortUpdate)
+        {
+            nShortCounter = 0;
+            randu(u_nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
+        }
+        if (nMidCounter >= nMidUpdate)
+        {
+            nMidCounter = 0;
+            randu(u_nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
+        }
+        if (nLongCounter >= nLongUpdate)
+        {
+            nLongCounter = 0;
+            randu(u_nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        }
     }
     return true;
 }
@@ -806,9 +820,9 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
         // calculate update parameters (using alpha)
         int Kshort,Kmid,Klong;
         //approximate exponential learning curve
-        Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-        Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-        Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
+        Kshort=(int)(log(0.7)/log(1-learningRate))+1;//Kshort
+        Kmid=(int)(log(0.4)/log(1-learningRate))-Kshort+1;//Kmid
+        Klong=(int)(log(0.1)/log(1-learningRate))-Kshort-Kmid+1;//Klong
 
         //refresh rates
         nShortUpdate = (Kshort/nN)+1;
@@ -875,7 +889,8 @@ void BackgroundSubtractorKNNImpl::getBackgroundImage(OutputArray backgroundImage
 #endif
 
     int nchannels = CV_MAT_CN(frameType);
-    //CV_Assert( nchannels == 3 );
+    if (nchannels != 1 && nchannels != 3)
+        CV_Error(Error::StsUnsupportedFormat, "");
     Mat meanBackground(frameSize, CV_8UC3, Scalar::all(0));
 
     int ndata=nchannels+1;

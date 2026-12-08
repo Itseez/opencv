@@ -141,10 +141,10 @@ TEST(BackgroundSubtractorKNN, shadowDetectionSkipsZeroSample)
     Mat shadow(16, 16, CV_8UC3, Scalar(120, 120, 120));
     Mat fgmask;
 
-    // Populate model with both a zero sample and a bright sample
+    // Populate model with a zero sample at slot 0, followed by bright samples
     knn->apply(black, fgmask);
-    for (int i = 0; i < 10; i++)
-        knn->apply(bright, fgmask);
+    knn->apply(bright, fgmask);
+    knn->apply(bright, fgmask);
 
     // Shadow of bright should be detected (127), not aborted at the zero sample (255)
     knn->apply(shadow, fgmask, 0.0);
