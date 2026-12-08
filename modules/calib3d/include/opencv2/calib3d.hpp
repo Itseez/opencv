@@ -535,15 +535,17 @@ This latter conversion can be useful when using a rendering software to mimic a 
     \f[\begin{array}{l} u = f_x (x' + \alpha y') + c_x \\
     v = f_y y' + c_y \end{array} \f]
 
-    where \f$\alpha\f$ is the skew coefficient. @ref fisheye::calibrate estimates it unless
-    @ref fisheye::CALIB_FIX_SKEW is set, and stores it in the camera matrix as \f$K_{0,1} = f_x \alpha\f$.
-    @ref fisheye::projectPoints and @ref fisheye::distortPoints take \f$\alpha\f$ as a separate argument
-    (default 0). @ref fisheye::undistortPoints, @ref fisheye::initUndistortRectifyMap and
-    @ref fisheye::undistortImage ignore \f$K_{0,1}\f$ and assume \f$\alpha = 0\f$. If you intend to
-    undistort with these functions, calibrate with @ref fisheye::CALIB_FIX_SKEW. When
-    @ref fisheye::CALIB_USE_INTRINSIC_GUESS is also set, the initial \f$\alpha\f$ is taken from
-    \f$K_{0,1}/f_x\f$ and @ref fisheye::CALIB_FIX_SKEW keeps that value, so the initial camera
-    matrix must have \f$K_{0,1} = 0\f$.
+    where \f$\alpha\f$ is the skew coefficient. @ref fisheye::calibrate and @ref fisheye::stereoCalibrate
+    estimate it unless @ref fisheye::CALIB_FIX_SKEW is set, and store it in the camera matrix as
+    \f$K_{0,1} = f_x \alpha\f$. @ref fisheye::projectPoints and @ref fisheye::distortPoints take
+    \f$\alpha\f$ as a separate argument (default 0). @ref fisheye::undistortPoints,
+    @ref fisheye::initUndistortRectifyMap and @ref fisheye::undistortImage ignore \f$K_{0,1}\f$ and
+    assume \f$\alpha = 0\f$, and so do the functions built on them: @ref fisheye::solvePnP,
+    @ref fisheye::solvePnPRansac, @ref fisheye::estimateNewCameraMatrixForUndistortRectify and
+    @ref fisheye::stereoRectify. If you intend to use any of these functions, calibrate with
+    @ref fisheye::CALIB_FIX_SKEW. When @ref fisheye::CALIB_USE_INTRINSIC_GUESS is also set, the initial
+    \f$\alpha\f$ is taken from \f$K_{0,1}/f_x\f$ and @ref fisheye::CALIB_FIX_SKEW keeps that value, so
+    the initial camera matrix must have \f$K_{0,1} = 0\f$.
 
     Summary:
     Generic camera model @cite Kannala2006 with perspective projection and without distortion correction
