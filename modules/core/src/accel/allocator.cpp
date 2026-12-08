@@ -11,6 +11,8 @@
 #include "../umatrix.hpp"
 #include "accel_impl.hpp"
 
+#include <atomic>
+
 namespace cv { namespace accel { namespace detail {
 
 namespace {
@@ -19,6 +21,79 @@ inline Device::Impl* deviceOf(const UMatData* u)
 {
     return static_cast<Device::Impl*>(u->allocatorContext.get());
 }
+
+#if CV_SSE2
+//! writes back and drops the lines of [@p begin, @p end) from the CPU caches, without a fence
+inline void flushLines(const uchar* begin, const uchar* end)
+{
+    for (const uchar* q = (const uchar*)((size_t)begin & ~(size_t)63); q < end; q += 64)
+        _mm_clflush(q);
+}
+
+// flushLines() in stripes: lines that several cores cache go about twice as fast
+class FlushStripes CV_FINAL : public ParallelLoopBody
+{
+public:
+    FlushStripes(const uchar* p, size_t n, size_t stripe) : p_(p), n_(n), stripe_(stripe) {}
+    void operator()(const Range& r) const CV_OVERRIDE
+    {
+        flushLines(p_ + std::min(n_, (size_t)r.start * stripe_), p_ + std::min(n_, (size_t)r.end * stripe_));
+        _mm_mfence();
+    }
+private:
+    const uchar* p_;
+    size_t n_, stripe_;
+};
+#endif
+
+//! drops @p n bytes at @p p from the CPU caches; nothing where there is no instruction for it
+void flushCpuCaches(const uchar* p, size_t n)
+{
+#if CV_SSE2
+    const int stripes = n >= ((size_t)1 << 20) ? 8 : 1;
+    const size_t stripe = ((n + stripes - 1) / stripes + 63) & ~(size_t)63;
+    parallel_for_(Range(0, (int)((n + stripe - 1) / stripe)), FlushStripes(p, n, stripe), stripes);
+#else
+    CV_UNUSED(p); CV_UNUSED(n);
+#endif
+}
+
+/* Copies @p n bytes into shared memory with stores that bypass the CPU caches, which is also faster than
+   memcpy, and drops the few lines written through the caches (the unaligned head and tail). The caller
+   fences once after its last copy. */
+void copyPastCaches(uchar* dst, const uchar* src, size_t n)
+{
+    size_t head = n, tail = n;      // [0, head) and [tail, n) go through the caches
+#if CV_SIMD && CV_SSE2
+    if (n >= 256)
+    {
+        const size_t V = (size_t)VTraits<v_uint8>::vlanes();
+        head = std::min(n, (V - (size_t)dst % V) % V);
+        tail = head + (n - head) / V * V;
+        for (size_t i = head; i < tail; i += V)
+            v_store_aligned_nocache(dst + i, vx_load(src + i));
+        vx_cleanup();
+    }
+#endif
+    memcpy(dst, src, head);
+    memcpy(dst + tail, src + tail, n - tail);
+#if CV_SSE2
+    flushLines(dst, dst + head);
+    flushLines(dst + tail, dst + n);
+#endif
+}
+
+/* GPU reads of lines the CPU caches are served from those caches, 2-3 times slower than from memory. The
+   bytes the CPU wrote through Mat views since the last flush are flushed before the FLUSH_AT-th device access:
+   data the device reads once or twice does not pay for a flush, data it reads more often is read at full
+   speed. The GPUs see the CPU caches, so this is only for speed. */
+enum { FLUSH_AT = 3 };
+
+struct CpuWrites
+{
+    size_t begin = 0, end = 0;  // bytes the CPU wrote, as one range
+    int deviceAccesses = 0;     // since the last CPU write
+};
 
 //! a header that keeps @p u alive, for Stream::retain()
 UMat holderOf(UMatData* u)
@@ -130,10 +205,40 @@ void BackendAllocator::deallocate(UMatData* u) const
     Device::Impl* dev = deviceOf(u);
     if (u->copyOnMap())
         fastFree(u->data);
+    delete static_cast<CpuWrites*>(u->userdata);
+    u->userdata = 0;
     dev->backend->deallocate(dev->index, u->handle);
     u->handle = 0;
     u->data = u->origdata = 0;
     delete u;
+}
+
+void cpuWillWrite(UMatData* u, size_t begin, size_t end)
+{
+    if (u->copyOnMap() || begin >= end)
+        return;
+    UMatDataAutoLock lock(u);
+    CpuWrites* w = static_cast<CpuWrites*>(u->userdata);
+    if (!w)
+        u->userdata = w = new CpuWrites();
+    if (w->begin < w->end)
+    {
+        begin = std::min(begin, w->begin);
+        end = std::max(end, w->end);
+    }
+    w->begin = begin;
+    w->end = std::min(end, u->size);
+    w->deviceAccesses = 0;
+}
+
+void beforeDeviceAccess(UMatData* u)
+{
+    UMatDataAutoLock lock(u);
+    CpuWrites* w = static_cast<CpuWrites*>(u->userdata);
+    if (!w || w->begin >= w->end || ++w->deviceAccesses < FLUSH_AT)
+        return;
+    flushCpuCaches(u->data + w->begin, w->end - w->begin);
+    w->begin = w->end = 0;
 }
 
 void BackendAllocator::map(UMatData* u, AccessFlag accessFlags) const
@@ -218,12 +323,18 @@ void BackendAllocator::upload(UMatData* u, const void* src, int dims, const size
         // shared memory, or the host copy Mat views use; unmap() uploads it
         if (!u->copyOnMap())
             s.synchronize();
+        const bool shared = !u->copyOnMap();
         forEachPlane(dims, sz, 0, srcstep, dstofs, dststep,
                      [&](size_t so, size_t dof, size_t sp, size_t dp, size_t w, size_t rows) {
             for (size_t r = 0; r < rows; r++)
-                memcpy(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
+                if (shared)
+                    copyPastCaches(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
+                else
+                    memcpy(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
         });
-        if (u->copyOnMap())
+        if (shared)
+            std::atomic_thread_fence(std::memory_order_seq_cst);   // the streaming stores land before later GPU work
+        else
             u->markDeviceCopyObsolete(true);
         return;
     }

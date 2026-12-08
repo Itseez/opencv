@@ -11,11 +11,14 @@
 // an offset is an address too.
 
 #include "opencv2/core/private/accel_backend.hpp"
+#include "opencv2/core/utils/configuration.private.hpp"
 #include "opencv2/core/utils/logger.hpp"
 #include "gpu_kernels.hpp"
+#include "../shared_pool.hpp"
 
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string.h>
 #include <vector>
 
@@ -176,6 +179,23 @@ GpuStream& gpuStreamOf(Stream& s)
     return *gs;
 }
 
+/** @brief Bytes of freed shared memory a device keeps for reuse: OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT,
+128 MiB by default, 0 to free every block at once. */
+size_t sharedPoolLimit()
+{
+    static const size_t limit = utils::getConfigurationParameterSizeT("OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT",
+                                                                      (size_t)1 << 27);
+    return limit;
+}
+
+/** @brief @p size rounded up as the OpenCL buffer pools round it (4 KiB, 64 KiB or 1 MiB steps),
+so that close sizes share blocks. */
+size_t sharedCapacity(size_t size)
+{
+    const size_t granularity = size < ((size_t)1 << 20) ? 4096 : size < ((size_t)16 << 20) ? (64 << 10) : (1 << 20);
+    return (size + granularity - 1) & ~(granularity - 1);
+}
+
 /* Whether the kernels can run on @p src and @p dst: 2-D, an element size they move, no Mat view
    alive (UMat::handle() needs that), and either separate buffers or the same view (in place).
    Other views of one buffer may overlap, which the kernels do not handle. */
@@ -239,6 +259,8 @@ struct GpuDevice
 {
     cvGpuDeviceProp prop;
     bool shared = false;                // memory is host memory mapped into the GPU
+    std::mutex sharedMutex;
+    detail::SharedPool sharedPool;
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
     bool poolsSupported = false;
     std::once_flag poolOnce;
@@ -248,7 +270,8 @@ struct GpuDevice
 };
 
 /* Devices, streams, copies, memory and the core operations. Device memory comes from a
-   stream-ordered pool where the device has pools; shared devices get mapped host memory. */
+   stream-ordered pool where the device has pools; shared devices get mapped host memory, whose freed
+   blocks are kept for reuse. */
 class GpuBackend : public Backend
 {
 public:
@@ -281,7 +304,7 @@ public:
         void* p = 0;
         CV_GPU(Error_t) r;
         if (d.shared)
-            r = CV_GPU_HOST_ALLOC(&p, size, CV_GPU_HOST_ALLOC_MAPPED | CV_GPU_HOST_ALLOC_PORTABLE);  // one address for CPU and GPU
+            r = allocateShared(d, size, &p);
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
         else if (usesPool(device))
             r = allocateFromPool(d, size, &p);
@@ -306,7 +329,7 @@ public:
             DeviceGuard g(device);
             CV_GPU(Error_t) r;
             if (d.shared)
-                r = CV_GPU_HOST_FREE(handle);
+                r = releaseShared(d, handle);
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
             else if (usesPool(device))
             {
@@ -384,6 +407,80 @@ protected:
     std::vector<std::unique_ptr<GpuDevice> > devs_;
 
 private:
+    /** @brief Shared memory for @p size bytes: a kept block that fits, else newly pinned host memory.
+
+    Pinning and mapping a block costs milliseconds, so freed blocks are kept (releaseShared) and
+    reused by the OpenCL buffer pools' rule: the smallest one wasting less than an eighth. */
+    CV_GPU(Error_t) allocateShared(GpuDevice& d, size_t size, void** p)
+    {
+        {
+            std::lock_guard<std::mutex> lock(d.sharedMutex);
+            try
+            {
+                if (d.sharedPool.take(size, p))
+                    return CV_GPU(Success);
+            }
+            catch (const std::bad_alloc&)
+            {
+                *p = 0;
+                return CV_GPU_ERROR_OUT_OF_MEMORY;
+            }
+        }
+        const size_t capacity = sharedCapacity(size);
+        CV_GPU(Error_t) r = CV_GPU_HOST_ALLOC(p, capacity, CV_GPU_HOST_ALLOC_SHARED);  // one address for CPU and GPU
+        if (r == CV_GPU_ERROR_OUT_OF_MEMORY)
+        {
+            (void)CV_GPU(GetLastError)();
+            (void)trimShared(d, 0);     // the kept blocks go back to the driver, then once more
+            r = CV_GPU_HOST_ALLOC(p, capacity, CV_GPU_HOST_ALLOC_SHARED);
+        }
+        if (r == CV_GPU(Success))
+        {
+            std::lock_guard<std::mutex> lock(d.sharedMutex);
+            try
+            {
+                d.sharedPool.allocated(*p, capacity);
+            }
+            catch (const std::bad_alloc&)
+            {
+                (void)CV_GPU_HOST_FREE(*p);
+                *p = 0;
+                return CV_GPU_ERROR_OUT_OF_MEMORY;
+            }
+        }
+        return r;
+    }
+
+    /** @brief Keeps the freed shared block @p handle for reuse, then trims the kept blocks to
+    sharedPoolLimit(). A block larger than the limit is freed at once. */
+    CV_GPU(Error_t) releaseShared(GpuDevice& d, void* handle)
+    {
+        void* immediate = 0;
+        {
+            std::lock_guard<std::mutex> lock(d.sharedMutex);
+            immediate = d.sharedPool.release(handle, sharedPoolLimit());
+        }
+        const CV_GPU(Error_t) freed = immediate ? CV_GPU_HOST_FREE(immediate) : CV_GPU(Success);
+        const CV_GPU(Error_t) trimmed = trimShared(d, sharedPoolLimit());
+        return freed != CV_GPU(Success) ? freed : trimmed;
+    }
+
+    CV_GPU(Error_t) trimShared(GpuDevice& d, size_t limit)
+    {
+        CV_GPU(Error_t) result = CV_GPU(Success);
+        for (;;)
+        {
+            void* pointer = 0;
+            {
+                std::lock_guard<std::mutex> lock(d.sharedMutex);
+                pointer = d.sharedPool.pop(limit);
+            }
+            if (!pointer) return result;
+            const CV_GPU(Error_t) error = CV_GPU_HOST_FREE(pointer);
+            if (error != CV_GPU(Success)) result = error;
+        }
+    }
+
 #ifdef CV_ACCEL_GPU_HAVE_POOLS
     //! device memory of @p device comes from the backend's pool; creates the pool on first use
     bool usesPool(int device)

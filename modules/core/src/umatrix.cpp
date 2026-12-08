@@ -1258,6 +1258,13 @@ Mat UMat::getMat(AccessFlag accessFlags) const
             u->currAllocator->map(u, accessFlags);
         if (u->data != 0)
         {
+            if (accelMemory && !!(accessFlags & ACCESS_WRITE) && total() > 0)
+            {
+                size_t end = offset + elemSize();
+                for (int i = 0; i < dims; i++)
+                    end += (size_t)(size.p[i] - 1) * step.p[i];
+                accel::detail::cpuWillWrite(u, offset, end);
+            }
             Mat hdr(dims, size.p, type(), u->data + offset, step.p);
             hdr.flags = flags;
             hdr.u = u;
@@ -1288,6 +1295,8 @@ void* UMat::handle(AccessFlag accessFlags) const
     {
         u->currAllocator->unmap(u);
     }
+    if (u->flags & UMatData::ACCEL_MEMORY)
+        accel::detail::beforeDeviceAccess(u);
 
     if (!!(accessFlags & ACCESS_WRITE))
         u->markHostCopyObsolete(true);

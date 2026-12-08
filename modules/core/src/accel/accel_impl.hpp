@@ -69,6 +69,12 @@ public:
 //! the calling thread's stream on @p dev, created on first use
 Stream& threadStream(Device::Impl* dev);
 
+//! the CPU is about to write bytes [@p begin, @p end) of @p u through a Mat view (UMat::getMat())
+void cpuWillWrite(UMatData* u, size_t begin, size_t end);
+
+//! before device work on @p u: flushes the bytes the CPU wrote from its caches when that pays off
+void beforeDeviceAccess(UMatData* u);
+
 }}} // namespace cv::accel::detail
 
 #endif // OPENCV_CORE_SRC_ACCEL_IMPL_HPP

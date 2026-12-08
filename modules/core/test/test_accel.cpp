@@ -6,6 +6,8 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
+#include "opencv2/core/utils/configuration.private.hpp"
+#include "../src/accel/shared_pool.hpp"
 
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
@@ -1033,6 +1035,119 @@ TEST_F(Core_Accel, mat_calls_are_not_affected)
     EXPECT_EQ(0u, emu().transferred());
 }
 
+void checkDeviceReadsAfterCpuWrite(const accel::Device& d)
+{
+    // The larger case also exercises streaming uploads past the CPU caches.
+    for (Size size : { Size(17, 13), Size(641, 513) })
+    {
+        UMat u = randomMat(size, CV_8UC4).upload(d);
+        for (int cycle = 0; cycle < 3; ++cycle)
+        {
+            const Mat expectedSource = randomMat(size, CV_8UC4);
+            {
+                Mat host = u.getMat(ACCESS_WRITE);
+                expectedSource.copyTo(host);
+            }
+            for (int read = 1; read <= 3; ++read)
+            {
+                UMat output;
+                Mat expected;
+                cv::flip(expectedSource, expected, read - 2);
+                cv::flip(u, output, read - 2);
+                EXPECT_TRUE(output.u->hostCopyObsolete());
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF))
+                    << "device read " << read << " after CPU write " << cycle;
+            }
+        }
+    }
+}
+
+TEST_F(Core_Accel, device_reads_after_cpu_write)
+{
+    checkDeviceReadsAfterCpuWrite(emuDevice(EMU_DISCRETE));
+    checkDeviceReadsAfterCpuWrite(emuDevice(EMU_SHARED));
+}
+
+void checkSharedInputReaders(const accel::Device& device)
+{
+    UMat input = randomMat(Size(97, 129), CV_8UC4).upload(device);
+    for (int repeat = 0; repeat < 8; ++repeat)
+    {
+        const Mat src = randomMat(input.size(), input.type());
+        { Mat host = input.getMat(ACCESS_WRITE); src.copyTo(host); }
+        UMat outputs[2];
+        std::string errors[2];
+        std::atomic<bool> go(false);
+        auto read = [&](int i) {
+            while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+            try
+            {
+                cv::flip(input, outputs[i], i);
+                accel::synchronize(device);
+            }
+            catch (const std::exception& e) { errors[i] = e.what(); }
+        };
+        std::thread a(read, 0), b(read, 1);
+        go.store(true, std::memory_order_release);
+        a.join(); b.join();
+        for (int i = 0; i < 2; ++i)
+        {
+            ASSERT_TRUE(errors[i].empty()) << errors[i];
+            Mat expected;
+            cv::flip(src, expected, i);
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(outputs[i]), NORM_INF));
+        }
+    }
+}
+
+TEST_F(Core_Accel, two_readers_of_cpu_written_input)
+{
+    checkSharedInputReaders(emuDevice(EMU_SHARED));
+}
+
+TEST_F(Core_Accel, shared_blocks_are_reused_and_trimmed)
+{
+    // Test the actual GPU pool's bookkeeping without requiring a runtime or pinned allocations.
+    for (size_t limit : { (size_t)0, (size_t)1 << 27 })
+    {
+        accel::detail::SharedPool pool;
+        static_assert(noexcept(pool.release(nullptr, 0)), "pool release must not throw");
+        static_assert(noexcept(pool.pop(0)), "pool eviction must not throw");
+        int objects[4] = {};
+        std::vector<void*> freed;
+        auto trim = [&](size_t budget) { while (void* block = pool.pop(budget)) freed.push_back(block); };
+        auto release = [&](void* block) {
+            if (void* immediate = pool.release(block, limit)) freed.push_back(immediate);
+            trim(limit);
+        };
+        pool.allocated(&objects[0], 4096);
+        pool.allocated(&objects[1], 8192);
+        release(&objects[0]);
+        release(&objects[1]);
+        void* reused = 0;
+        if (!limit)
+        {
+            EXPECT_EQ(0u, pool.reservedBytes());
+            EXPECT_EQ(2u, freed.size());
+            EXPECT_FALSE(pool.take(4096, &reused));
+        }
+        else
+        {
+            ASSERT_TRUE(pool.take(4096, &reused));
+            EXPECT_EQ(&objects[0], reused);
+            EXPECT_EQ(8192u, pool.reservedBytes());
+            release(reused);
+            trim(4096); // the 8192-byte block was released first and is evicted first
+            ASSERT_EQ(1u, freed.size());
+            EXPECT_EQ(&objects[1], freed[0]);
+            EXPECT_EQ(4096u, pool.reservedBytes());
+            trim(0);
+            EXPECT_EQ(2u, freed.size());
+            EXPECT_EQ(0u, pool.reservedBytes());
+        }
+    }
+}
+
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 accel::Device gpuDevice(const std::string& backend)
@@ -1052,6 +1167,76 @@ bool writtenByDevice(const UMat& m)
 }
 
 typedef testing::TestWithParam<std::string> Core_Accel_GPU;
+
+TEST_P(Core_Accel_GPU, pooled_block_publishes_previous_cpu_writes)
+{
+    const accel::Device device = gpuDevice(GetParam());
+    const Size size(512, 512);
+    const size_t bytes = (size_t)size.area() * 4;
+    const size_t limit = utils::getConfigurationParameterSizeT("OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT", (size_t)1 << 27);
+    if (limit < bytes)
+        throw SkipTestException("shared pool limit does not retain this block");
+    UMat previous;
+    previous.createOn(device, size, CV_8UC4);
+    if (previous.u->copyOnMap())
+        throw SkipTestException("requires a GPU with shared host memory");
+    { Mat host = previous.getMat(ACCESS_WRITE); host.setTo(Scalar::all(255)); }
+    const void* block = previous.u->handle; // not UMat::handle(), which counts as a device access
+    previous.release();
+
+    // Older cached blocks of the same capacity may be returned first. Keep them alive so that
+    // this regression reaches the exact released block without relying on the pool being empty.
+    std::vector<UMat> held;
+    UMat reused;
+    for (size_t attempt = 0; attempt <= limit / bytes; ++attempt)
+    {
+        reused.createOn(device, size, CV_8UC4);
+        if (reused.u->handle == block) break;
+        held.push_back(reused);
+        reused.release();
+    }
+    ASSERT_FALSE(reused.empty());
+    ASSERT_EQ(block, reused.u->handle);
+    const Mat src = randomMat(size, CV_8UC4);
+    Mat expected;
+    cv::flip(src, expected, 1);
+    UMat input = src.upload(device);
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    ASSERT_TRUE(ops->flip(input, reused, 1, device.threadStream())); // require a real GPU write
+    accel::synchronize(device);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(reused), NORM_INF));
+}
+
+TEST_P(Core_Accel_GPU, gpu_write_after_cpu_read)
+{
+    const accel::Device device = gpuDevice(GetParam());
+    const Size size(512, 512);
+    const Mat oldValue(size, CV_8UC4, Scalar::all(255));
+    UMat output = oldValue.upload(device);
+    if (output.u->copyOnMap())
+        throw SkipTestException("requires a GPU with shared host memory");
+    { Mat host = output.getMat(ACCESS_READ); EXPECT_EQ(0, cvtest::norm(oldValue, host, NORM_INF)); }
+    const Mat src = randomMat(size, CV_8UC4);
+    Mat expected;
+    cv::flip(src, expected, 1);
+    UMat input = src.upload(device);
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    ASSERT_TRUE(ops->flip(input, output, 1, device.threadStream()));
+    accel::synchronize(device);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+}
+
+TEST_P(Core_Accel_GPU, two_readers_of_cpu_written_input)
+{
+    checkSharedInputReaders(gpuDevice(GetParam()));
+}
+
+TEST_P(Core_Accel_GPU, device_reads_after_cpu_write)
+{
+    checkDeviceReadsAfterCpuWrite(gpuDevice(GetParam()));
+}
 
 TEST_P(Core_Accel_GPU, flip_and_transpose)
 {

@@ -91,7 +91,11 @@ is not downloaded.
 
 Memory the CPU addresses (an integrated GPU's, when the backend says so with
 `Backend::hostAddress()`) is used in place: `getMat()` waits for the thread's device work and
-returns the device's own bytes.
+returns the device's own bytes. The GPUs that share memory with the CPU see its caches, but read
+lines the CPU still caches two to three times slower than memory. Uploads therefore use stores that
+bypass the caches, and the bytes a Mat view wrote are flushed from the CPU caches before the third
+device access after the write: data the device reads once or twice does not pay for the flush, data
+it reads more often is read at full speed. Only the range the view covers is flushed.
 
 Writing a backend
 -----------------
@@ -153,12 +157,19 @@ A built-in backend registers itself in `registry.cpp`; tests register theirs wit
 * CUDA (`src/accel/backend_cuda.cpp`), built in when OpenCV is built with CUDA. Discrete GPUs use
   device memory from a stream-ordered pool of the backend's own, which keeps freed memory for reuse
   while the pool holds less than a quarter of the device's memory; integrated GPUs from Xavier on
-  use pinned host memory mapped into the GPU, which the CPU uses in place. It implements `flip`
-  and `transpose`, in place too. Its kernels and runtime calls (`src/accel/gpu/`) are written
+  use pinned host memory mapped into the GPU, which the CPU uses in place. Pinning and mapping a
+  block costs milliseconds, so freed blocks are kept for reuse, up to
+  `OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT` bytes per device (128 MiB by default), and a request takes
+  the smallest kept block that wastes less than an eighth. Shared blocks are retained in size and
+  release-order indexes so best-fit reuse costs O(log n) and trimming visits each evicted block once.
+  It implements `flip` and `transpose`, in place too. Its kernels and runtime calls (`src/accel/gpu/`) are written
   once for the CUDA and HIP runtimes.
 * HIP (`src/accel/backend_hip.cpp`), built in when OpenCV is configured with `WITH_HIP=ON`, which
   needs CMake 3.21 or newer. `opencv_core` then links `libamdhip64`, so ROCm must be installed
-  wherever that build runs. It has the operations of the CUDA backend, from the same sources. By
+  wherever that build runs. It has the operations of the CUDA backend, from the same sources.
+  Integrated GPUs use pinned host memory as on CUDA, allocated coarse-grained: on fine-grained
+  memory every GPU access looks into the CPU caches, up to ten times slower, while the CPU and the
+  GPU need to agree only when a stream is synchronized, which is when the CPU may use the data. By
   default the kernels are built for the generic target of each GPU family (`gfx11-generic` and
   the like); `CMAKE_HIP_ARCHITECTURES=native` builds them only for the GPUs of the build machine.
   On a GPU the build has no code for, operations run on the CPU.
@@ -214,4 +225,16 @@ transfers between devices. Its streams run work on a thread of their own, after 
 delay, so a missing wait shows up as wrong data, and work on freed memory or on another device's
 memory is counted. The `Core_Accel_GPU` tests run once for each GPU backend of the build (CUDA,
 HIP), on its first device when one is present, and `perf_accel.cpp` measures flip and transpose
-on the first CUDA or HIP device.
+on the first CUDA or HIP device, with the data on the device, uploaded and downloaded around the
+call, and written by the CPU through a Mat view before one or four device reads.
+
+`pooled_block_publishes_previous_cpu_writes` requires shared GPU memory and a pool limit of at
+least 1 MiB. It checks that the exact released block, written by the CPU and never flushed, is
+reused and then written by a real GPU launch. `gpu_write_after_cpu_read` checks visibility after a
+GPU overwrites memory the CPU read earlier. Both require a shared-memory GPU; CPU-only runs do not
+validate these coherence cases. Pool bookkeeping is also tested without a GPU at limits 0 and
+128 MiB; run the GPU tests with the pool off too:
+
+```sh
+OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT=0 ./bin/opencv_test_core --gtest_filter='*Core_Accel*'
+```
