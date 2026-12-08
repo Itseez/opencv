@@ -957,6 +957,7 @@ void cv::addWeighted( InputArray src1, double alpha, InputArray src2,
 namespace cv
 {
 
+#ifdef HAVE_OPENCL
 
 static double getMinVal(int depth)
 {
@@ -976,8 +977,6 @@ static double getMaxVal(int depth)
     };
     return tab[depth];
 }
-
-#ifdef HAVE_OPENCL
 
 static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op, bool haveScalar)
 {
