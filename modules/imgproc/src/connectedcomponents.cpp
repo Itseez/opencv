@@ -48,6 +48,20 @@
 //
 #include "precomp.hpp"
 #include <vector>
+#include <cstring>
+#include <type_traits>
+#include <algorithm>
+// The SVE accelerations below are compiled in only when this file is built with SVE enabled
+// (e.g. CPU_BASELINE including SVE); the original scalar code is used otherwise.
+#if defined(__ARM_FEATURE_SVE)
+#include <arm_sve.h>
+#define CCL_SVE 1
+// keep the SVE chunk-skipping helper out of the (very large) decision-tree code
+#define CCL_NOINLINE __attribute__((noinline))
+#else
+#define CCL_SVE 0
+#define CCL_NOINLINE
+#endif
 
 namespace cv{
     namespace connectedcomponents{
@@ -68,6 +82,15 @@ namespace cv{
         void operator()(int r, int c, int l){
             CV_UNUSED(r);
             CV_UNUSED(c);
+            CV_UNUSED(l);
+        }
+
+        // Same as above, but for all the pixels of the horizontal run [c_begin, c_end] (inclusive)
+        inline
+        void operator()(int r, int c_begin, int c_end, int l){
+            CV_UNUSED(r);
+            CV_UNUSED(c_begin);
+            CV_UNUSED(c_end);
             CV_UNUSED(l);
         }
 
@@ -141,6 +164,23 @@ namespace cv{
             Point2ui64& integral = integrals[l];
             integral.x += c;
             integral.y += r;
+        }
+
+        // Same as above, but for all the pixels of the horizontal run [c_begin, c_end] (inclusive):
+        // the bounding box only depends on the run ends, the area on the run length and the
+        // coordinates integrals are arithmetic series.
+        inline
+        void operator()(int r, int c_begin, int c_end, int l){
+            int *row =& statsv.at<int>(l, 0);
+            row[CC_STAT_LEFT] = MIN(row[CC_STAT_LEFT], c_begin);
+            row[CC_STAT_WIDTH] = MAX(row[CC_STAT_WIDTH], c_end);
+            row[CC_STAT_TOP] = MIN(row[CC_STAT_TOP], r);
+            row[CC_STAT_HEIGHT] = MAX(row[CC_STAT_HEIGHT], r);
+            const uint32_t n = (uint32_t)(c_end - c_begin + 1);
+            row[CC_STAT_AREA] += (int)n;
+            Point2ui64& integral = integrals[l];
+            integral.x += (uint64)(c_end + c_begin) * n / 2;
+            integral.y += (uint64)r * n;
         }
 
         void finish(){
@@ -1189,6 +1229,376 @@ namespace cv{
         }
     };//End struct LabelingBolelliParallel
 
+    //---------------------------------------------------------------------------
+    // Helpers used by LabelingBolelli::operator() to speed up its two scans with SVE.
+    // Every helper falls back to the original scalar behaviour when SVE is not compiled in.
+
+#if CCL_SVE
+    // v is the OR of a set of values: true when at least one of them is non-zero
+    static inline bool cclAnyNonZero(svbool_t pg, svuint32_t v)
+    {
+        return svmaxv_u32(pg, v) != 0;
+    }
+
+    // Number of label changes between consecutive pixels of the first vector starting at row[0]
+    // (row[1..] is compared with row[0..], so the changes after each of its pixels are counted).
+    template<typename LabelT>
+    static inline uint64_t cclLabelChanges(const LabelT* row)
+    {
+        if (sizeof(LabelT) == 4)
+        {
+            const svbool_t pg = svptrue_b32();
+            return svcntp_b32(pg, svcmpne_u32(pg, svld1_u32(pg, (const uint32_t*)(row + 1)), svld1_u32(pg, (const uint32_t*)row)));
+        }
+        else
+        {
+            const svbool_t pg = svptrue_b16();
+            return svcntp_b16(pg, svcmpne_u16(pg, svld1_u16(pg, (const uint16_t*)(row + 1)), svld1_u16(pg, (const uint16_t*)row)));
+        }
+    }
+#endif
+
+    // Second scan stats of the row segment [0, c_end). Long horizontal runs of pixels with the
+    // same (final) label are processed as a whole, invoking sop() once per run instead of once per
+    // pixel (the result is identical to the per-pixel updates). Blocks of 32 pixels where the
+    // labels alternate quickly are processed pixel by pixel, which is faster than looking for
+    // the runs when the latter are one or two pixels long and the stats of all the labels fit
+    // in the cache (pixelShortRuns); with few or with many labels shorter runs are still handled
+    // as runs and only single-pixel alternations (checkerboards) go pixel by pixel.
+    template<typename LabelT, typename StatsOp>
+    static inline void cclStatsRowRuns(StatsOp& sop, int r, const LabelT* row, int c_end, bool pixelShortRuns)
+    {
+        int c = 0;
+        while (c < c_end)
+        {
+            const int blockStart = c;
+            const int blockEnd = std::min(c_end, (c + 32) & ~31);
+#if CCL_SVE
+            // many label changes within the first vector of the block: the labels alternate
+            // quickly (e.g. a checkerboard or a noisy image) and the per-pixel updates are faster
+            // than looking for runs one or two pixels long (see pixelShortRuns)
+            if (blockEnd - c >= (int)svcntw() + 1)
+            {
+                const uint64_t changes = cclLabelChanges(row + c);
+                if (changes >= 7 || (pixelShortRuns && changes >= 3))
+                {
+                    for (; c < blockEnd; ++c)
+                        sop(r, c, (int)row[c]);
+                    continue;
+                }
+            }
+#endif
+            int runs = 0;
+            while (c < blockEnd)
+            {
+                const LabelT l = row[c];
+                int c2 = c + 1;
+                // short runs, by far the most common ones in noisy images, are found scalar-wise
+                while (c2 < blockEnd && c2 < c + 8 && row[c2] == l)
+                    ++c2;
+#if CCL_SVE
+                // long runs are extended 4 vectors at a time while all their elements equal l,
+                // then one vector at a time up to the first different element
+                if (c2 == c + 8)
+                {
+                    if (sizeof(LabelT) == 4)
+                    {
+                        const svbool_t pg = svptrue_b32();
+                        const int n = svcntw();
+                        const svuint32_t lv = svreinterpret_u32_s32(svdup_s32((int32_t)l));
+                        while (c2 + 4 * n <= blockEnd)
+                        {
+                            svuint32_t d = svorr_u32_x(pg, sveor_u32_x(pg, svld1_u32(pg, (const uint32_t*)(row + c2)), lv),
+                                                        sveor_u32_x(pg, svld1_u32(pg, (const uint32_t*)(row + c2 + n)), lv));
+                            d = svorr_u32_x(pg, d, svorr_u32_x(pg, sveor_u32_x(pg, svld1_u32(pg, (const uint32_t*)(row + c2 + 2 * n)), lv),
+                                                                 sveor_u32_x(pg, svld1_u32(pg, (const uint32_t*)(row + c2 + 3 * n)), lv)));
+                            if (cclAnyNonZero(pg, d))
+                                break;
+                            c2 += 4 * n;
+                        }
+                        while (c2 + n <= blockEnd)
+                        {
+                            const svbool_t ne = svcmpne_u32(pg, svld1_u32(pg, (const uint32_t*)(row + c2)), lv);
+                            // number of leading elements of the vector that still belong to the run
+                            const uint64_t nEq = svcntp_b32(pg, svbrkb_z(pg, ne));
+                            c2 += (int)nEq;
+                            if (nEq != (uint64_t)n)
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        const svbool_t pg = svptrue_b16();
+                        const int n = svcnth();
+                        const svuint16_t lv = svdup_u16((uint16_t)l);
+                        while (c2 + 4 * n <= blockEnd)
+                        {
+                            svuint16_t d = svorr_u16_x(pg, sveor_u16_x(pg, svld1_u16(pg, (const uint16_t*)(row + c2)), lv),
+                                                        sveor_u16_x(pg, svld1_u16(pg, (const uint16_t*)(row + c2 + n)), lv));
+                            d = svorr_u16_x(pg, d, svorr_u16_x(pg, sveor_u16_x(pg, svld1_u16(pg, (const uint16_t*)(row + c2 + 2 * n)), lv),
+                                                                 sveor_u16_x(pg, svld1_u16(pg, (const uint16_t*)(row + c2 + 3 * n)), lv)));
+                            if (svmaxv_u16(pg, d) != 0)
+                                break;
+                            c2 += 4 * n;
+                        }
+                        while (c2 + n <= blockEnd)
+                        {
+                            const svbool_t ne = svcmpne_u16(pg, svld1_u16(pg, (const uint16_t*)(row + c2)), lv);
+                            const uint64_t nEq = svcntp_b16(pg, svbrkb_z(pg, ne));
+                            c2 += (int)nEq;
+                            if (nEq != (uint64_t)n)
+                                break;
+                        }
+                    }
+                    while (c2 < blockEnd && row[c2] == l)
+                        ++c2;
+                }
+#endif
+                sop(r, c, c2 - 1, (int)l);
+                c = c2;
+                // too many short runs in this block: the per-pixel updates are faster
+                ++runs;
+                if (runs >= 4 && c - blockStart < 2 * runs && c < blockEnd)
+                {
+                    for (; c < blockEnd; ++c)
+                        sop(r, c, (int)row[c]);
+                }
+            }
+        }
+    }
+
+    // First scan chunk skip. When the decision trees label a background (FG = false) or a
+    // foreground (FG = true) block at column c, the next VL/2 blocks can be labeled without
+    // running the trees when all the pixels the trees would look at are background (foreground):
+    // every one of those blocks would get ACTION_1 (ACTION_4, that is the label stored two rows
+    // above). In that case the labels are written here, the following chunks are skipped the same
+    // way and the number of skipped columns is returned (0 when the first chunk is not uniform).
+    // The skipped chunks never include the last block of the row, which is handled by the
+    // specific end-of-row trees.
+    template<typename LabelT, bool FG, typename PixelT>
+    static CCL_NOINLINE int cclSkipUniformChunk(const PixelT* r0, const PixelT* r1, const PixelT* r2, const PixelT* r3,
+                                               LabelT* labels_row, const LabelT* labels_prev_prev_row, int c, int w)
+    {
+#if CCL_SVE
+        if constexpr (std::is_same<PixelT, uchar>::value)
+        {
+            const int VL = svcntb();
+            const svbool_t pg = svptrue_b8();
+            int skipped = 0;
+            for (;;)
+            {
+                const int c0 = c + skipped;    // block just labeled
+                if (FG)
+                {
+                    // a foreground block gets ACTION_4 only when every condition of the trees is
+                    // true, i.e. when all the pixels of rows r0..r3 in columns [c0 - 2, c0 + VL + 2]
+                    // (the neighborhoods of the current block and of the ones to skip) are
+                    // foreground; two VL-byte loads at c0 - 2 and c0 + 3 cover that window
+                    if (c0 < 2 || c0 + 3 + VL > w)
+                        break;
+                    const uchar* rows[4] = { r2, r3, r0, r1 };
+                    bool uniform = true;
+                    for (int i = 0; i < 4 && uniform; ++i)
+                    {
+                        const svuint8_t v = svand_u8_x(pg, svld1_u8(pg, rows[i] + c0 - 2), svld1_u8(pg, rows[i] + c0 + 3));
+                        uniform = svminv_u8(pg, v) != 0;   // false when some pixel is background
+                    }
+                    if (!uniform)
+                        break;
+                    memcpy(labels_row + c0 + 2, labels_prev_prev_row + c0 + 2, VL * sizeof(LabelT));
+                }
+                else
+                {
+                    // a block whose four pixels are background always gets ACTION_1, whatever the
+                    // pixels around it are: only the pixels of the blocks to skip have to be checked;
+                    // two chunks are handled per iteration when the row is long enough
+                    if (c0 + 2 + VL + 1 > w)
+                        break;
+                    int width = VL;
+                    svuint8_t v = svorr_u8_x(pg, svld1_u8(pg, r2 + c0 + 2), svld1_u8(pg, r3 + c0 + 2));
+                    if (c0 + 2 + 2 * VL + 1 <= w)
+                    {
+                        const svuint8_t v2 = svorr_u8_x(pg, svld1_u8(pg, r2 + c0 + 2 + VL), svld1_u8(pg, r3 + c0 + 2 + VL));
+                        if (svmaxv_u8(pg, svorr_u8_x(pg, v, v2)) == 0)
+                        {
+                            v = v2;
+                            width = 2 * VL;
+                        }
+                    }
+                    if (svmaxv_u8(pg, v) != 0)  // some pixel is foreground
+                        break;
+                    memset(labels_row + c0 + 2, 0, width * sizeof(LabelT));
+                    skipped += width;
+                    continue;
+                }
+                skipped += VL;
+            }
+            return skipped;
+        }
+#endif
+        CV_UNUSED(r0); CV_UNUSED(r1); CV_UNUSED(r2); CV_UNUSED(r3); CV_UNUSED(labels_row);
+        CV_UNUSED(labels_prev_prev_row); CV_UNUSED(c); CV_UNUSED(w);
+        return 0;
+    }
+
+#if CCL_SVE
+    // Cheap inline filter in front of cclSkipUniformChunk: the pixels of the two rows of the
+    // blocks to skip (columns [c + 2, c + 2 + VL)) must all be background (FG = false) or all
+    // be foreground (FG = true), otherwise the chunk cannot be skipped.
+    template<bool FG>
+    static inline bool cclChunkMayBeUniform(const uchar* r2, const uchar* r3, int c)
+    {
+        const svbool_t pg = svptrue_b8();
+        svuint8_t v = svld1_u8(pg, r2 + c + 2);
+        if (FG ? svminv_u8(pg, v) == 0 : svmaxv_u8(pg, v) != 0)
+            return false;
+        v = svld1_u8(pg, r3 + c + 2);
+        return FG ? svminv_u8(pg, v) != 0 : svmaxv_u8(pg, v) == 0;
+    }
+
+    // Second scan: number of pixels (and of bytes of the input image) handled per SVE iteration.
+    static inline int cclSecondScanChunk()
+    {
+        return svcntb();
+    }
+
+    // Writes the final labels of n4 consecutive pixels (and of the pixels below them when
+    // TWO_ROWS): lab holds the label of each pixel, foreground pixels keep it, background
+    // ones get 0.
+    template<bool TWO_ROWS>
+    static inline void cclStoreLabels32(svbool_t pg, const uchar* img_row, const uchar* img_row_fol, int k,
+                                        svuint32_t lab, int* out_row, int* out_row_fol)
+    {
+        const int n4 = svcntw();
+        const svuint32_t zero = svdup_n_u32(0);
+        const svuint32_t px0 = svld1ub_u32(pg, img_row + k * n4);
+        svst1_u32(pg, (uint32_t*)(out_row) + k * n4, svsel_u32(svcmpne_n_u32(pg, px0, 0), lab, zero));
+        if (TWO_ROWS)
+        {
+            const svuint32_t px1 = svld1ub_u32(pg, img_row_fol + k * n4);
+            svst1_u32(pg, (uint32_t*)(out_row_fol) + k * n4, svsel_u32(svcmpne_n_u32(pg, px1, 0), lab, zero));
+        }
+    }
+
+    template<bool TWO_ROWS>
+    static inline void cclStoreLabels16(svbool_t pg, const uchar* img_row, const uchar* img_row_fol, int k,
+                                        svuint16_t lab, ushort* out_row, ushort* out_row_fol)
+    {
+        const int n2 = svcnth();
+        const svuint16_t zero = svdup_n_u16(0);
+        const svuint16_t px0 = svld1ub_u16(pg, img_row + k * n2);
+        svst1_u16(pg, (uint16_t*)(out_row) + k * n2, svsel_u16(svcmpne_n_u16(pg, px0, 0), lab, zero));
+        if (TWO_ROWS)
+        {
+            const svuint16_t px1 = svld1ub_u16(pg, img_row_fol + k * n2);
+            svst1_u16(pg, (uint16_t*)(out_row_fol) + k * n2, svsel_u16(svcmpne_n_u16(pg, px1, 0), lab, zero));
+        }
+    }
+
+    // Second scan of one chunk of cclSecondScanChunk() pixels, i.e. of half as many 2x2 blocks,
+    // for a pair of rows (TWO_ROWS) or for a single row. The provisional label of every block is
+    // taken from the top-left pixel of the labels image, mapped through P (a 32-bit view of the
+    // union-find table) and stored into the foreground pixels of the block. When all the blocks
+    // of the chunk share the same provisional label (uniform regions) a single lookup is enough,
+    // otherwise the labels are mapped with gather loads.
+    template<typename LabelT, bool TWO_ROWS>
+    static inline void cclSecondScanChunkSVE(const uchar* img_row, const uchar* img_row_fol,
+                                             const LabelT* lbl_row, const uint32_t* P,
+                                             LabelT* out_row, LabelT* out_row_fol)
+    {
+        const int n4 = svcntw();
+        if (sizeof(LabelT) == 4)
+        {
+            const svbool_t pg = svptrue_b32();
+            svuint32_t z0 = svld1_u32(pg, (const uint32_t*)(lbl_row));
+            svuint32_t z1 = svld1_u32(pg, (const uint32_t*)(lbl_row + n4));
+            svuint32_t z2 = svld1_u32(pg, (const uint32_t*)(lbl_row + 2 * n4));
+            svuint32_t z3 = svld1_u32(pg, (const uint32_t*)(lbl_row + 3 * n4));
+            // provisional labels of the blocks of the first (la) and of the second (lb) half of the chunk
+            svuint32_t la = svuzp1_u32(z0, z1);
+            svuint32_t lb = svuzp1_u32(z2, z3);
+            const uint32_t first = svlastb_u32(pg, la);
+            const svuint32_t x = svdup_u32(first);
+            if (cclAnyNonZero(pg, svorr_u32_x(pg, sveor_u32_x(pg, la, x), sveor_u32_x(pg, lb, x))))
+            {
+                const svuint32_t labA = svld1_gather_u32index_u32(pg, P, la);
+                const svuint32_t labB = svld1_gather_u32index_u32(pg, P, lb);
+                // indexes replicating each block label on its two pixels
+                const svuint32_t idxA = svlsr_n_u32_x(pg, svindex_u32(0, 1), 1);
+                const svuint32_t idxB = svadd_n_u32_x(pg, idxA, (uint32_t)(n4 / 2));
+                cclStoreLabels32<TWO_ROWS>(pg, img_row, img_row_fol, 0, svtbl_u32(labA, idxA), (int*)(out_row), (int*)(out_row_fol));
+                cclStoreLabels32<TWO_ROWS>(pg, img_row, img_row_fol, 1, svtbl_u32(labA, idxB), (int*)(out_row), (int*)(out_row_fol));
+                cclStoreLabels32<TWO_ROWS>(pg, img_row, img_row_fol, 2, svtbl_u32(labB, idxA), (int*)(out_row), (int*)(out_row_fol));
+                cclStoreLabels32<TWO_ROWS>(pg, img_row, img_row_fol, 3, svtbl_u32(labB, idxB), (int*)(out_row), (int*)(out_row_fol));
+            }
+            else
+            {
+                // all the blocks share the same provisional label: one lookup is enough
+                const uint32_t l = P[first];
+                if (l == 0)
+                {
+                    // background chunk: nothing to look up, the image does not even have to be read
+                    const svuint32_t zero = svdup_n_u32(0);
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        svst1_u32(pg, (uint32_t*)(out_row) + k * n4, zero);
+                        if (TWO_ROWS)
+                            svst1_u32(pg, (uint32_t*)(out_row_fol) + k * n4, zero);
+                    }
+                }
+                else
+                {
+                    const svuint32_t lab = svdup_u32(l);
+                    for (int k = 0; k < 4; ++k)
+                        cclStoreLabels32<TWO_ROWS>(pg, img_row, img_row_fol, k, lab, (int*)(out_row), (int*)(out_row_fol));
+                }
+            }
+        }
+        else
+        {
+            const svbool_t pg = svptrue_b16();
+            const svbool_t pg32 = svptrue_b32();
+            const int n2 = svcnth();
+            svuint16_t z0 = svld1_u16(pg, (const uint16_t*)(lbl_row));
+            svuint16_t z1 = svld1_u16(pg, (const uint16_t*)(lbl_row + n2));
+            svuint16_t l16 = svuzp1_u16(z0, z1);  // provisional labels of the blocks of the chunk
+            const uint32_t first = svlastb_u16(pg, l16);
+            const svuint16_t x = svdup_u16((uint16_t)first);
+            if (svmaxv_u16(pg, sveor_u16_x(pg, l16, x)) != 0)
+            {
+                svuint32_t g0 = svld1_gather_u32index_u32(pg32, P, svunpklo_u32(l16));
+                svuint32_t g1 = svld1_gather_u32index_u32(pg32, P, svunpkhi_u32(l16));
+                svuint16_t fl = svuzp1_u16(svreinterpret_u16_u32(g0), svreinterpret_u16_u32(g1));
+                // indexes replicating each block label on its two pixels
+                const svuint16_t idxA = svlsr_n_u16_x(pg, svindex_u16(0, 1), 1);
+                const svuint16_t idxB = svadd_n_u16_x(pg, idxA, (uint16_t)n4);
+                cclStoreLabels16<TWO_ROWS>(pg, img_row, img_row_fol, 0, svtbl_u16(fl, idxA), (ushort*)(out_row), (ushort*)(out_row_fol));
+                cclStoreLabels16<TWO_ROWS>(pg, img_row, img_row_fol, 1, svtbl_u16(fl, idxB), (ushort*)(out_row), (ushort*)(out_row_fol));
+            }
+            else
+            {
+                const uint32_t l = P[first];
+                if (l == 0)
+                {
+                    const svuint16_t zero = svdup_n_u16(0);
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        svst1_u16(pg, (uint16_t*)(out_row) + k * n2, zero);
+                        if (TWO_ROWS)
+                            svst1_u16(pg, (uint16_t*)(out_row_fol) + k * n2, zero);
+                    }
+                }
+                else
+                {
+                    const svuint16_t fl = svdup_u16((ushort)l);
+                    cclStoreLabels16<TWO_ROWS>(pg, img_row, img_row_fol, 0, fl, (ushort*)(out_row), (ushort*)(out_row_fol));
+                    cclStoreLabels16<TWO_ROWS>(pg, img_row, img_row_fol, 1, fl, (ushort*)(out_row), (ushort*)(out_row_fol));
+                }
+            }
+        }
+    }
+#endif
+
     //Implementation of Spaghetti algorithm, as described in "Spaghetti Labeling: Directed Acyclic Graphs
     //for Block-Based Connected Components Labeling", IEEE Transactions on Image Processing, Federico Bolelli et. al.
     template<typename LabelT, typename PixelT, typename StatsOp = NoOp >
@@ -1268,8 +1678,14 @@ namespace cv{
                 #define CONDITION_S img_row_fol[c]>0
                 #define CONDITION_T img_row_fol[c+1]>0
 
+                // Hooks invoked after ACTION_1 / ACTION_4 to label a whole uniform chunk of blocks
+                // without running the trees. They do nothing unless redefined before including a forest.
+                #define CCL_CHUNK_HOOK_BG
+                #define CCL_CHUNK_HOOK_FG
+
                 // Action 1: No action
-                #define ACTION_1 img_labels_row[c] = 0;
+                #define ACTION_1 img_labels_row[c] = 0; \
+                                 CCL_CHUNK_HOOK_BG
                 // Action 2: New label (the block has foreground pixels and is not connected to anything else)
                 #define ACTION_2 img_labels_row[c] = lunique; \
                                  P[lunique] = lunique;        \
@@ -1278,7 +1694,8 @@ namespace cv{
                 //Action 3: Assign label of block P
                 #define ACTION_3 img_labels_row[c] = img_labels_row_prev_prev[c - 2];
                 // Action 4: Assign label of block Q
-                #define ACTION_4 img_labels_row[c] = img_labels_row_prev_prev[c];
+                #define ACTION_4 img_labels_row[c] = img_labels_row_prev_prev[c]; \
+                                 CCL_CHUNK_HOOK_FG
                 // Action 5: Assign label of block R
                 #define ACTION_5 img_labels_row[c] = img_labels_row_prev_prev[c + 2];
                 // Action 6: Assign label of block S
@@ -1338,9 +1755,27 @@ namespace cv{
                     LabelT * const img_labels_row_prev_prev = (LabelT *)(((char*)img_labels_row) - imgLabels.step.p[0] - imgLabels.step.p[0]);
 
                     int c = -2;
+#if CCL_SVE
+                    // uniform chunks are only skipped when they start at a vector-aligned column
+                    const int ccl_vl_mask = svcntb() - 1;
+#endif
                     goto tree_0;
 
+                    #undef CCL_CHUNK_HOOK_BG
+                    #undef CCL_CHUNK_HOOK_FG
+#if CCL_SVE
+                    #define CCL_CHUNK_HOOK_BG if (((c + 2) & ccl_vl_mask) == 0 && cclChunkMayBeUniform<false>(img_row, img_row_fol, c)) { c += cclSkipUniformChunk<LabelT, false>(img_row_prev_prev, img_row_prev, img_row, img_row_fol, img_labels_row, img_labels_row_prev_prev, c, w); }
+                    #define CCL_CHUNK_HOOK_FG if (((c + 2) & ccl_vl_mask) == 0 && cclChunkMayBeUniform<true>(img_row, img_row_fol, c)) { c += cclSkipUniformChunk<LabelT, true>(img_row_prev_prev, img_row_prev, img_row, img_row_fol, img_labels_row, img_labels_row_prev_prev, c, w); }
+#else
+                    #define CCL_CHUNK_HOOK_BG
+                    #define CCL_CHUNK_HOOK_FG
+#endif
                     #include "ccl_bolelli_forest.inc.hpp"
+
+                    #undef CCL_CHUNK_HOOK_BG
+                    #undef CCL_CHUNK_HOOK_FG
+                    #define CCL_CHUNK_HOOK_BG
+                    #define CCL_CHUNK_HOOK_FG
                 }
 
                 // Last line (in case the rows are odd)
@@ -1375,6 +1810,9 @@ namespace cv{
                 #undef ACTION_15
                 #undef ACTION_16
 
+                #undef CCL_CHUNK_HOOK_BG
+                #undef CCL_CHUNK_HOOK_FG
+
                 #undef CONDITION_B
                 #undef CONDITION_C
                 #undef CONDITION_D
@@ -1400,6 +1838,23 @@ namespace cv{
             LabelT nLabels = flattenL(P, lunique);
             sop.init(nLabels);
 
+#if CCL_SVE
+            // With SVE the final labels of a whole vector of pixels are computed at once (two rows
+            // at a time) and the stats are accumulated per run of equal labels instead of per pixel.
+            // P is also needed as a 32-bit table, since the gather load used for the lookup has no
+            // 16-bit element form.
+            std::vector<uint32_t> P32buf;
+            const uint32_t* P32 = 0;
+            if (sizeof(LabelT) == 4)
+                P32 = (const uint32_t *)P;
+            else
+            {
+                P32buf.assign(P, P + lunique);
+                P32 = P32buf.data();
+            }
+            const int chunkWidth = cclSecondScanChunk();
+            const bool pixelShortRuns = nLabels > 16 && nLabels < 32768;
+#endif
             int r = 0;
             for (; r < e_rows; r += 2) {
                 // Get rows pointer
@@ -1408,6 +1863,19 @@ namespace cv{
                 LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
                 LabelT * const img_labels_row_fol = (LabelT *)(((char*)img_labels_row) + imgLabels.step.p[0]);
                 int c = 0;
+#if CCL_SVE
+                if constexpr (std::is_same<PixelT, uchar>::value)
+                {
+                    for (; c + chunkWidth <= e_cols; c += chunkWidth)
+                        cclSecondScanChunkSVE<LabelT, true>(img_row + c, img_row_fol + c, img_labels_row + c, P32,
+                                                            img_labels_row + c, img_labels_row_fol + c);
+                    if (!std::is_same<StatsOp, NoOp>::value)
+                    {
+                        cclStatsRowRuns<LabelT>(sop, r, img_labels_row, c, pixelShortRuns);
+                        cclStatsRowRuns<LabelT>(sop, r + 1, img_labels_row_fol, c, pixelShortRuns);
+                    }
+                }
+#endif
                 for (; c < e_cols; c += 2) {
                     LabelT iLabel = img_labels_row[c];
                     if (iLabel > 0) {
@@ -1492,6 +1960,16 @@ namespace cv{
                 const PixelT * const img_row = img.ptr<PixelT>(r);
                 LabelT * const img_labels_row = imgLabels.ptr<LabelT>(r);
                 int c = 0;
+#if CCL_SVE
+                if constexpr (std::is_same<PixelT, uchar>::value)
+                {
+                    for (; c + chunkWidth <= e_cols; c += chunkWidth)
+                        cclSecondScanChunkSVE<LabelT, false>(img_row + c, img_row + c, img_labels_row + c, P32,
+                                                             img_labels_row + c, img_labels_row + c);
+                    if (!std::is_same<StatsOp, NoOp>::value)
+                        cclStatsRowRuns<LabelT>(sop, r, img_labels_row, c, pixelShortRuns);
+                }
+#endif
                 for (; c < e_cols; c += 2) {
                     LabelT iLabel = img_labels_row[c];
                     if (iLabel > 0) {
