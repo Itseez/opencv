@@ -450,25 +450,45 @@ class aruco_objdetect_test(NewOpenCVTests):
 
     def test_draw_detected_charuco(self):
         detected_points = [[[10, 10], [50, 10], [50, 50], [10, 50]]]
+
+        def check_painted(corners, charuco_ids=None):
+            img = np.zeros((60, 60), dtype=np.uint8)
+            img = cv.aruco.drawDetectedCornersCharuco(img, corners, charucoIds=charuco_ids, cornerColor=255)
+
+            # check that the 4 charuco corners are painted
+            contours, _ = cv.findContours(img, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+            self.assertEqual(len(contours), 4)
+            for contour in contours:
+                center_x = round(np.average(contour[:, 0, 0]))
+                center_y = round(np.average(contour[:, 0, 1]))
+                center = [center_x, center_y]
+                self.assertTrue(center in detected_points[0])
+
+        # legacy (N, 1, 2) shape and 5.x (N, 2) shape (both int32 and float32)
+        check_painted(np.array(detected_points).reshape(-1, 1, 2))
+        check_painted(np.array(detected_points).reshape(-1, 2))
+        check_painted(np.array(detected_points, dtype=np.float32).reshape(-1, 2))
+
+        # non-continuous (N, 2) slice
+        padded = np.zeros((4, 3), dtype=np.float32)
+        padded[:, :2] = np.array(detected_points, dtype=np.float32).reshape(-1, 2)
+        check_painted(padded[:, :2])
+
+        # end-to-end detectBoard -> drawDetectedCornersCharuco
+        aruco_dict = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_250)
+        board = cv.aruco.CharucoBoard((3, 3), 1.0, .8, aruco_dict)
+        board_img = board.generateImage((300, 300))
+        charuco_corners, charuco_ids, _, _ = cv.aruco.CharucoDetector(board).detectBoard(board_img)
+        self.assertEqual(charuco_corners.shape, (4, 2))
+        vis = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners)
+        self.assertFalse(np.array_equal(vis, board_img))
+        vis_with_ids = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners, charuco_ids)
+        self.assertFalse(np.array_equal(vis_with_ids, vis))
+
+        # invalid shapes must throw Exception
         img = np.zeros((60, 60), dtype=np.uint8)
-
-        # add extra dimension in Python to create Nx1 Mat with 2 channels
-        points = np.array(detected_points).reshape(-1, 1, 2)
-        img = cv.aruco.drawDetectedCornersCharuco(img, points, cornerColor=255)
-
-        # check that the 4 charuco corners are painted
-        contours, _ = cv.findContours(img, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
-        self.assertEqual(len(contours), 4)
-        for contour in contours:
-            center_x = round(np.average(contour[:, 0, 0]))
-            center_y = round(np.average(contour[:, 0, 1]))
-            center = [center_x, center_y]
-            self.assertTrue(center in detected_points[0])
-
-        # must throw Exception without extra dimension
-        points2 = np.array(detected_points)
-        with self.assertRaises(Exception):
-            img = cv.aruco.drawDetectedCornersCharuco(img, points2, borderColor=255)
+        with self.assertRaises(cv.error):
+            cv.aruco.drawDetectedCornersCharuco(img, np.zeros((4, 3), dtype=np.float32), cornerColor=255)
 
     def test_draw_detected_diamonds(self):
         detected_points = [[[10, 10], [50, 10], [50, 50], [10, 50]]]
