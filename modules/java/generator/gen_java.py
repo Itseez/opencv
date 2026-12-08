@@ -1377,6 +1377,8 @@ def sanitize_java_documentation_string(doc, type):
 
     doc = re.sub(re.compile('\\*\\*([^\\*]+?)\\*\\*', re.DOTALL), '<b>' + r'\1' + '</b>', doc)
 
+    doc = re.sub(r'[@\\]par\b[ \t]*(.*)', r'<p><b>\1</b><br>', doc)
+
     lines = doc.splitlines()
 
     lines = list(map(lambda x: x[x.find('*'):].strip() if x.lstrip().startswith("*") else x, lines))
