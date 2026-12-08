@@ -300,24 +300,26 @@ TEST(Imgcodecs_HTJ2K, read_ycc)
     EXPECT_LE(cvtest::norm(expected, bgra, NORM_INF), 1);
 }
 
-TEST(Imgcodecs_HTJ2K, unsupported_colour_space)
+typedef tuple<perf::MatType, int> HTJ2K_Type_EnumCS;
+typedef testing::TestWithParam<HTJ2K_Type_EnumCS> Imgcodecs_HTJ2K_ColourSpace;
+
+TEST_P(Imgcodecs_HTJ2K_ColourSpace, unsupported)
 {
-    struct Case { int type; uint32_t enumcs; } cases[] = {
-        { CV_8UC4, 12 },  // CMYK
-        { CV_8UC3, 14 },  // CIELab
-        { CV_8UC3, 24 },  // e-sYCC
-        { CV_8UC3, 17 },  // greyscale with three components
-        { CV_8UC1, 16 },  // sRGB with one component
-    };
-    for (const Case& c : cases)
-    {
-        std::vector<uchar> buf;
-        ASSERT_TRUE(imencode(".jph", randomImage(Size(16, 16), c.type), buf));
-        ASSERT_NO_FATAL_FAILURE(setColourSpace(buf, c.enumcs));
-        EXPECT_TRUE(imdecode(buf, IMREAD_UNCHANGED).empty()) << "EnumCS " << c.enumcs;
-        EXPECT_TRUE(imdecode(buf, IMREAD_COLOR).empty()) << "EnumCS " << c.enumcs;
-    }
+    const int type = get<0>(GetParam());
+    const uint32_t enumcs = (uint32_t)get<1>(GetParam());
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".jph", randomImage(Size(16, 16), type), buf));
+    ASSERT_NO_FATAL_FAILURE(setColourSpace(buf, enumcs));
+    EXPECT_TRUE(imdecode(buf, IMREAD_UNCHANGED).empty());
+    EXPECT_TRUE(imdecode(buf, IMREAD_COLOR).empty());
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgcodecs_HTJ2K_ColourSpace, testing::Values(
+    make_tuple(CV_8UC4, 12),    // CMYK
+    make_tuple(CV_8UC3, 14),    // CIELab
+    make_tuple(CV_8UC3, 24),    // e-sYCC
+    make_tuple(CV_8UC3, 17),    // greyscale with three components
+    make_tuple(CV_8UC1, 16)));  // sRGB with one component
 
 //==================================================================================================
 // Format detection.
