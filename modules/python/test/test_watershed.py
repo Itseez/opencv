@@ -41,5 +41,20 @@ class watershed_test(NewOpenCVTests):
 
         self.assertLess(cv.norm(segments - refSegments, cv.NORM_L1) / 255.0, 50)
 
+    def test_watershed_nd(self):
+        image = np.zeros((2, 2, 3), dtype=np.float32)
+        markers = np.zeros_like(image, dtype=np.int32)
+        mask = np.zeros_like(image, dtype=bool)
+        markers[0, 0, 0] = 7
+        mask[0, 0, 0] = True
+        mask[1, 1, 1] = True
+        offsets = np.array([[-1, -1, -1], [1, 1, 1]], dtype=np.int32)
+
+        result = cv.watershedND(image, markers, mask, offsets)
+
+        expected = np.zeros_like(markers)
+        expected[0, 0, 0] = expected[1, 1, 1] = 7
+        np.testing.assert_array_equal(result, expected)
+
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()
