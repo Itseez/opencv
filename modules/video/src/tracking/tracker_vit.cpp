@@ -78,7 +78,7 @@ public:
     float getTrackingScore() CV_OVERRIDE;
 
     Rect rect_last;
-    float tracking_score;
+    float tracking_score = -1.f;
 
     float tracking_score_threshold;
     dnn::Image2BlobParams i2bp;
@@ -91,6 +91,7 @@ protected:
     const Size templateSize{128, 128};
 
     Mat hanningWindow;
+    Mat templateBlob;
 
     dnn::Net net;
 };
@@ -98,7 +99,9 @@ protected:
 static int crop_image(const Mat& src, Mat& dst, Rect box, int factor)
 {
     int x = box.x, y = box.y, w = box.width, h = box.height;
-    int crop_sz = cvCeil(sqrt(w * h) * factor);
+    CV_CheckGT(w, 0, "Bounding box width must be positive");
+    CV_CheckGT(h, 0, "Bounding box height must be positive");
+    int crop_sz = cvCeil(sqrt(static_cast<double>(w) * h) * factor);
 
     int x1 = x + (w - crop_sz) / 2;
     int x2 = x1 + crop_sz;
@@ -186,14 +189,22 @@ static void clipRect(Rect &rect, Size imgSize, int margin)
 void TrackerVitImpl::init(InputArray image_, const Rect &boundingBox_)
 {
     Mat image = image_.getMat();
+    CV_Assert(!image.empty());
+    CV_CheckGT(boundingBox_.width, 0, "Bounding box width must be positive");
+    CV_CheckGT(boundingBox_.height, 0, "Bounding box height must be positive");
+    CV_CheckLE(boundingBox_.width, image.cols, "Bounding box width exceeds image width");
+    CV_CheckLE(boundingBox_.height, image.rows, "Bounding box height exceeds image height");
+    CV_Assert(boundingBox_.x < image.cols && boundingBox_.y < image.rows &&
+              boundingBox_.x > -boundingBox_.width && boundingBox_.y > -boundingBox_.height);
     Mat crop;
     crop_image(image, crop, boundingBox_, 2);
     Mat blob;
     preprocess(crop, blob, templateSize);
-    net.setInput(blob, "template");
     Size size(16, 16);
     hanningWindow = hann2d(size, true);
+    templateBlob = blob;
     rect_last = boundingBox_;
+    tracking_score = -1.f;
 }
 
 bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
@@ -203,6 +214,8 @@ bool TrackerVitImpl::update(InputArray image_, Rect &boundingBoxRes)
     int crop_size = crop_image(image, crop, rect_last, 4); // crop: [crop_size, crop_size]
     Mat blob;
     preprocess(crop, blob, searchSize);
+    // Restore template in case net is shared across trackers.
+    net.setInput(templateBlob, "template");
     net.setInput(blob, "search");
     std::vector<String> outputName = {"output1", "output2", "output3"};
     std::vector<Mat> outs;

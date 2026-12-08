@@ -1127,14 +1127,16 @@ public:
      *  @param meanvalue mean value for image preprocessing
      *  @param stdvalue std value for image preprocessing
      *  @param tracking_score_threshold threshold for tracking score
+     *  @note Calls to trackers sharing the same @p model must be serialized.
      */
     static CV_WRAP
     Ptr<TrackerVit> create(const dnn::Net& model, Scalar meanvalue = Scalar(0.485, 0.456, 0.406),
                            Scalar stdvalue = Scalar(0.229, 0.224, 0.225), float tracking_score_threshold = 0.20f);
 #endif
 
-    /** @brief Return tracking score
-    */
+    /** @brief Return the tracking score from the last update.
+     *  @return Tracking score (may be 0), or -1 before the first update after creation or init().
+     */
     CV_WRAP virtual float getTrackingScore() = 0;
 
     // void init(InputArray image, const Rect& boundingBox) CV_OVERRIDE;
