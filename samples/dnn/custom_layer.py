@@ -56,15 +56,18 @@ def value_info(name, shape):
     return string(1, name) + message(2, tensor_type)
 
 def scale_bias_model(shape, scale, bias):
-    # A graph with one node Y = ScaleBias(X). ONNX has no such operation, so OpenCV
-    # creates this node using the layer registered above.
+    # A graph with one node Y = ScaleBias(X). ONNX has no such operation, so
+    # the node is placed in the custom domain 'opencv.tutorial' and OpenCV
+    # creates it using the layer registered above.
     node = message(1, string(1, 'X'), string(2, 'Y'), string(4, 'ScaleBias'),
-                   attribute('scale', scale), attribute('bias', bias))
+                   attribute('scale', scale), attribute('bias', bias),
+                   string(7, 'opencv.tutorial'))
     graph = message(7, node, string(2, 'graph'),
                     message(11, value_info('X', shape)),
                     message(12, value_info('Y', shape)))
     opset = message(8, integer(2, 13))
-    return integer(1, 8) + opset + graph  # ir_version 8
+    custom_opset = message(8, string(1, 'opencv.tutorial'), integer(2, 1))
+    return integer(1, 8) + opset + custom_opset + graph  # ir_version 8
 
 
 #! [Run]
