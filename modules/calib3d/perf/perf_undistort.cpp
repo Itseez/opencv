@@ -59,4 +59,25 @@ PERF_TEST(Undistort, fisheye_undistortPoints_100k_10iter)
     SANITY_CHECK_NOTHING();
 }
 
+typedef tuple<Size, int> UndistortParams;
+typedef perf::TestBaseWithParam<UndistortParams> UndistortFixture;
+
+PERF_TEST_P(UndistortFixture, undistort, testing::Combine(
+        testing::Values(Size(640, 480), Size(1280, 720), Size(1920, 1080)),
+        testing::Values(CV_8UC1, CV_8UC3)))
+{
+    const Size sz   = get<0>(GetParam());
+    const int  type = get<1>(GetParam());
+
+    const Matx33d K(sz.width * 0.9, 0, sz.width * 0.5, 0, sz.width * 0.9, sz.height * 0.5, 0, 0, 1);
+    const Mat distCoeffs = (Mat_<double>(1, 5) << -0.3, 0.1, 0.001, 0.001, -0.02);
+
+    Mat src(sz, type), dst(sz, type);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    TEST_CYCLE() cv::undistort(src, dst, K, distCoeffs);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace
