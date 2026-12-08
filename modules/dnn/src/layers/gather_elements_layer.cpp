@@ -111,7 +111,8 @@ public:
         int axis_dim = shape_data[axis];
         size_t axis_step = static_cast<size_t>(step_data[axis] / sizeof(T));
 
-        bool innermost_axis = axis == static_cast<int>(shape_data.size() - 1);
+        // On the innermost axis the gathered elements are adjacent, so j does not advance the offset.
+        size_t j_step = axis == static_cast<int>(shape_data.size() - 1) ? 0 : 1;
         std::atomic<bool> globOutOfRangeIdx(false);
 
         auto fn = [&](const Range &r) {
@@ -121,26 +122,14 @@ public:
                 auto *indices = ptr_indices + i * inner_most_dim;
                 auto *out = ptr_out + i * inner_most_dim;
 
-                if (innermost_axis) {
-                    for (int j = 0; j < inner_most_dim; j++) {
-                        int64_t index = (int64_t)indices[j];
-                        index += index < 0 ? axis_dim : 0;
-                        if (index < 0 || index >= axis_dim) {
-                            outOfRangeIdx = true;
-                            break;
-                        }
-                        out[j] = data[index];
+                for (int j = 0; j < inner_most_dim; j++) {
+                    int64_t index = (int64_t)indices[j];
+                    index += index < 0 ? axis_dim : 0;
+                    if (index < 0 || index >= axis_dim) {
+                        outOfRangeIdx = true;
+                        break;
                     }
-                } else {
-                    for (int j = 0; j < inner_most_dim; j++) {
-                        int64_t index = (int64_t)indices[j];
-                        index += index < 0 ? axis_dim : 0;
-                        if (index < 0 || index >= axis_dim) {
-                            outOfRangeIdx = true;
-                            break;
-                        }
-                        out[j] = data[index * axis_step + j];
-                    }
+                    out[j] = data[index * axis_step + j * j_step];
                 }
             }
             if (outOfRangeIdx)

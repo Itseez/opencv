@@ -904,7 +904,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_GatherElements_Int, Combine(
     dnnBackendsAndTargets()
 ));
 
-static Net makeTwoInputNet(const LayerParams& lp, std::vector<String>& inpNames)
+static Net makeTwoInputNet(const LayerParams& lp, const std::vector<String>& inpNames)
 {
     Net net;
     LayerParams params = lp;
