@@ -401,6 +401,28 @@ TEST(Layer_Test_QuantizeLinear, float4e2m1_blocked_and_edge_cases)
         for (int i = 0; i < 6; i++)
             EXPECT_FLOAT_EQ(expected[i], out32.ptr<float>()[i]) << "i=" << i;
     }
+    // Non-last-axis blocked integer path uses the same shared walker.
+    {
+        Mat x(3, 2, CV_32F);
+        x.at<float>(0, 0) = 4.f; x.at<float>(0, 1) = -2.f;
+        x.at<float>(1, 0) = 6.f; x.at<float>(1, 1) = 2.f;
+        x.at<float>(2, 0) = 9.f; x.at<float>(2, 1) = -6.f;
+        Mat sc(2, 2, CV_32F);
+        sc.at<float>(0, 0) = 2.f; sc.at<float>(0, 1) = 1.f;
+        sc.at<float>(1, 0) = 3.f; sc.at<float>(1, 1) = 2.f;
+        Mat zp(2, 2, CV_8S);
+        zp.at<schar>(0, 0) = 1; zp.at<schar>(0, 1) = -1;
+        zp.at<schar>(1, 0) = 0; zp.at<schar>(1, 1) = 2;
+        LayerParams lp;
+        lp.set("axis", 0);
+        lp.set("block_size", 2);
+        std::vector<Mat> inputs{x, sc, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8S, out.type());
+        const int expected[6] = {3, -3, 4, 1, 3, -1};
+        for (int i = 0; i < 6; i++)
+            EXPECT_EQ(expected[i], static_cast<int>(out.ptr<schar>()[i])) << "i=" << i;
+    }
     // Blocked mode along last axis (slice_size == 1) with negative axis and non-zero zp.
     {
         Mat x(2, 3, CV_32F);

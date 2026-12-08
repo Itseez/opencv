@@ -85,36 +85,66 @@ static void quantizeLinearFast_f32_avx2(const float* inp, _OutTp* out,
     Opset's 10 to 25 are covered.
 */
 
-template <typename _InpTp, typename _ScaleTp, typename _OutTp>
-static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
-                           const _OutTp* zp_, _OutTp* out_,
-                           int64_t nslices, int sz_a_,
-                           int64_t slice_size_, int block_size_)
+template <typename _OutTp>
+struct QuantizeIntOp
 {
-    int bsz_ = std::max(block_size_, 1);
-    int nblocks_per_axis = (sz_a_ + bsz_ - 1) / bsz_;
-    int64_t nmacro_blocks = nslices * nblocks_per_axis;
-    CV_Assert(nmacro_blocks <= (int64_t)INT_MAX);
+    static inline _OutTp apply(float val, float scval)
+    {
+        return saturate_cast<_OutTp>(val / scval);
+    }
+    static inline _OutTp apply(float val, float scval, _OutTp zpval)
+    {
+        return saturate_cast<_OutTp>(cvRound(val / scval) + static_cast<int>(zpval));
+    }
+};
 
-    parallel_for_(Range(0, (int)nmacro_blocks), [&](const Range& r) {
-        int sz_a = sz_a_;
-        int64_t slice_size = slice_size_;
-        int block_size = block_size_;
+template <typename _OutTp>
+struct QuantizeFp4Op
+{
+    static inline _OutTp apply(float val, float scval)
+    {
+        return _OutTp(onnx_dtype::fp4ToF32(onnx_dtype::f32ToFp4(val / scval)));
+    }
+    static inline _OutTp apply(float val, float scval, _OutTp zpval)
+    {
+        const uint8_t code = onnx_dtype::f32ToFp4(val / scval + static_cast<float>(zpval));
+        return _OutTp(onnx_dtype::fp4ToF32(code));
+    }
+};
+
+template <typename _Op, typename _InpTp, typename _ScaleTp, typename _OutTp>
+static void quantizeLinearKernel(const _InpTp* inp_, const _ScaleTp* scale_,
+                                 const _OutTp* zp_, _OutTp* out_,
+                                 int64_t nslices, int sz_a_,
+                                 int64_t slice_size_, int block_size_)
+{
+    if (nslices <= 0 || sz_a_ <= 0 || slice_size_ <= 0)
+        return;
+    const size_t sz_a = static_cast<size_t>(sz_a_);
+    const size_t slice_size = static_cast<size_t>(slice_size_);
+    const size_t bsz_ = static_cast<size_t>(std::max(block_size_, 1));
+    const size_t nblocks_per_axis = (sz_a + bsz_ - 1) / bsz_;
+    CV_CheckLE(static_cast<size_t>(nslices), SIZE_MAX / nblocks_per_axis, "QuantizeLinear: block count overflow");
+    const size_t nmacro_blocks = static_cast<size_t>(nslices) * nblocks_per_axis;
+    CV_CheckLE(nmacro_blocks, static_cast<size_t>(INT_MAX), "QuantizeLinear: block count exceeds Range");
+
+    parallel_for_(Range(0, static_cast<int>(nmacro_blocks)), [&](const Range& r) {
+        const size_t scale_step = block_size_ > 0 ? slice_size : static_cast<size_t>(1);
+        const size_t zp_step = zp_ ? scale_step : static_cast<size_t>(0);
         int delta = 0;
-        int64_t scale_step = block_size > 0 ? slice_size : 1;
-        int64_t zp_step = zp_ ? scale_step : 0;
 
         for (int i = r.start; i < r.end; i += delta) {
-            int slice_idx = i / nblocks_per_axis;
-            int block_idx = i - slice_idx * nblocks_per_axis;
-            int64_t block_ofs, scale_ofs;
-            if (block_size > 0) {
-                delta = std::min(nblocks_per_axis - block_idx, r.end - i);
-                block_ofs = (slice_idx*sz_a + block_idx*block_size)*slice_size;
-                scale_ofs = (slice_idx*nblocks_per_axis + block_idx)*slice_size;
+            const size_t slice_idx = static_cast<size_t>(i) / nblocks_per_axis;
+            const size_t block_idx = static_cast<size_t>(i) - slice_idx * nblocks_per_axis;
+            size_t block_ofs = 0;
+            size_t scale_ofs = 0;
+            if (block_size_ > 0) {
+                delta = std::min(static_cast<int>(nblocks_per_axis - block_idx), r.end - i);
+                block_ofs = (slice_idx * sz_a + block_idx * static_cast<size_t>(block_size_)) * slice_size;
+                scale_ofs = (slice_idx * nblocks_per_axis + block_idx) * slice_size;
             } else {
-                delta = std::min(sz_a - block_idx, r.end - i);
-                block_ofs = (slice_idx*sz_a + block_idx)*slice_size;
+                delta = std::min(static_cast<int>(sz_a - block_idx), r.end - i);
+                block_ofs = (slice_idx * sz_a + block_idx) * slice_size;
                 scale_ofs = block_idx;
             }
             const _InpTp* inp = inp_ + block_ofs;
@@ -123,46 +153,73 @@ static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
             _OutTp* out = out_ + block_ofs;
 
             // [TODO] vectorize using intrinsics
-            if (slice_size > 1) {
-                for (int k = 0; k < delta; k++, inp += slice_size, out += slice_size,
-                                                sc += scale_step, zp += zp_step) {
-                    float scval = (float)(*sc);
-                    _OutTp zpval = zp ? *zp : (_InpTp)0;
-
-                    for (int64_t j = 0; j < slice_size; j++)
-                        out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / scval) + (int)zpval);
+            if (slice_size > 1 && block_size_ > 0) {
+                for (int k = 0; k < delta; k++) {
+                    const size_t rows = std::min(bsz_, sz_a - (block_idx + static_cast<size_t>(k)) * bsz_);
+                    for (size_t b = 0; b < rows; b++) {
+                        if (zp) {
+                            for (size_t j = 0; j < slice_size; j++)
+                                out[j] = _Op::apply(static_cast<float>(inp[j]), static_cast<float>(sc[j]), zp[j]);
+                        } else {
+                            for (size_t j = 0; j < slice_size; j++)
+                                out[j] = _Op::apply(static_cast<float>(inp[j]), static_cast<float>(sc[j]));
+                        }
+                        inp += slice_size;
+                        out += slice_size;
+                    }
+                    sc += scale_step;
+                    if (zp)
+                        zp += zp_step;
                 }
-            } else if (block_size > 0 ) {
-                int bsz = block_size;
-                for (int k = 0; k < delta; k++, inp += bsz, out += bsz) {
-                    bsz = std::min(bsz, sz_a - (block_idx + k)*block_size);
-                    float scval = (float)sc[k];
-                    _OutTp zpval = zp ? zp[k] : (_InpTp)0;
-
-                    for (int j = 0; j < bsz; j++)
-                        out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / scval) + (int)zpval);
+            } else if (slice_size > 1) {
+                for (int k = 0; k < delta; k++, inp += slice_size, out += slice_size, sc += scale_step) {
+                    const float scval = static_cast<float>(*sc);
+                    if (zp) {
+                        const _OutTp zpval = *zp;
+                        for (size_t j = 0; j < slice_size; j++)
+                            out[j] = _Op::apply(static_cast<float>(inp[j]), scval, zpval);
+                        zp += zp_step;
+                    } else {
+                        for (size_t j = 0; j < slice_size; j++)
+                            out[j] = _Op::apply(static_cast<float>(inp[j]), scval);
+                    }
                 }
-                sc += delta;
-                zp += zp ? delta : 0;
+            } else if (block_size_ > 0) {
+                for (int k = 0; k < delta; k++) {
+                    const size_t rows = std::min(bsz_, sz_a - (block_idx + static_cast<size_t>(k)) * bsz_);
+                    const float scval = static_cast<float>(sc[k]);
+                    if (zp) {
+                        const _OutTp zpval = zp[k];
+                        for (size_t j = 0; j < rows; j++)
+                            out[j] = _Op::apply(static_cast<float>(inp[j]), scval, zpval);
+                    } else {
+                        for (size_t j = 0; j < rows; j++)
+                            out[j] = _Op::apply(static_cast<float>(inp[j]), scval);
+                    }
+                    inp += rows;
+                    out += rows;
+                }
             } else {
-                // scale values have been pre-converted to float32 in the parent function
                 if (zp) {
-                    for (int j = 0; j < delta; j++) {
-                        float scval = (float)sc[j];
-                        _OutTp zpval = zp[j];
-                        out[j] = saturate_cast<_OutTp>(cvRound((float)inp[j] / scval) + (int)zpval);
-                    }
+                    for (int j = 0; j < delta; j++)
+                        out[j] = _Op::apply(static_cast<float>(inp[j]), static_cast<float>(sc[j]), zp[j]);
                 } else {
-                    for (int j = 0; j < delta; j++) {
-                        float scval = (float)sc[j];
-                        out[j] = saturate_cast<_OutTp>((float)inp[j] / scval);
-                    }
+                    for (int j = 0; j < delta; j++)
+                        out[j] = _Op::apply(static_cast<float>(inp[j]), static_cast<float>(sc[j]));
                 }
-                inp += delta;
-                out += delta;
             }
         }
     });
+}
+
+template <typename _InpTp, typename _ScaleTp, typename _OutTp>
+static void quantizeLinear(const _InpTp* inp_, const _ScaleTp* scale_,
+                           const _OutTp* zp_, _OutTp* out_,
+                           int64_t nslices, int sz_a_,
+                           int64_t slice_size_, int block_size_)
+{
+    quantizeLinearKernel<QuantizeIntOp<_OutTp>>(inp_, scale_, zp_, out_,
+                                                nslices, sz_a_, slice_size_, block_size_);
 }
 
 // Rounding is the fp8-grid snap itself, done by f32ToFp8 - no separate int round step.
@@ -209,133 +266,36 @@ static void quantizeLinearToFp8Wide(const _InpTp* inp, const _ScaleTp* scale, co
     });
 }
 
-// FLOAT4E2M1 has no native depth; store the grid-snapped value in CV_16F (or
-// CV_32F when setInput/widenHalfConstants promoted a graph tensor) across
-// per-tensor, per-axis, and blocked modes.
-template <typename _InpTp, typename _ScaleTp, typename _OutTp>
-static void quantizeLinearToFp4(const _InpTp* inp_, const _ScaleTp* scale_,
-                                const void* zp_, bool zp_is_fp16, _OutTp* out_,
-                                int64_t nslices, int sz_a_,
-                                int64_t slice_size_, int block_size_)
-{
-    if (nslices <= 0 || sz_a_ <= 0 || slice_size_ <= 0)
-        return;
-    const size_t sz_a = static_cast<size_t>(sz_a_);
-    const size_t slice_size = static_cast<size_t>(slice_size_);
-    const size_t bsz_ = static_cast<size_t>(std::max(block_size_, 1));
-    const size_t nblocks_per_axis = (sz_a + bsz_ - 1) / bsz_;
-    CV_CheckLE(static_cast<size_t>(nslices), SIZE_MAX / nblocks_per_axis, "QuantizeLinear: block count overflow");
-    const size_t nmacro_blocks = static_cast<size_t>(nslices) * nblocks_per_axis;
-    CV_CheckLE(nmacro_blocks, static_cast<size_t>(INT_MAX), "QuantizeLinear: block count exceeds Range");
-
-    auto readZp = [zp_, zp_is_fp16](size_t ofs) -> float {
-        if (!zp_)
-            return 0.f;
-        return zp_is_fp16 ? static_cast<float>(static_cast<const hfloat*>(zp_)[ofs])
-                          : static_cast<const float*>(zp_)[ofs];
-    };
-
-    parallel_for_(Range(0, static_cast<int>(nmacro_blocks)), [&](const Range& r) {
-        const size_t scale_step = block_size_ > 0 ? slice_size : static_cast<size_t>(1);
-        int delta = 0;
-        for (int i = r.start; i < r.end; i += delta) {
-            const size_t slice_idx = static_cast<size_t>(i) / nblocks_per_axis;
-            const size_t block_idx = static_cast<size_t>(i) - slice_idx * nblocks_per_axis;
-            size_t block_ofs = 0;
-            size_t scale_ofs = 0;
-            if (block_size_ > 0) {
-                delta = std::min(static_cast<int>(nblocks_per_axis - block_idx), r.end - i);
-                block_ofs = (slice_idx * sz_a + block_idx * static_cast<size_t>(block_size_)) * slice_size;
-                scale_ofs = (slice_idx * nblocks_per_axis + block_idx) * slice_size;
-            } else {
-                delta = std::min(static_cast<int>(sz_a - block_idx), r.end - i);
-                block_ofs = (slice_idx * sz_a + block_idx) * slice_size;
-                scale_ofs = block_idx;
-            }
-            const _InpTp* inp = inp_ + block_ofs;
-            const _ScaleTp* sc = scale_ + scale_ofs;
-            size_t zp_ofs = scale_ofs;
-            _OutTp* out = out_ + block_ofs;
-
-            if (slice_size > 1 && block_size_ > 0) {
-                for (int k = 0; k < delta; k++) {
-                    const size_t rows = std::min(static_cast<size_t>(block_size_),
-                                                 sz_a - (block_idx + static_cast<size_t>(k)) * static_cast<size_t>(block_size_));
-                    for (size_t b = 0; b < rows; b++) {
-                        for (size_t j = 0; j < slice_size; j++) {
-                            const float scval = static_cast<float>(sc[j]);
-                            const float zpval = readZp(zp_ofs + j);
-                            const uint8_t code = onnx_dtype::f32ToFp4(static_cast<float>(inp[j]) / scval + zpval);
-                            out[j] = _OutTp(onnx_dtype::fp4ToF32(code));
-                        }
-                        inp += slice_size;
-                        out += slice_size;
-                    }
-                    sc += scale_step;
-                    if (zp_)
-                        zp_ofs += scale_step;
-                }
-            } else if (slice_size > 1) {
-                for (int k = 0; k < delta; k++, inp += slice_size, out += slice_size, sc += scale_step) {
-                    const float scval = static_cast<float>(*sc);
-                    const float zpval = readZp(zp_ofs);
-                    for (size_t j = 0; j < slice_size; j++) {
-                        const uint8_t code = onnx_dtype::f32ToFp4(static_cast<float>(inp[j]) / scval + zpval);
-                        out[j] = _OutTp(onnx_dtype::fp4ToF32(code));
-                    }
-                    if (zp_)
-                        zp_ofs += scale_step;
-                }
-            } else if (block_size_ > 0) {
-                for (int k = 0; k < delta; k++) {
-                    const size_t rows = std::min(static_cast<size_t>(block_size_),
-                                                 sz_a - (block_idx + static_cast<size_t>(k)) * static_cast<size_t>(block_size_));
-                    const float scval = static_cast<float>(sc[k]);
-                    const float zpval = readZp(zp_ofs + static_cast<size_t>(k));
-                    for (size_t j = 0; j < rows; j++) {
-                        const uint8_t code = onnx_dtype::f32ToFp4(static_cast<float>(inp[j]) / scval + zpval);
-                        out[j] = _OutTp(onnx_dtype::fp4ToF32(code));
-                    }
-                    inp += rows;
-                    out += rows;
-                }
-            } else {
-                for (int j = 0; j < delta; j++) {
-                    const float scval = static_cast<float>(sc[j]);
-                    const float zpval = readZp(zp_ofs + static_cast<size_t>(j));
-                    const uint8_t code = onnx_dtype::f32ToFp4(static_cast<float>(inp[j]) / scval + zpval);
-                    out[j] = _OutTp(onnx_dtype::fp4ToF32(code));
-                }
-            }
-        }
-    });
-}
-
 template <typename _OutTp>
-static void dispatchQuantizeLinearFp4Out(const Mat& inp, const Mat& scale,
-                                         const void* zpdata, bool zpIsFp16, _OutTp* d,
+static void dispatchQuantizeLinearFp4Out(const Mat& inp, const Mat& scale, const Mat& zp, _OutTp* d,
                                          int64_t nslices, int sz_a, int64_t slice_size, int block_size)
 {
+    const _OutTp* zpdata = zp.empty() ? nullptr : reinterpret_cast<const _OutTp*>(zp.data);
     const int inptype = inp.type(), sctype = scale.type();
     if (inptype == CV_32F && sctype == CV_32F)
-        quantizeLinearToFp4(reinterpret_cast<const float*>(inp.data), reinterpret_cast<const float*>(scale.data),
-                            zpdata, zpIsFp16, d, nslices, sz_a, slice_size, block_size);
+        quantizeLinearKernel<QuantizeFp4Op<_OutTp>>(reinterpret_cast<const float*>(inp.data),
+                                                    reinterpret_cast<const float*>(scale.data),
+                                                    zpdata, d, nslices, sz_a, slice_size, block_size);
     else if (inptype == CV_32F && sctype == CV_16F)
-        quantizeLinearToFp4(reinterpret_cast<const float*>(inp.data), reinterpret_cast<const hfloat*>(scale.data),
-                            zpdata, zpIsFp16, d, nslices, sz_a, slice_size, block_size);
+        quantizeLinearKernel<QuantizeFp4Op<_OutTp>>(reinterpret_cast<const float*>(inp.data),
+                                                    reinterpret_cast<const hfloat*>(scale.data),
+                                                    zpdata, d, nslices, sz_a, slice_size, block_size);
     else if (inptype == CV_16F && sctype == CV_32F)
-        quantizeLinearToFp4(reinterpret_cast<const hfloat*>(inp.data), reinterpret_cast<const float*>(scale.data),
-                            zpdata, zpIsFp16, d, nslices, sz_a, slice_size, block_size);
+        quantizeLinearKernel<QuantizeFp4Op<_OutTp>>(reinterpret_cast<const hfloat*>(inp.data),
+                                                    reinterpret_cast<const float*>(scale.data),
+                                                    zpdata, d, nslices, sz_a, slice_size, block_size);
     else
-        quantizeLinearToFp4(reinterpret_cast<const hfloat*>(inp.data), reinterpret_cast<const hfloat*>(scale.data),
-                            zpdata, zpIsFp16, d, nslices, sz_a, slice_size, block_size);
+        quantizeLinearKernel<QuantizeFp4Op<_OutTp>>(reinterpret_cast<const hfloat*>(inp.data),
+                                                    reinterpret_cast<const hfloat*>(scale.data),
+                                                    zpdata, d, nslices, sz_a, slice_size, block_size);
 }
 
 // Dequantize INT8/UINT8 to FP32/FP16; out must be preallocated
-static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
+static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp_,
                            int axis, int block_size, int outputOnnxDtype, bool saturate, Mat& out)
 {
     Mat scale = scale_;
+    Mat zp = zp_;
     CV_Assert(inp.isContinuous());
     CV_Assert(scale.isContinuous());
     CV_Assert(out.isContinuous());
@@ -379,10 +339,15 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
 
     if (!zp.empty()) {
         CV_Assert(zp.isContinuous());
-        if (wideFp4Out)
+        if (wideFp4Out) {
             CV_Assert(zptype == CV_16F || zptype == CV_32F);
-        else
+            if (zptype != outtype) {
+                zp_.convertTo(zp, outtype);
+                zptype = outtype;
+            }
+        } else {
             CV_Assert(zptype == outtype);
+        }
         // ONNX's own test data pairs a rank-0 scale with a [1] zero_point.
         CV_Assert(zpshape == scshape || (zpshape.total() == 1 && scshape.total() == 1));
     }
@@ -604,13 +569,11 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
                                      zpdata, d, fmt, saturate, nslices, sz_a, slice_size);
     }
     else if (wideFp4Out) {
-        const void* zpdata = zp.empty() ? nullptr : zp.data;
-        const bool zpIsFp16 = !zp.empty() && zptype == CV_16F;
         if (outtype == CV_16F)
-            dispatchQuantizeLinearFp4Out(inp, scale, zpdata, zpIsFp16, reinterpret_cast<hfloat*>(out.data),
+            dispatchQuantizeLinearFp4Out(inp, scale, zp, reinterpret_cast<hfloat*>(out.data),
                                          nslices, sz_a, slice_size, block_size);
         else
-            dispatchQuantizeLinearFp4Out(inp, scale, zpdata, zpIsFp16, reinterpret_cast<float*>(out.data),
+            dispatchQuantizeLinearFp4Out(inp, scale, zp, reinterpret_cast<float*>(out.data),
                                          nslices, sz_a, slice_size, block_size);
     }
     else {
