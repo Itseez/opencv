@@ -2513,6 +2513,9 @@ struct AreaXPlan
     int ntaps = 0, width = 0, vend = 0;
     std::vector<int> idx, cnt;
     std::vector<float> w;
+    // Pixel-major copy of the first-channel taps for the 3- and 4-channel path
+    std::vector<int> pidx, pcnt;
+    std::vector<float> pw;
 };
 
 static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth, int width, int cn,
@@ -2552,6 +2555,24 @@ static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth
     if( cn == 3 || cn == 4 )
         while( e + 4 <= width && (cnt[e] == 0 || idx[(size_t)(cnt[e] - 1)*width + e] + 4 <= swidth) )
             e += cn;
+#if CV_SIMD128
+    if( cn == 3 || cn == 4 )
+    {
+        const int npix = e / cn;
+        p.pcnt.resize(npix);
+        p.pidx.resize((size_t)npix*ntaps);
+        p.pw.resize((size_t)npix*ntaps);
+        for( int q = 0; q < npix; q++ )
+        {
+            p.pcnt[q] = cnt[q*cn];
+            for( int t = 0; t < ntaps; t++ )
+            {
+                p.pidx[(size_t)q*ntaps + t] = idx[(size_t)t*width + q*cn];
+                p.pw[(size_t)q*ntaps + t] = w[(size_t)t*width + q*cn];
+            }
+        }
+    }
+#endif
     p.ntaps = ntaps;
     p.width = width;
     p.vend = e;
@@ -2569,14 +2590,15 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
 #if CV_SIMD128
     if( cn == 3 || cn == 4 )
     {
-        for( ; e < p.vend; e += cn )
+        const int ntaps = p.ntaps, vend = p.vend;
+        const int* pcnt = p.pcnt.data();
+        const int* pidx = p.pidx.data();
+        const float* pw = p.pw.data();
+        for( ; e < vend; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
         {
             v_float32x4 acc = v_setzero_f32();
-            for( int t = 0; t < cnt[e]; t++ )
-            {
-                const size_t o = (size_t)t*width + e;
-                acc = v_add(acc, v_mul(v_load(S + idx[o]), v_setall_f32(w[o])));
-            }
+            for( int t = 0; t < *pcnt; t++ )
+                acc = v_add(acc, v_mul(v_load(S + pidx[t]), v_setall_f32(pw[t])));
             v_store(D + e, acc);
         }
     }
