@@ -186,12 +186,12 @@ GpuStream& gpuStreamOf(Stream& s)
 
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops);
 
-/** @brief Bytes of freed shared memory a device keeps for reuse: OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT,
-128 MiB by default, 0 to free every block at once. */
+/** @brief OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT, the bytes of freed shared memory a device keeps for reuse
+(0 frees every block at once), or SharedPool::AUTO when it is not set. */
 size_t sharedPoolLimit()
 {
     static const size_t limit = utils::getConfigurationParameterSizeT("OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT",
-                                                                      (size_t)1 << 27);
+                                                                      detail::SharedPool::AUTO);
     return limit;
 }
 
@@ -406,17 +406,21 @@ private:
         return r;
     }
 
-    /** @brief Keeps the freed shared block @p handle for reuse, then trims the kept blocks to
-    sharedPoolLimit(). A block larger than the limit is freed at once. */
+    /** @brief Keeps the freed shared block @p handle for reuse, then trims the kept blocks to the pool's
+    limit: room for two of the largest blocks, so that a buffer and its result are reused even above
+    128 MiB, up to a quarter of the device's memory as with device memory pools. A block larger than
+    the limit is freed at once. */
     CV_GPU(Error_t) releaseShared(GpuDevice& d, void* handle)
     {
         void* immediate = 0;
+        size_t limit = 0;
         {
             std::lock_guard<std::mutex> lock(d.sharedMutex);
-            immediate = d.sharedPool.release(handle, sharedPoolLimit());
+            limit = d.sharedPool.limit(sharedPoolLimit(), d.prop.totalGlobalMem / 4);
+            immediate = d.sharedPool.release(handle, limit);
         }
         const CV_GPU(Error_t) freed = immediate ? CV_GPU_HOST_FREE(immediate) : CV_GPU(Success);
-        const CV_GPU(Error_t) trimmed = trimShared(d, sharedPoolLimit());
+        const CV_GPU(Error_t) trimmed = trimShared(d, limit);
         return freed != CV_GPU(Success) ? freed : trimmed;
     }
 

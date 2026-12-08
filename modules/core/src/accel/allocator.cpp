@@ -83,6 +83,69 @@ void copyPastCaches(uchar* dst, const uchar* src, size_t n)
 #endif
 }
 
+// copyRows() in stripes: one stripe is STRIPE bytes of a single row, or rows of about that many bytes
+class CopyStripes CV_FINAL : public ParallelLoopBody
+{
+public:
+    enum { STRIPE = 256 << 10 };
+    CopyStripes(uchar* dst, size_t dstPitch, const uchar* src, size_t srcPitch, size_t width, size_t rows,
+                bool pastCaches)
+        : dst_(dst), src_(src), dp_(dstPitch), sp_(srcPitch), width_(width), rows_(rows), pastCaches_(pastCaches),
+          rowsPerStripe_(std::max((size_t)1, (size_t)STRIPE / width)) {}
+    int stripes() const
+    {
+        return (int)(rows_ == 1 ? (width_ + STRIPE - 1) / STRIPE : (rows_ + rowsPerStripe_ - 1) / rowsPerStripe_);
+    }
+    void operator()(const Range& r) const CV_OVERRIDE
+    {
+        if (rows_ == 1)
+        {
+            const size_t begin = (size_t)r.start * STRIPE, end = std::min(width_, (size_t)r.end * STRIPE);
+            copy(dst_ + begin, src_ + begin, end - begin);
+        }
+        else
+        {
+            const size_t end = std::min(rows_, (size_t)r.end * rowsPerStripe_);
+            for (size_t y = (size_t)r.start * rowsPerStripe_; y < end; y++)
+                copy(dst_ + y * dp_, src_ + y * sp_, width_);
+        }
+#if CV_SSE2
+        if (pastCaches_)
+            _mm_sfence();   // this thread's streaming stores land before the caller goes on
+#endif
+    }
+private:
+    void copy(uchar* dst, const uchar* src, size_t n) const
+    {
+        if (pastCaches_)
+            copyPastCaches(dst, src, n);
+        else
+            memcpy(dst, src, n);
+    }
+    uchar* dst_;
+    const uchar* src_;
+    size_t dp_, sp_, width_, rows_;
+    bool pastCaches_;
+    size_t rowsPerStripe_;
+};
+
+/* Copies @p rows rows of @p width bytes, past the CPU caches when @p pastCaches, from 1 MiB on all threads:
+   one core moves a fraction of what the memory can. The caller fences once after its last streaming copy. */
+void copyRows(uchar* dst, size_t dstPitch, const uchar* src, size_t srcPitch, size_t width, size_t rows,
+              bool pastCaches)
+{
+    if (dstPitch == width && srcPitch == width)
+    {
+        width *= rows;  // contiguous: one span
+        rows = 1;
+    }
+    CopyStripes body(dst, dstPitch, src, srcPitch, width, rows, pastCaches);
+    if (width * rows >= ((size_t)1 << 20))
+        parallel_for_(Range(0, body.stripes()), body);
+    else
+        body(Range(0, body.stripes()));
+}
+
 /* GPU reads of lines the CPU caches are served from those caches, 2-3 times slower than from memory. The
    bytes the CPU wrote through Mat views since the last flush are flushed before the FLUSH_AT-th device access:
    data the device reads once or twice does not pay for a flush, data it reads more often is read at full
@@ -297,8 +360,7 @@ void BackendAllocator::download(UMatData* u, void* dst, int dims, const size_t s
             s.synchronize();
         forEachPlane(dims, sz, srcofs, srcstep, 0, dststep,
                      [&](size_t so, size_t dof, size_t sp, size_t dp, size_t w, size_t rows) {
-            for (size_t r = 0; r < rows; r++)
-                memcpy((uchar*)dst + dof + r * dp, u->data + so + r * sp, w);
+            copyRows((uchar*)dst + dof, dp, u->data + so, sp, w, rows, false);
         });
         return;
     }
@@ -326,11 +388,7 @@ void BackendAllocator::upload(UMatData* u, const void* src, int dims, const size
         const bool shared = !u->copyOnMap();
         forEachPlane(dims, sz, 0, srcstep, dstofs, dststep,
                      [&](size_t so, size_t dof, size_t sp, size_t dp, size_t w, size_t rows) {
-            for (size_t r = 0; r < rows; r++)
-                if (shared)
-                    copyPastCaches(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
-                else
-                    memcpy(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
+            copyRows(u->data + dof, dp, (const uchar*)src + so, sp, w, rows, shared);
         });
         if (shared)
             std::atomic_thread_fence(std::memory_order_seq_cst);   // the streaming stores land before later GPU work

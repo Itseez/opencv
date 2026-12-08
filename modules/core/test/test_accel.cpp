@@ -1193,6 +1193,24 @@ TEST_F(Core_Accel, shared_blocks_are_reused_and_trimmed)
     }
 }
 
+TEST_F(Core_Accel, shared_pool_keeps_two_of_the_largest_blocks)
+{
+    const size_t AUTO = accel::detail::SharedPool::AUTO, mib = (size_t)1 << 20, big = 127 * mib;
+    accel::detail::SharedPool pool;
+    EXPECT_EQ(128 * mib, pool.limit(AUTO, 1024 * mib));
+    int objects[2] = {};
+    pool.allocated(&objects[0], big);   // a 4K CV_32FC4 image and its flipped copy
+    pool.allocated(&objects[1], big);
+    const size_t limit = pool.limit(AUTO, 1024 * mib);
+    EXPECT_EQ(2 * big, limit);
+    EXPECT_EQ(128 * mib, pool.limit(AUTO, 64 * mib));  // the ceiling caps the growth, not the default
+    EXPECT_EQ(0u, pool.limit(0, 1024 * mib));         // a configured limit is used as it is
+    EXPECT_EQ(nullptr, pool.release(&objects[0], limit));
+    EXPECT_EQ(nullptr, pool.release(&objects[1], limit));
+    EXPECT_EQ(nullptr, pool.pop(limit));
+    EXPECT_EQ(2 * big, pool.reservedBytes());
+}
+
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 accel::Device gpuDevice(const std::string& backend)

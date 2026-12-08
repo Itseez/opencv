@@ -20,10 +20,16 @@ class SharedPool
     typedef std::multimap<size_t, Order::iterator> Sizes;
     struct Block { void* pointer; Sizes::iterator bySize; };
 public:
+    enum : size_t { AUTO = ~(size_t)0 };    // no limit configured
     SharedPool() = default;
     SharedPool(const SharedPool&) = delete;
     SharedPool& operator=(const SharedPool&) = delete;
-    void allocated(void* pointer, size_t capacity) { inUse_[pointer] = capacity; }
+    void allocated(void* pointer, size_t capacity) { inUse_[pointer] = capacity; largest_ = std::max(largest_, capacity); }
+    //! bytes to keep: @p configured if set, else 128 MiB or two of the largest blocks allocated, at most @p ceiling
+    size_t limit(size_t configured, size_t ceiling) const
+    {
+        return configured != AUTO ? configured : std::max((size_t)1 << 27, std::min(2 * largest_, ceiling));
+    }
     bool take(size_t size, void** pointer)
     {
         auto best = sizes_.lower_bound(size);
@@ -85,6 +91,7 @@ private:
     Order order_;
     Sizes sizes_;
     size_t bytes_ = 0;
+    size_t largest_ = 0;
 };
 
 }}}

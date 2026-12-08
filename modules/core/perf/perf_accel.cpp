@@ -79,6 +79,29 @@ PERF_TEST_P(Accel_Size_MatType, flip_round_trip, testing::Combine(testing::Value
     SANITY_CHECK_NOTHING();
 }
 
+// flip_round_trip through Mat views of device memory: nothing is copied where the device shares host
+// memory; on discrete GPUs releasing the write view uploads and the read view downloads
+PERF_TEST_P(Accel_Size_MatType, flip_zero_copy, testing::Combine(testing::Values(ACCEL_SIZES), testing::Values(ACCEL_TYPES)))
+{
+    const accel::Device d = gpu();
+    UMat src = onDevice(d, get<0>(GetParam()), get<1>(GetParam())), dst;
+    cv::flip(src, dst, 1);
+    accel::synchronize(d);
+    uchar k = 0;
+
+    TEST_CYCLE()
+    {
+        {
+            Mat w = src.getMat(ACCESS_WRITE);
+            w.ptr()[0] = k++;
+        }
+        cv::flip(src, dst, 1);
+        Mat r = dst.getMat(ACCESS_READ);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 typedef perf::TestBaseWithParam<tuple<Size, MatType, int> > Accel_Size_MatType_Reads;
 
 // the CPU changes device data through a Mat view, then the device reads it @p reads times

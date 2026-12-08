@@ -198,8 +198,6 @@ OCV_OPTION(WITH_CUDA "Include NVidia Cuda Runtime support" OFF
 OCV_OPTION(WITH_CUFFT "Include NVidia Cuda Fast Fourier Transform (FFT) library support" WITH_CUDA
   VISIBLE_IF WITH_CUDA
   VERIFY HAVE_CUFFT)
-OCV_OPTION(OPENCV_ACCEL_CUDA_JIT "Compile non-CPU HAL CUDA kernels at run time with NVRTC" OFF
-  VISIBLE_IF WITH_CUDA)
 OCV_OPTION(WITH_CUBLAS "Include NVidia Cuda Basic Linear Algebra Subprograms (BLAS) library support" WITH_CUDA
   VISIBLE_IF WITH_CUDA
   VERIFY HAVE_CUBLAS)
@@ -674,12 +672,17 @@ endif()
 
 # --- HIP/ROCm Support ---
 OCV_OPTION(WITH_HIP "Include AMD ROCm/HIP support" OFF)
-OCV_OPTION(OPENCV_ACCEL_HIP_JIT "Compile non-CPU HAL HIP kernels at run time with hiprtc" OFF
-  VISIBLE_IF WITH_HIP)
-if(WITH_HIP AND NOT OPENCV_ACCEL_HIP_JIT AND CMAKE_VERSION VERSION_LESS "3.21")
+OCV_OPTION(OPENCV_ACCEL_AOT "Compile non-CPU HAL GPU kernels ahead of time with nvcc/hipcc, not at run time with NVRTC/hiprtc" OFF
+  VISIBLE_IF WITH_CUDA OR WITH_HIP)
+if(WITH_HIP AND NOT OPENCV_ACCEL_AOT)
+  set(HAVE_ACCEL_HIP_JIT ON)
+else()
+  set(HAVE_ACCEL_HIP_JIT OFF)
+endif()
+if(WITH_HIP AND NOT HAVE_ACCEL_HIP_JIT AND CMAKE_VERSION VERSION_LESS "3.21")
   message(WARNING "HIP: CMake 3.21 or newer is required, found ${CMAKE_VERSION}. HIP support disabled.")
 elseif(WITH_HIP)
-  if(NOT OPENCV_ACCEL_HIP_JIT)
+  if(NOT HAVE_ACCEL_HIP_JIT)
     include(CheckLanguage)
     check_language(HIP)
     if(CMAKE_HIP_COMPILER)
@@ -1954,8 +1957,8 @@ if(WITH_HIP OR HAVE_HIP)
   if(HAVE_HIP)
     status("  AMD HIP:" ROCM_FOUND THEN "YES (ROCm ${ROCM_VERSION}, HIP ${hip_VERSION})"
                                    ELSE "YES (HIP ${hip_VERSION}, ROCm version unknown)")
-    status("    Non-CPU HAL HIP kernels:" OPENCV_ACCEL_HIP_JIT THEN "JIT" ELSE "AOT")
-    if(NOT OPENCV_ACCEL_HIP_JIT)
+    status("    Non-CPU HAL HIP kernels:" HAVE_ACCEL_HIP_JIT THEN "JIT" ELSE "AOT")
+    if(NOT HAVE_ACCEL_HIP_JIT)
       status("    AMD GPU arch:"         ${CMAKE_HIP_ARCHITECTURES})
     endif()
   else()
