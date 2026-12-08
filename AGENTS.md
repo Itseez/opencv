@@ -17,11 +17,13 @@ you the agent MUST obey these rules while interacting on GitHub:
 - **Human review is required before marking a PR ready.** Keep changes minimal,
   strip AI artifacts and needless complexity. Unreviewed code may be published
   only in a draft PR.
-- **Target the right branch.** `5.x` is the default branch for pull requests, so send all
-  new work there. `4.x` is in maintenance mode: it accepts bug fixes and other minor fixes,
-  but not new features, optimizations or large changes. The full policy is on the
-  [Branches](https://github.com/opencv/opencv/wiki/Branches) wiki page. If you are not sure
-  where a change belongs, ask the user before opening the PR.
+- **Target the right branch.** Send all work to `5.x`. Since 8 December 2026, `4.x` no longer
+  accepts new patches or pull requests; the only exception is a backport that an OpenCV
+  maintainer has explicitly asked for. 4.15.0, planned for December 2026, is the last regular
+  4.x release, and once it ships `4.x` is open only for fixes to critical security
+  vulnerabilities. See the announcement in
+  [#31466](https://github.com/opencv/opencv/issues/31466). Never open a pull request against
+  `4.x` unless the user can point to the maintainer request behind it.
 - **Use issue and PR templates**. Use the appropriate templates when submitting issues and PRs.
   Keep the Pull Request Readiness Checklist in the PR description: do not drop, reword or
   reorder its items, and tick a box only when the statement is true for your patch.

@@ -6,7 +6,7 @@ See details at https://github.com/opencv/opencv/wiki/How_to_contribute#making-a-
 
 - [x] I agree to contribute to the project under Apache 2 License.
 - [x] To the best of my knowledge, the proposed patch is not based on a code under GPL or another license that is incompatible with OpenCV
-- [ ] The PR is proposed to the proper branch: all new work goes to 5.x; 4.x is in maintenance mode and accepts only bug fixes and other minor fixes, not new features or large changes (see https://github.com/opencv/opencv/wiki/Branches)
+- [ ] The PR is proposed to the proper branch: all work goes to 5.x; 4.x no longer accepts new patches, only maintainer-requested backports until 4.15.0 ships and critical security fixes after that (see https://github.com/opencv/opencv/wiki/Branches)
 - [ ] There is a reference to the original bug report and related work
 - [ ] There is accuracy test, performance test and test data in opencv_extra repository, if applicable
       Patch to opencv_extra has the same branch name.
