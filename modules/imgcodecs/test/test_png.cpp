@@ -304,6 +304,56 @@ TEST(Imgcodecs_Png, decode_regression27744)
         }
     }
 }
+
+TEST(Imgcodecs_Png, decode_corrupted_apng_fdat_after_still_image)
+{
+    Animation anim;
+    anim.still_image = Mat(32, 32, CV_8UC4, Scalar(10, 20, 30, 255));
+    for (int i = 0; i < 2; i++)
+    {
+        Mat frame(32, 32, CV_8UC4, Scalar(i * 40, 80, 120, 255));
+        frame.at<Vec4b>(i, i) = Vec4b(255, 255, 255, 255);
+        anim.frames.push_back(frame);
+        anim.durations.push_back(30);
+    }
+
+    vector<uchar> buff;
+    ASSERT_TRUE(imencodeanimation(".png", anim, buff, { IMWRITE_PNG_COMPRESSION, 0 }));
+
+    // Locate the first fdAT chunk (appears after IDAT and the first fcTL).
+    const uchar fdAT[] = {'f', 'd', 'A', 'T'};
+    vector<uchar>::iterator it = std::search(buff.begin(), buff.end(), fdAT, fdAT + 4);
+    ASSERT_NE(it, buff.end()) << "fdAT chunk not found";
+
+    const size_t type_idx = static_cast<size_t>(std::distance(buff.begin(), it));
+    ASSERT_GE(type_idx, static_cast<size_t>(4));
+    const size_t chunk_len = pngChunkLength(buff, type_idx - 4);
+    // 4-byte sequence number + 2-byte zlib header + 5-byte stored block header + >=1 filter byte
+    ASSERT_GT(chunk_len, static_cast<size_t>(11));
+
+    // Corrupt row 0's adaptive filter byte inside the uncompressed fdAT zlib stream
+    // so libpng triggers png_error("bad adaptive filter value") / longjmp after
+    // processing_start() reinitialized m_png_ptr.
+    vector<uchar> corrupted = buff;
+    corrupted[type_idx + 4 + 11] = 0x7d;
+
+    Mat dst;
+    EXPECT_NO_THROW(dst = imdecode(corrupted, IMREAD_COLOR));
+    EXPECT_TRUE(dst.empty());
+
+    Animation decoded_anim;
+    EXPECT_NO_THROW(EXPECT_FALSE(imdecodeanimation(corrupted, decoded_anim)));
+
+    // Truncated fdAT chunk (payload smaller than the 4-byte sequence number) must fail cleanly.
+    vector<uchar> short_fdat(buff.begin(), buff.begin() + type_idx + 4);
+    short_fdat[type_idx - 4] = 0;
+    short_fdat[type_idx - 3] = 0;
+    short_fdat[type_idx - 2] = 0;
+    short_fdat[type_idx - 1] = 2;
+    short_fdat.insert(short_fdat.end(), {0, 0, 0, 0, 0, 0});
+    EXPECT_NO_THROW(dst = imdecode(short_fdat, IMREAD_COLOR));
+    EXPECT_TRUE(dst.empty());
+}
 #endif
 
 typedef testing::TestWithParam<string> Imgcodecs_Png_PngSuite;
