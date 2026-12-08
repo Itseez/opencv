@@ -2013,7 +2013,8 @@ TEST(Mat, setTo_multichannel_matrix_scalar)
     EXPECT_EQ(Vec3f(0.f, 0.f, 0.f), umatResult.at<Vec3f>(0, 1));
 
     UMat byteUmat;
-    Mat::zeros(byteDst.size(), byteDst.type()).copyTo(byteUmat);
+    Mat byteZeroMat = Mat::zeros(byteDst.size(), byteDst.type());
+    byteZeroMat.copyTo(byteUmat);
     byteUmat.setTo(byteScalar);
     Mat byteUmatResult = byteUmat.getMat(ACCESS_READ);
     EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 0));

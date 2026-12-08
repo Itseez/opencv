@@ -5511,9 +5511,9 @@ TEST(Core_Arithm, InRangeMultichannelMatrixBounds)
     const Mat lower(1, 1, CV_32FC3, &lowerValue);
     const Mat upper(1, 1, CV_32FC3, &upperValue);
     Mat dst;
-    inRange(src, lower, upper, dst);
+    cv::inRange(src, lower, upper, dst);
     const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
-    EXPECT_EQ(0, norm(dst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(dst, expected, cv::NORM_INF));
 }
 
 // https://github.com/opencv/opencv/issues/30153
