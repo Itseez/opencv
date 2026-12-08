@@ -53,7 +53,122 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 bool resizeNN2or4(const Mat& src, Mat& dst, int* x_ofs, const int* y_ofs, const Range& range);
 int vresizeLanczos4_32f16u(const float** src, ushort* dst, const float* beta, int width);
 
+// One dst row of an exact 2x INTER_LINEAR upscale of 8U: M is the nearer source row, F the other one.
+void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw, int cn);
+// Whether resizeLinear2xRow8u is faster here than the separable kernel for cn channels.
+bool useLinear2xUp8u(int cn);
+
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
+
+bool useLinear2xUp8u(int cn)
+{
+#if CV_SIMD
+#if CV_SSE2 && !CV_AVX2
+    // without AVX2, 3-channel rows are no faster than with the separable kernel
+    if (cn == 3)
+        return false;
+#endif
+    return cn <= 4;
+#else
+    CV_UNUSED(cn);
+    return false;
+#endif
+}
+
+// Same result as the fixed-point separable INTER_LINEAR: the horizontal pass gives 512*E for an even
+// column (E = p[k-1] + 3*p[k]) and 512*O for an odd one (O = 3*p[k] + p[k+1]), and the vertical
+// pass truncates each weighted row before the sum: ((F >> 2) + ((3*M) >> 2) + 2) >> 2.
+static inline void linear2xPixel(const uchar* F, const uchar* M, uchar* D, int k, int sw, int cn)
+{
+    const int l = std::max(k - 1, 0)*cn, c = k*cn, r = std::min(k + 1, sw - 1)*cn;
+    for (int i = 0; i < cn; i++)
+    {
+        const int Ef = F[l + i] + 3*F[c + i], Of = 3*F[c + i] + F[r + i];
+        const int Em = M[l + i] + 3*M[c + i], Om = 3*M[c + i] + M[r + i];
+        D[2*c + i] = (uchar)(((Ef >> 2) + ((3*Em) >> 2) + 2) >> 2);
+        D[2*c + cn + i] = (uchar)(((Of >> 2) + ((3*Om) >> 2) + 2) >> 2);
+    }
+}
+
+#if CV_SIMD
+// side + 3*mid
+static inline v_uint16 linear2xTap(const v_uint16& side, const v_uint16& mid)
+{
+    return v_add(v_add(side, mid), v_shl<1>(mid));
+}
+
+static inline v_uint16 linear2xMix(const v_uint16& f, const v_uint16& m)
+{
+    return v_shr<2>(v_add(v_add(v_shr<2>(f), v_shr<2>(v_add(m, v_shl<1>(m)))), vx_setall_u16(2)));
+}
+
+static inline v_uint8 linear2xMix(const v_uint8& fs, const v_uint8& fc, const v_uint8& ms, const v_uint8& mc)
+{
+    return v_pack(linear2xMix(linear2xTap(v_expand_low(fs), v_expand_low(fc)), linear2xTap(v_expand_low(ms), v_expand_low(mc))),
+                  linear2xMix(linear2xTap(v_expand_high(fs), v_expand_high(fc)), linear2xTap(v_expand_high(ms), v_expand_high(mc))));
+}
+
+// Pixels [1, sw - 1) of 1-, 2- or 4-byte pixels. The last block is moved back to end at pixel sw - 2.
+static int linear2xRowPacked(const uchar* F, const uchar* M, uchar* D, int sw, int cn)
+{
+    const int n = VTraits<v_uint8>::vlanes(), last = sw*cn - cn - n;
+    if (last < cn)
+        return 1;
+    for (int x = cn; ; x += n)
+    {
+        x = std::min(x, last);
+        const v_uint8 fc = vx_load(F + x), mc = vx_load(M + x);
+        const v_uint8 e = linear2xMix(vx_load(F + x - cn), fc, vx_load(M + x - cn), mc);
+        const v_uint8 o = linear2xMix(vx_load(F + x + cn), fc, vx_load(M + x + cn), mc);
+        if (cn == 1)
+            v_store_interleave(D + 2*x, e, o);
+        else if (cn == 2)
+            v_store_interleave((ushort*)(D + 2*x), v_reinterpret_as_u16(e), v_reinterpret_as_u16(o));
+        else
+            v_store_interleave((unsigned*)(D + 2*x), v_reinterpret_as_u32(e), v_reinterpret_as_u32(o));
+        if (x == last)
+            break;
+    }
+    return sw - 1;
+}
+
+static int linear2xRowC3(const uchar* F, const uchar* M, uchar* D, int sw)
+{
+    const int n = VTraits<v_uint8>::vlanes(), last = sw - 1 - n;
+    if (last < 1)
+        return 1;
+    for (int k = 1; ; k += n)
+    {
+        k = std::min(k, last);
+        v_uint8 f[3][3], m[3][3], lo[3], hi[3];
+        for (int s = 0; s < 3; s++)
+        {
+            v_load_deinterleave(F + (k - 1 + s)*3, f[s][0], f[s][1], f[s][2]);
+            v_load_deinterleave(M + (k - 1 + s)*3, m[s][0], m[s][1], m[s][2]);
+        }
+        for (int c = 0; c < 3; c++)
+            v_zip(linear2xMix(f[0][c], f[1][c], m[0][c], m[1][c]),
+                  linear2xMix(f[2][c], f[1][c], m[2][c], m[1][c]), lo[c], hi[c]);
+        v_store_interleave(D + 6*k, lo[0], lo[1], lo[2]);
+        v_store_interleave(D + 6*k + 3*n, hi[0], hi[1], hi[2]);
+        if (k == last)
+            break;
+    }
+    return sw - 1;
+}
+#endif
+
+void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw, int cn)
+{
+    int k = 1;
+#if CV_SIMD
+    k = cn == 3 ? linear2xRowC3(F, M, D, sw) : linear2xRowPacked(F, M, D, sw, cn);
+    vx_cleanup();
+#endif
+    linear2xPixel(F, M, D, 0, sw, cn);
+    for (; k < sw; k++)
+        linear2xPixel(F, M, D, k, sw, cn);
+}
 
 // Nearest neighbour is a pure gather, so only targets with a gather instruction get a vector path:
 // the 256- and 512-bit ones and RVV. On 128-bit targets the vector would be assembled from the

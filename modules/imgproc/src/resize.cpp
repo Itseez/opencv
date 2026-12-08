@@ -3443,6 +3443,33 @@ protected:
     }
 };
 
+static void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw, int cn)
+{
+    CV_CPU_DISPATCH(resizeLinear2xRow8u, (F, M, D, sw, cn), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static bool useLinear2xUp8u(int cn)
+{
+    CV_CPU_DISPATCH(useLinear2xUp8u, (cn), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+// INTER_LINEAR 8U at exactly 2x on both axes under PIXEL_CENTER, with the separable kernel's result.
+class Linear2xUp8uKernel CV_FINAL : public ResizeKernel
+{
+public:
+    Linear2xUp8uKernel(int _type, Size _ssize, Size _dsize) : ResizeKernel(_type, _ssize, _dsize, 2) {}
+
+protected:
+    void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
+    {
+        for( int y = rows.start; y < rows.end; y++ )
+        {
+            const int sy = y >> 1, fy = (y & 1) ? std::min(sy + 1, src.rows - 1) : std::max(sy - 1, 0);
+            resizeLinear2xRow8u(src.ptr(fy), src.ptr(sy), dst.ptr(y), src.cols, src.channels());
+        }
+    }
+};
+
 // INTER_NEAREST in every coordinate mode: a source byte offset per output column and a source
 // row per output row.
 class NearestKernel CV_FINAL : public ResizeKernel
@@ -3924,6 +3951,11 @@ ResizeKernel* createResizeKernel(KernelSlot& slot, int type, Size ssize, size_t 
             return create(slot, type, ssize, dsize, inv_scale_x, inv_scale_y);
         }
     }
+
+    if (interpolation == INTER_LINEAR && depth == CV_8U && classicCoord && inv_scale_x == 2 && inv_scale_y == 2 &&
+        (int64)dsize.width == (int64)ssize.width*2 && (int64)dsize.height == (int64)ssize.height*2 &&
+        (int64)dsize.width*cn*2 <= INT_MAX && useLinear2xUp8u(cn))
+        return slot.emplace<Linear2xUp8uKernel>(type, ssize, dsize);
 
     if (interpolation == INTER_NEAREST)
         return slot.emplace<NearestKernel>(type, ssize, dsize, inv_scale_x, inv_scale_y,

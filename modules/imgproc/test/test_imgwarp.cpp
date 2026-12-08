@@ -937,6 +937,59 @@ TEST(Resize, nearest_regression_15075)
     EXPECT_EQ(C, cvtest::norm(dst, NORM_L1)) << src.size;
 }
 
+// Fixed-point INTER_LINEAR taps of a 2x upscale: sources s0, s1 with 11-bit weights a0, a1
+static void linear2xUpTaps(int len, bool zeroBorderFrac, std::vector<Vec4i>& taps)
+{
+    taps.resize(len*2);
+    for (int d = 0; d < len*2; d++)
+    {
+        float f = (d + 0.5f)*0.5f - 0.5f;
+        int s = cvFloor(f);
+        f -= s;
+        if (zeroBorderFrac && (s < 0 || s >= len - 1))
+            f = 0;
+        const int s0 = std::min(std::max(s, 0), len - 1), s1 = std::min(std::max(s + 1, 0), len - 1);
+        taps[d] = Vec4i(s0, s1, saturate_cast<short>((1.f - f)*2048), saturate_cast<short>(f*2048));
+    }
+}
+
+TEST(Resize, Linear_2x_up_8u)
+{
+    const Size sizes[] = {Size(1, 1), Size(2, 3), Size(17, 5), Size(33, 4), Size(100, 7), Size(257, 3)};
+    RNG& rng = theRNG();
+    for (int cn = 1; cn <= 4; cn++)
+        for (const Size& sz : sizes)
+        {
+            SCOPED_TRACE(cv::format("cn=%d %dx%d", cn, sz.width, sz.height));
+            Mat storage(sz.height + 2, sz.width + 3, CV_8UC(cn));
+            Mat src = storage(Rect(1, 1, sz.width, sz.height));
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+
+            std::vector<Vec4i> tx, ty;
+            linear2xUpTaps(sz.width, true, tx);
+            linear2xUpTaps(sz.height, false, ty);
+            Mat expected(sz.height*2, sz.width*2, CV_8UC(cn));
+            for (int y = 0; y < expected.rows; y++)
+                for (int x = 0; x < expected.cols; x++)
+                    for (int c = 0; c < cn; c++)
+                    {
+                        int h[2];
+                        for (int k = 0; k < 2; k++)
+                        {
+                            const uchar* S = src.ptr<uchar>(ty[y][k]);
+                            h[k] = S[tx[x][0]*cn + c]*tx[x][2] + S[tx[x][1]*cn + c]*tx[x][3];
+                        }
+                        expected.ptr<uchar>(y)[x*cn + c] =
+                            saturate_cast<uchar>((((ty[y][2]*(h[0] >> 4)) >> 16) + ((ty[y][3]*(h[1] >> 4)) >> 16) + 2) >> 2);
+                    }
+
+            // A batch of one skips the HAL, which may round differently.
+            std::vector<Mat> srcs(1, src), dsts;
+            resize(srcs, dsts, Size(), 2, 2, INTER_LINEAR);
+            EXPECT_EQ(0, cvtest::norm(dsts[0], expected, NORM_INF));
+        }
+}
+
 // Horizontal upscaling of 8UC1 (fx > 1) exercises the carotene NEON path
 // (downsample_bilinear_8uc1, wr < 1) on ARM. The leftmost output column used
 // to extrapolate because the negative sample coordinate produced an
