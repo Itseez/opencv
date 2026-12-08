@@ -16,9 +16,19 @@ CV__DNN_INLINE_NS_BEGIN
 
 namespace {
 
-// CreateFileW rather than CreateFileA, so a model under a non-ASCII path still maps.
-bool widenPath(const std::string& path, std::wstring& wide, UINT codepage)
+// The code page the narrow file APIs decode a path with, i.e. the one a std::ifstream over an
+// external weight file opens through on the copy path. Every path in this file is converted
+// through it, so the name canonicalPath() resolves and the containment check accepts is the
+// name the mapping then opens.
+UINT fileApiCodePage()
 {
+    return AreFileApisANSI() ? GetACP() : GetOEMCP();
+}
+
+// CreateFileW rather than CreateFileA, so a model under a non-ASCII path still maps.
+bool widenPath(const std::string& path, std::wstring& wide)
+{
+    const UINT codepage = fileApiCodePage();
     const int len = MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS,
                                         path.c_str(), (int)path.size(), NULL, 0);
     if (len <= 0)
@@ -29,18 +39,12 @@ bool widenPath(const std::string& path, std::wstring& wide, UINT codepage)
     return true;
 }
 
-// The code page the narrow file APIs decode a path with, i.e. the one a std::ifstream over an
-// external weight file opens through on the copy path.
-UINT fileApiCodePage()
-{
-    return AreFileApisANSI() ? GetACP() : GetOEMCP();
-}
-
-// Back to the encoding 'codepage' names, and only when widening the result reproduces what came
+// Back to the encoding the file APIs use, and only when widening the result reproduces what came
 // in: a character the code page cannot hold is otherwise replaced by a best fit or a default,
 // and the path handed back would then name a different file than the one that was resolved.
-bool narrowPath(const std::wstring& wide, std::string& path, UINT codepage)
+bool narrowPath(const std::wstring& wide, std::string& path)
 {
+    const UINT codepage = fileApiCodePage();
     const int len = WideCharToMultiByte(codepage, 0, wide.c_str(), (int)wide.size(),
                                         NULL, 0, NULL, NULL);
     if (len <= 0)
@@ -48,7 +52,7 @@ bool narrowPath(const std::wstring& wide, std::string& path, UINT codepage)
     path.assign((size_t)len, '\0');
     WideCharToMultiByte(codepage, 0, wide.c_str(), (int)wide.size(), &path[0], len, NULL, NULL);
     std::wstring back;
-    return widenPath(path, back, codepage) && back == wide;
+    return widenPath(path, back) && back == wide;
 }
 
 }
@@ -59,9 +63,8 @@ bool narrowPath(const std::wstring& wide, std::string& path, UINT codepage)
 // landed on, which is what realpath() reports on POSIX.
 bool canonicalPath(const std::string& path, std::string& result)
 {
-    const UINT codepage = fileApiCodePage();
     std::wstring wide;
-    if (!widenPath(path, wide, codepage))
+    if (!widenPath(path, wide))
         return false;
 
     // No access requested: the handle is only asked for its name. FILE_FLAG_BACKUP_SEMANTICS so
@@ -91,7 +94,7 @@ bool canonicalPath(const std::string& path, std::string& result)
         real = L"\\\\" + real.substr(8);
     else if (real.compare(0, 4, L"\\\\?\\") == 0)
         real = real.substr(4);
-    return narrowPath(real, result, codepage);
+    return narrowPath(real, result);
 }
 
 // Windows wants the allocation granularity, not its page size: a view must start on a
@@ -106,7 +109,7 @@ size_t mappingGranularity()
 Ptr<MappedSource> MappedSource::open(const std::string& path)
 {
     std::wstring widePath;
-    if (!widenPath(path, widePath, CP_UTF8))
+    if (!widenPath(path, widePath))
         return Ptr<MappedSource>();
 
     HANDLE f = CreateFileW(widePath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -133,7 +136,7 @@ Ptr<MappedFile> MappedFile::open(const Ptr<MappedSource>& src, size_t offset, si
         return Ptr<MappedFile>();
 
     std::wstring widePath;
-    if (!widenPath(src->path_, widePath, CP_UTF8))
+    if (!widenPath(src->path_, widePath))
         return Ptr<MappedFile>();
 
     HANDLE f = CreateFileW(widePath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,

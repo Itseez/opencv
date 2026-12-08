@@ -4271,35 +4271,68 @@ static void expectExternalDataRejected(const std::function<void()>& load, const 
 // that directory as given, so "../x" or a symlinked component read files outside it, and an
 // in-memory model or a single tensor file read against the process directory, which Identity
 // then returned from forward().
-TEST(Test_ONNX_importer, external_data_outside_model_dir)
+class Test_ONNX_external_data : public ::testing::Test
 {
-    if (ortEngineForced())
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+protected:
+    // A model directory holding its weights in "data/w.bin", with a file one level above it
+    // that no location is allowed to reach.
+    virtual void SetUp() CV_OVERRIDE
+    {
+        if (ortEngineForced())
+            applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
-    const std::string root = cv::tempfile("onnx_external_data");
-    const std::string modelDir = utils::fs::join(root, "model");
-    ASSERT_TRUE(utils::fs::createDirectories(utils::fs::join(modelDir, "data")));
+        root = cv::tempfile("onnx_external_data");
+        modelDir = utils::fs::join(root, "model");
+        ASSERT_TRUE(utils::fs::createDirectories(utils::fs::join(modelDir, "data")));
+        secretPath = utils::fs::join(root, "secret.bin");
+        escapePath = utils::fs::join(modelDir, "escape.onnx");
+        escapeTensorPath = utils::fs::join(modelDir, "escape.pb");
+        writeTestFile(secretPath, secret);
+        writeTestFile(utils::fs::join(modelDir, "data/w.bin"), weights);
+    }
+
+    // Runs even when an assertion left SetUp() or a test body early, so no temporary tree and
+    // no link out of it survives the run.
+    virtual void TearDown() CV_OVERRIDE
+    {
+        if (root.empty())
+            return;
+#ifndef _WIN32
+        // remove_all() would follow a link that leaves the model directory, so unlink first.
+        remove(utils::fs::join(modelDir, "w.bin").c_str());
+        remove(utils::fs::join(modelDir, "up").c_str());
+#endif
+        utils::fs::remove_all(root);
+    }
+
     const std::string secret = "not part of the model";
-    const std::string secretPath = utils::fs::join(root, "secret.bin");
-    writeTestFile(secretPath, secret);
-    writeTestFile(utils::fs::join(modelDir, "data/w.bin"), "weights");
+    const std::string weights = "weights";
+    std::string root, modelDir, secretPath, escapePath, escapeTensorPath;
+};
 
-    // A location below the model directory still loads.
+// A location below the model directory still loads.
+TEST_F(Test_ONNX_external_data, sibling_location_loads)
+{
     const std::string okPath = utils::fs::join(modelDir, "ok.onnx");
-    writeTestFile(okPath, externalDataModel("data/w.bin", 7));
+    writeTestFile(okPath, externalDataModel("data/w.bin", weights.size()));
     Net net = readNetFromONNX(okPath);
     ASSERT_FALSE(net.empty());
     Mat out = net.forward();
-    EXPECT_EQ("weights", std::string(out.ptr<char>(), out.total()));
+    EXPECT_EQ(weights, std::string(out.ptr<char>(), out.total()));
+}
 
-    // A single tensor file resolves its location against its own directory, not the process one.
+// A single tensor file resolves its location against its own directory, not the process one.
+TEST_F(Test_ONNX_external_data, tensor_file_sibling_location_loads)
+{
     const std::string okTensorPath = utils::fs::join(modelDir, "ok.pb");
-    writeTestFile(okTensorPath, externalTensorProto("data/w.bin", 7));
+    writeTestFile(okTensorPath, externalTensorProto("data/w.bin", weights.size()));
     const Mat w = readTensorFromONNX(okTensorPath);
-    EXPECT_EQ("weights", std::string(w.ptr<char>(), w.total()));
+    EXPECT_EQ(weights, std::string(w.ptr<char>(), w.total()));
+}
 
-    const std::string escapePath = utils::fs::join(modelDir, "escape.onnx");
-    const std::string escapeTensorPath = utils::fs::join(modelDir, "escape.pb");
+// A rooted location, or one that climbs out with "..", names a file outside the model directory.
+TEST_F(Test_ONNX_external_data, escaping_location_rejected)
+{
     const std::string escapes[] = { "../secret.bin", "data/../../secret.bin", secretPath };
     for (const std::string& location : escapes)
     {
@@ -4312,15 +4345,21 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
         expectExternalDataRejected([&] { readTensorFromONNX(escapeTensorPath); },
                                    "must be a relative path inside the model directory");
     }
+}
 
-    // A location that does not exist cannot be checked for containment, so it is rejected at the
-    // check rather than left to fail at the open.
+// A location that does not exist cannot be checked for containment, so it is rejected at the
+// check rather than left to fail at the open.
+TEST_F(Test_ONNX_external_data, missing_location_rejected)
+{
     writeTestFile(escapePath, externalDataModel("missing.bin", secret.size()));
     expectExternalDataRejected([&] { readNetFromONNX(escapePath); },
                                "cannot be resolved to a canonical path");
+}
 
-    // An in-memory model has no directory to be relative to, so it carries no external data:
-    // a plain relative location would otherwise be read from the process directory.
+// An in-memory model has no directory to be relative to, so it carries no external data:
+// a plain relative location would otherwise be read from the process directory.
+TEST_F(Test_ONNX_external_data, buffer_location_rejected)
+{
     const std::string relatives[] = { "secret.bin", "data/w.bin", secretPath };
     for (const std::string& location : relatives)
     {
@@ -4329,14 +4368,15 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
         expectExternalDataRejected([&] { readNetFromONNX(buffer.data(), buffer.size()); },
                                    "cannot be resolved without the directory of the model");
     }
+}
 
 #ifndef _WIN32
-    // A symlink leaves the model directory with no ".." in the location at all: once as the
-    // final component of the path, once as a parent of it.
-    const std::string finalLink = utils::fs::join(modelDir, "w.bin");
-    const std::string parentLink = utils::fs::join(modelDir, "up");
-    ASSERT_EQ(0, symlink("../secret.bin", finalLink.c_str()));
-    ASSERT_EQ(0, symlink("..", parentLink.c_str()));
+// A symlink leaves the model directory with no ".." in the location at all: once as the final
+// component of the path, once as a parent of it. TearDown() drops both links.
+TEST_F(Test_ONNX_external_data, symlinked_location_rejected)
+{
+    ASSERT_EQ(0, symlink("../secret.bin", utils::fs::join(modelDir, "w.bin").c_str()));
+    ASSERT_EQ(0, symlink("..", utils::fs::join(modelDir, "up").c_str()));
     const std::string symlinked[] = { "w.bin", "up/secret.bin" };
     for (const std::string& location : symlinked)
     {
@@ -4346,11 +4386,7 @@ TEST(Test_ONNX_importer, external_data_outside_model_dir)
             expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
                                        "outside the model directory");
     }
-    // remove_all() would follow 'up' back out of the model directory.
-    EXPECT_EQ(0, remove(parentLink.c_str()));
-    EXPECT_EQ(0, remove(finalLink.c_str()));
+}
 #endif
 
-    utils::fs::remove_all(root);
-}
 }} // namespace

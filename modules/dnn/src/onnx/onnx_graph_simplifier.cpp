@@ -1989,8 +1989,19 @@ static std::string resolveExternalDataPath(const std::string& base_path,
 // A bare filename sits in the current directory, which is then that directory.
 std::string getExternalDataBasePath(const std::string& model_path)
 {
-    const std::string parent = utils::fs::getParent(model_path);
-    return parent.empty() ? std::string(".") : parent;
+    const size_t sep = model_path.find_last_of("/\\");
+    if (sep == std::string::npos)
+        return std::string(".");
+    // A root directory is the separator itself, so it has to be kept: dropping it leaves "" for
+    // a model at "/", and the drive-relative "C:" for one at a Windows drive root, each of which
+    // names the process directory rather than the root the model actually sits in.
+    if (sep == 0)
+        return model_path.substr(0, 1);
+#ifdef _WIN32
+    if (sep == 2 && model_path[1] == ':')
+        return model_path.substr(0, 3);
+#endif
+    return model_path.substr(0, sep);
 }
 
 // Resolves an external tensor's file path, byte offset and declared length. `length` is
