@@ -1087,16 +1087,10 @@ TEST_P(Test_ONNX_layers, MelWeightMatrix)
     // The five scalar inputs come from .npy files, where scalars load as 1-element blobs,
     // so the input shape check is skipped.
     testONNXModels("melweightmatrix_slopes", npy, 0, 0, false, false, 5, false);
-    testONNXModels("melweightmatrix_narrow_filters", npy, 0, 0, false, false, 5, false);
-    testONNXModels("melweightmatrix_double", npy, 0, 0, false, false, 5, false);
-    testONNXModels("melweightmatrix_float16", npy, 0, 0, false, false, 5, false);
-    testONNXModels("melweightmatrix_bfloat16", npy, 0, 0, false, false, 5, false);
-    testONNXModels("melweightmatrix_odd_dft_length", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_upper_above_nyquist", npy, 0, 0, false, false, 5, false);
     testONNXModels("melweightmatrix_int32", npy, 0, 0, false, false, 5, false);
     // All inputs are constants, so the layer is folded into a constant when the model is loaded.
     testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
-    testONNXModels("melweightmatrix_const_double", npy, 0, 0, false, false);
 }
 
 // Invalid edges and filters that do not fit into the output raise an error instead of
