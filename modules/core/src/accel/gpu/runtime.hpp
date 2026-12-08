@@ -26,8 +26,8 @@
 #  define CV_GPU_ATTR_MEMORY_POOLS hipDeviceAttributeMemoryPoolsSupported
 #  define CV_GPU_HOST_ALLOC hipHostMalloc
 #  define CV_GPU_HOST_FREE hipHostFree
-// coarse-grained: on fine-grained memory every GPU access snoops the CPU caches
-#  define CV_GPU_HOST_ALLOC_SHARED (hipHostMallocMapped | hipHostMallocPortable | hipHostMallocNonCoherent)
+#  define CV_GPU_HOST_ALLOC_PORTABLE hipHostMallocPortable
+#  define CV_GPU_HOST_ALLOC_MAPPED hipHostMallocMapped
 typedef hipDeviceProp_t cvGpuDeviceProp;
 typedef hipDeviceAttribute_t cvGpuDeviceAttr;
 #else
@@ -46,7 +46,8 @@ typedef hipDeviceAttribute_t cvGpuDeviceAttr;
 #  define CV_GPU_ATTR_MEMORY_POOLS cudaDevAttrMemoryPoolsSupported
 #  define CV_GPU_HOST_ALLOC cudaHostAlloc
 #  define CV_GPU_HOST_FREE cudaFreeHost
-#  define CV_GPU_HOST_ALLOC_SHARED (cudaHostAllocMapped | cudaHostAllocPortable)
+#  define CV_GPU_HOST_ALLOC_PORTABLE cudaHostAllocPortable
+#  define CV_GPU_HOST_ALLOC_MAPPED cudaHostAllocMapped
 typedef cudaDeviceProp cvGpuDeviceProp;
 typedef cudaDeviceAttr cvGpuDeviceAttr;
 #endif

@@ -11,8 +11,6 @@
 #include "../umatrix.hpp"
 #include "accel_impl.hpp"
 
-#include <atomic>
-
 namespace cv { namespace accel { namespace detail {
 
 namespace {
@@ -21,142 +19,6 @@ inline Device::Impl* deviceOf(const UMatData* u)
 {
     return static_cast<Device::Impl*>(u->allocatorContext.get());
 }
-
-#if CV_SSE2
-//! writes back and drops the lines of [@p begin, @p end) from the CPU caches, without a fence
-inline void flushLines(const uchar* begin, const uchar* end)
-{
-    for (const uchar* q = (const uchar*)((size_t)begin & ~(size_t)63); q < end; q += 64)
-        _mm_clflush(q);
-}
-
-// flushLines() in stripes: lines that several cores cache go about twice as fast
-class FlushStripes CV_FINAL : public ParallelLoopBody
-{
-public:
-    FlushStripes(const uchar* p, size_t n, size_t stripe) : p_(p), n_(n), stripe_(stripe) {}
-    void operator()(const Range& r) const CV_OVERRIDE
-    {
-        flushLines(p_ + std::min(n_, (size_t)r.start * stripe_), p_ + std::min(n_, (size_t)r.end * stripe_));
-        _mm_mfence();
-    }
-private:
-    const uchar* p_;
-    size_t n_, stripe_;
-};
-#endif
-
-//! drops @p n bytes at @p p from the CPU caches; nothing where there is no instruction for it
-void flushCpuCaches(const uchar* p, size_t n)
-{
-#if CV_SSE2
-    const int stripes = n >= ((size_t)1 << 20) ? 8 : 1;
-    const size_t stripe = ((n + stripes - 1) / stripes + 63) & ~(size_t)63;
-    parallel_for_(Range(0, (int)((n + stripe - 1) / stripe)), FlushStripes(p, n, stripe), stripes);
-#else
-    CV_UNUSED(p); CV_UNUSED(n);
-#endif
-}
-
-/* Copies @p n bytes into shared memory with stores that bypass the CPU caches, which is also faster than
-   memcpy, and drops the few lines written through the caches (the unaligned head and tail). The caller
-   fences once after its last copy. */
-void copyPastCaches(uchar* dst, const uchar* src, size_t n)
-{
-    size_t head = n, tail = n;      // [0, head) and [tail, n) go through the caches
-#if CV_SIMD && CV_SSE2
-    if (n >= 256)
-    {
-        const size_t V = (size_t)VTraits<v_uint8>::vlanes();
-        head = std::min(n, (V - (size_t)dst % V) % V);
-        tail = head + (n - head) / V * V;
-        for (size_t i = head; i < tail; i += V)
-            v_store_aligned_nocache(dst + i, vx_load(src + i));
-        vx_cleanup();
-    }
-#endif
-    memcpy(dst, src, head);
-    memcpy(dst + tail, src + tail, n - tail);
-#if CV_SSE2
-    flushLines(dst, dst + head);
-    flushLines(dst + tail, dst + n);
-#endif
-}
-
-// copyRows() in stripes: one stripe is STRIPE bytes of a single row, or rows of about that many bytes
-class CopyStripes CV_FINAL : public ParallelLoopBody
-{
-public:
-    enum { STRIPE = 256 << 10 };
-    CopyStripes(uchar* dst, size_t dstPitch, const uchar* src, size_t srcPitch, size_t width, size_t rows,
-                bool pastCaches)
-        : dst_(dst), src_(src), dp_(dstPitch), sp_(srcPitch), width_(width), rows_(rows), pastCaches_(pastCaches),
-          rowsPerStripe_(std::max((size_t)1, (size_t)STRIPE / width)) {}
-    int stripes() const
-    {
-        return (int)(rows_ == 1 ? (width_ + STRIPE - 1) / STRIPE : (rows_ + rowsPerStripe_ - 1) / rowsPerStripe_);
-    }
-    void operator()(const Range& r) const CV_OVERRIDE
-    {
-        if (rows_ == 1)
-        {
-            const size_t begin = (size_t)r.start * STRIPE, end = std::min(width_, (size_t)r.end * STRIPE);
-            copy(dst_ + begin, src_ + begin, end - begin);
-        }
-        else
-        {
-            const size_t end = std::min(rows_, (size_t)r.end * rowsPerStripe_);
-            for (size_t y = (size_t)r.start * rowsPerStripe_; y < end; y++)
-                copy(dst_ + y * dp_, src_ + y * sp_, width_);
-        }
-#if CV_SSE2
-        if (pastCaches_)
-            _mm_sfence();   // this thread's streaming stores land before the caller goes on
-#endif
-    }
-private:
-    void copy(uchar* dst, const uchar* src, size_t n) const
-    {
-        if (pastCaches_)
-            copyPastCaches(dst, src, n);
-        else
-            memcpy(dst, src, n);
-    }
-    uchar* dst_;
-    const uchar* src_;
-    size_t dp_, sp_, width_, rows_;
-    bool pastCaches_;
-    size_t rowsPerStripe_;
-};
-
-/* Copies @p rows rows of @p width bytes, past the CPU caches when @p pastCaches, from 1 MiB on all threads:
-   one core moves a fraction of what the memory can. The caller fences once after its last streaming copy. */
-void copyRows(uchar* dst, size_t dstPitch, const uchar* src, size_t srcPitch, size_t width, size_t rows,
-              bool pastCaches)
-{
-    if (dstPitch == width && srcPitch == width)
-    {
-        width *= rows;  // contiguous: one span
-        rows = 1;
-    }
-    CopyStripes body(dst, dstPitch, src, srcPitch, width, rows, pastCaches);
-    if (width * rows >= ((size_t)1 << 20))
-        parallel_for_(Range(0, body.stripes()), body);
-    else
-        body(Range(0, body.stripes()));
-}
-
-/* GPU reads of lines the CPU caches are served from those caches, 2-3 times slower than from memory. The
-   bytes the CPU wrote through Mat views since the last flush are flushed before the FLUSH_AT-th device access:
-   data the device reads once or twice does not pay for a flush, data it reads more often is read at full
-   speed. The GPUs see the CPU caches, so this is only for speed. */
-enum { FLUSH_AT = 3 };
-
-struct CpuWrites
-{
-    size_t begin = 0, end = 0;  // bytes the CPU wrote, as one range
-    int deviceAccesses = 0;     // since the last CPU write
-};
 
 //! a header that keeps @p u alive, for Stream::retain()
 UMat holderOf(UMatData* u)
@@ -268,40 +130,10 @@ void BackendAllocator::deallocate(UMatData* u) const
     Device::Impl* dev = deviceOf(u);
     if (u->copyOnMap())
         fastFree(u->data);
-    delete static_cast<CpuWrites*>(u->userdata);
-    u->userdata = 0;
     dev->backend->deallocate(dev->index, u->handle);
     u->handle = 0;
     u->data = u->origdata = 0;
     delete u;
-}
-
-void cpuWillWrite(UMatData* u, size_t begin, size_t end)
-{
-    if (u->copyOnMap() || begin >= end)
-        return;
-    UMatDataAutoLock lock(u);
-    CpuWrites* w = static_cast<CpuWrites*>(u->userdata);
-    if (!w)
-        u->userdata = w = new CpuWrites();
-    if (w->begin < w->end)
-    {
-        begin = std::min(begin, w->begin);
-        end = std::max(end, w->end);
-    }
-    w->begin = begin;
-    w->end = std::min(end, u->size);
-    w->deviceAccesses = 0;
-}
-
-void beforeDeviceAccess(UMatData* u)
-{
-    UMatDataAutoLock lock(u);
-    CpuWrites* w = static_cast<CpuWrites*>(u->userdata);
-    if (!w || w->begin >= w->end || ++w->deviceAccesses < FLUSH_AT)
-        return;
-    flushCpuCaches(u->data + w->begin, w->end - w->begin);
-    w->begin = w->end = 0;
 }
 
 void BackendAllocator::map(UMatData* u, AccessFlag accessFlags) const
@@ -360,7 +192,8 @@ void BackendAllocator::download(UMatData* u, void* dst, int dims, const size_t s
             s.synchronize();
         forEachPlane(dims, sz, srcofs, srcstep, 0, dststep,
                      [&](size_t so, size_t dof, size_t sp, size_t dp, size_t w, size_t rows) {
-            copyRows((uchar*)dst + dof, dp, u->data + so, sp, w, rows, false);
+            for (size_t r = 0; r < rows; r++)
+                memcpy((uchar*)dst + dof + r * dp, u->data + so + r * sp, w);
         });
         return;
     }
@@ -385,14 +218,12 @@ void BackendAllocator::upload(UMatData* u, const void* src, int dims, const size
         // shared memory, or the host copy Mat views use; unmap() uploads it
         if (!u->copyOnMap())
             s.synchronize();
-        const bool shared = !u->copyOnMap();
         forEachPlane(dims, sz, 0, srcstep, dstofs, dststep,
                      [&](size_t so, size_t dof, size_t sp, size_t dp, size_t w, size_t rows) {
-            copyRows(u->data + dof, dp, (const uchar*)src + so, sp, w, rows, shared);
+            for (size_t r = 0; r < rows; r++)
+                memcpy(u->data + dof + r * dp, (const uchar*)src + so + r * sp, w);
         });
-        if (shared)
-            std::atomic_thread_fence(std::memory_order_seq_cst);   // the streaming stores land before later GPU work
-        else
+        if (u->copyOnMap())
             u->markDeviceCopyObsolete(true);
         return;
     }

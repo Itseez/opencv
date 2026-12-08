@@ -75,7 +75,6 @@ import cv2 # variables set after this may not have effect
 | OPENCV_LIBVA_RUNTIME | file path | | libva for VA interoperability utils |
 | OPENCV_ENABLE_MEMALIGN | bool | true (except static analysis, memory sanitizer, fuzzying, _WIN32?) | enable aligned memory allocations |
 | OPENCV_BUFFER_AREA_ALWAYS_SAFE | bool | false | enable safe mode for multi-buffer allocations (each buffer separately) |
-| OPENCV_ACCEL_SHARED_BUFFERPOOL_LIMIT | num | | bytes of freed memory a `cv::accel` device that shares host memory (integrated GPU) keeps for reuse, 0 to free at once; when not set, 128 MiB or two of the largest blocks, at most a quarter of the device's memory |
 | OPENCV_ACCEL_NVRTC_LIBRARY | path | | optional NVRTC library override, opened lazily for CUDA HAL JIT; failure selects CPU fallback |
 | OPENCV_ACCEL_HIPRTC_LIBRARY | path | | optional hiprtc library override, opened lazily for HIP HAL JIT; failure selects CPU fallback |
 | OPENCV_KMEANS_PARALLEL_GRANULARITY | num | 1000 | tune algorithm parallel work distribution parameter `parallel_for_(..., ..., ..., granularity)` |
