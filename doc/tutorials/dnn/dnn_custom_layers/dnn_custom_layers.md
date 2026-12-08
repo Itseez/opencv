@@ -145,7 +145,9 @@ Called once for every layer of this type when OpenCV creates it. `params` is a `
 with the layer's hyper-parameters from cv::dnn::LayerParams. For an ONNX model these are
 the attributes of the node. Keys are strings and values are `int`, `float` or `str`
 (a tuple of them if a parameter has several values). `blobs` is a sequence of numpy arrays
-with the layer's trained weights. It is empty if the layer has no weights.
+with the layer's trained weights. On 5.x, a tensor stored as an attribute of an ONNX node
+is passed in `blobs`, but weights stored as graph initializers are not, so `blobs` is
+often empty even when the layer has weights.
 
 - Run a layer `forward(self, inputs)`
 
@@ -154,10 +156,10 @@ one per output blob. Every output must have the same shape and data type as the 
 blob allocated by OpenCV (usually `numpy.float32`). By default, OpenCV allocates the
 output with the shape of the first input.
 
-@note With the new DNN engine the `getMemoryShapes` method of a Python class is not called,
-so the output shape cannot be changed from Python. Layers that have more inputs than
-outputs, for example a layer with two inputs and one output, currently fail when OpenCV
-allocates the outputs, before `forward` is called.
+@note On 5.x the `getMemoryShapes` method of a Python class is not called, so the output
+shape cannot be changed from Python. A Python layer with more inputs than outputs, for
+example a layer with two inputs and one output, fails when OpenCV allocates the outputs,
+before `forward` is called.
 
 - Register a new layer.
 
