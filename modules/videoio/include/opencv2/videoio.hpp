@@ -815,7 +815,8 @@ Here is how the class can be used:
 @include samples/cpp/snippets/videocapture_basic.cpp
 
 @anchor videocapture_open_params
-@par Opening parameters
+@details **Opening parameters**
+
 Properties passed in `params` to a constructor or to open() are handled during
 initialization. Support depends on the backend. An invalid or unsupported
 parameter can cause the capture to fail to open.
