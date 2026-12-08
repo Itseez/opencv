@@ -586,10 +586,10 @@ bool QRCodeEncoderImpl::encodeKanji(const std::string& input, vector<uint8_t>& o
     writeDecNumber(MODE_KANJI, MODE_BITS_NUM, output);
 
     int length_bits_num = 8;
-    if (version_level >= 10)
-        length_bits_num = 10;
-    else if (version_level >= 27)
+    if (version_level >= 27)
         length_bits_num = 12;
+    else if (version_level >= 10)
+        length_bits_num = 10;
 
     int str_len = int(input.length()) / 2;
     writeDecNumber(str_len, length_bits_num, output);
