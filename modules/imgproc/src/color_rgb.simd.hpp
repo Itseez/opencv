@@ -814,7 +814,7 @@ struct RGB2Gray<uchar>
                 _mm_storeu_si128((__m128i*)d, _mm512_cvtusepi32_epi8(y));
             };
             // Four independent 16-pixel groups (192 source bytes) per iteration.
-            for (; i + 64 <= n; i += 64)
+            for (; i <= n - 64; i += 64)
             {
                 const uchar* s = src + (size_t)i * 3;
                 _mm_prefetch(reinterpret_cast<const char*>(s + 192), _MM_HINT_T0);
@@ -829,7 +829,7 @@ struct RGB2Gray<uchar>
                 gray16(s2, dst + i + 32);
                 gray16(s3, dst + i + 48);
             }
-            for (; i + 16 <= n; i += 16)
+            for (; i <= n - 16; i += 16)
                 gray16(_mm512_maskz_loadu_epi8(m48, src + (size_t)i * 3), dst + i);
             // Overlapping tail: pixels [n-16, n) are recomputed and never written past n.
             if (i < n)
