@@ -84,6 +84,30 @@ inline uint8x8_t convertToGray(const uint16x8_t & v_r,
     return v_gray;
 }
 
+// The same conversion computed in 16-bit lanes. With C == 128 * (C >> 7) + (C & 127) for every coefficient:
+//   B*B2Y + G*G2Y + R*R2Y + SHIFT_DELTA == 128 * (128 + B*(B2Y >> 7) + G*(G2Y >> 7) + R*(R2Y >> 7)) + (B*(B2Y & 127) + G*(G2Y & 127) + R*(R2Y & 127))
+// and the gray value is (128 + B*(B2Y >> 7) + G*(G2Y >> 7) + R*(R2Y >> 7) + ((B*(B2Y & 127) + G*(G2Y & 127) + R*(R2Y & 127)) >> 7)) >> 8.
+// The conditions below keep every intermediate value within 16 bits (they hold for both coefficient sets).
+#define CAROTENE_GRAY16_VALID(b2y, g2y, r2y) \
+    (((b2y) & 127) + ((g2y) & 127) + ((r2y) & 127) <= 128 && ((b2y) >> 7) + ((g2y) >> 7) + ((r2y) >> 7) <= 255)
+static_assert(CAROTENE_GRAY16_VALID(B2Y_BT601, G2Y_BT601, R2Y_BT601), "16-bit gray conversion does not fit for BT.601");
+static_assert(CAROTENE_GRAY16_VALID(B2Y_BT709, G2Y_BT709, R2Y_BT709), "16-bit gray conversion does not fit for BT.709");
+
+inline uint16x8_t convertToGray16(const uint16x8_t & v_b, const uint16x8_t & v_g, const uint16x8_t & v_r,
+                                  const uint16x8_t & v_b2y_hi, const uint16x8_t & v_g2y_hi, const uint16x8_t & v_r2y_hi,
+                                  const uint16x8_t & v_b2y_lo, const uint16x8_t & v_g2y_lo, const uint16x8_t & v_r2y_lo)
+{
+    uint16x8_t v_hi = vmlaq_u16(vdupq_n_u16(SHIFT_DELTA >> 7), v_b, v_b2y_hi);
+    v_hi = vmlaq_u16(v_hi, v_g, v_g2y_hi);
+    v_hi = vmlaq_u16(v_hi, v_r, v_r2y_hi);
+
+    uint16x8_t v_lo = vmulq_u16(v_b, v_b2y_lo);
+    v_lo = vmlaq_u16(v_lo, v_g, v_g2y_lo);
+    v_lo = vmlaq_u16(v_lo, v_r, v_r2y_lo);
+
+    return vshrq_n_u16(vaddq_u16(v_hi, vshrq_n_u16(v_lo, 7)), 8);
+}
+
 } // namespace
 
 #endif
@@ -313,6 +337,16 @@ void bgr2gray(const Size2D &size, COLOR_SPACE color_space,
     size_t roiw16 = size.width >= 15 ? size.width - 15 : 0;
 #endif
     size_t roiw8 = size.width >= 7 ? size.width - 7 : 0;
+#if !(!defined(__aarch64__) && defined(__GNUC__) && __GNUC__ == 4 &&  __GNUC_MINOR__ < 7 && !defined(__clang__))
+    size_t roiw32 = size.width >= 31 ? size.width - 31 : 0;
+
+    uint16x8_t v_b2y_hi = vdupq_n_u16(B2Y >> 7),
+               v_g2y_hi = vdupq_n_u16(G2Y >> 7),
+               v_r2y_hi = vdupq_n_u16(R2Y >> 7),
+               v_b2y_lo = vdupq_n_u16(B2Y & 127),
+               v_g2y_lo = vdupq_n_u16(G2Y & 127),
+               v_r2y_lo = vdupq_n_u16(R2Y & 127);
+#endif
 
     for (size_t i = 0u; i < size.height; ++i)
     {
@@ -345,6 +379,33 @@ void bgr2gray(const Size2D &size, COLOR_SPACE color_space,
             );
         }
 #else
+        // 32 pixels per iteration with the 16-bit arithmetic (see convertToGray16)
+        for (; dj < roiw32; sj += 96, dj += 32)
+        {
+            uint8x16x3_t v_src0 = vld3q_u8(src + sj);
+            uint8x16x3_t v_src1 = vld3q_u8(src + sj + 48);
+
+            uint16x8_t v_gray0 = convertToGray16(vmovl_u8(vget_low_u8(v_src0.val[0])),
+                                                 vmovl_u8(vget_low_u8(v_src0.val[1])),
+                                                 vmovl_u8(vget_low_u8(v_src0.val[2])),
+                                                 v_b2y_hi, v_g2y_hi, v_r2y_hi, v_b2y_lo, v_g2y_lo, v_r2y_lo);
+            uint16x8_t v_gray1 = convertToGray16(vmovl_u8(vget_high_u8(v_src0.val[0])),
+                                                 vmovl_u8(vget_high_u8(v_src0.val[1])),
+                                                 vmovl_u8(vget_high_u8(v_src0.val[2])),
+                                                 v_b2y_hi, v_g2y_hi, v_r2y_hi, v_b2y_lo, v_g2y_lo, v_r2y_lo);
+            uint16x8_t v_gray2 = convertToGray16(vmovl_u8(vget_low_u8(v_src1.val[0])),
+                                                 vmovl_u8(vget_low_u8(v_src1.val[1])),
+                                                 vmovl_u8(vget_low_u8(v_src1.val[2])),
+                                                 v_b2y_hi, v_g2y_hi, v_r2y_hi, v_b2y_lo, v_g2y_lo, v_r2y_lo);
+            uint16x8_t v_gray3 = convertToGray16(vmovl_u8(vget_high_u8(v_src1.val[0])),
+                                                 vmovl_u8(vget_high_u8(v_src1.val[1])),
+                                                 vmovl_u8(vget_high_u8(v_src1.val[2])),
+                                                 v_b2y_hi, v_g2y_hi, v_r2y_hi, v_b2y_lo, v_g2y_lo, v_r2y_lo);
+
+            vst1q_u8(dst + dj, vcombine_u8(vmovn_u16(v_gray0), vmovn_u16(v_gray1)));
+            vst1q_u8(dst + dj + 16, vcombine_u8(vmovn_u16(v_gray2), vmovn_u16(v_gray3)));
+        }
+
         for (; dj < roiw16; sj += 48, dj += 16)
         {
             internal::prefetch(src + sj);
