@@ -797,13 +797,15 @@ template<int K, class VecOp>
 static void medianBlur_Joint2_SIMD(const typename VecOp::value_type* src, int sstep, typename VecOp::value_type* dst, int dstep, int width_cn, int height, int cn)
 {
     typedef typename VecOp::value_type T;
+    typedef typename VecOp::arg_type VT;
     const int R = K / 2;
     const int RING = K + 1;
+    const int MAX_NLANES = VTraits<VT>::max_nlanes;
     VecOp vop;
-    const int nlanes = VTraits<typename VecOp::arg_type>::vlanes();
+    const int nlanes = VTraits<VT>::vlanes();
     if (width_cn < nlanes || height < 2) return;
-    AutoBuffer<T, RING * K * (64 / sizeof(T))> ring_buf((size_t)(RING * K) * nlanes);
-    AutoBuffer<T, 128> pad_buf((size_t)nlanes + (size_t)cn * (2 * R));
+    AutoBuffer<T, RING * K * MAX_NLANES> ring_buf((size_t)(RING * K) * nlanes);
+    AutoBuffer<T, MAX_NLANES + 4 * (2 * R)> pad_buf((size_t)nlanes + (size_t)cn * (2 * R));
     T* ring[RING];
     for (int s = 0; s < RING; s++) ring[s] = ring_buf.data() + (size_t)s * K * nlanes;
     const int Y_TILE = 64;
@@ -1018,20 +1020,20 @@ medianBlur_SortNet( const Mat& _src, Mat& _dst, int m )
 
             for( j = 0; j < size.width; j++ )
             {
-                    WT p[25];
-                    int j1 = j >= cn ? j - cn : j;
-                    int j0 = j >= cn*2 ? j - cn*2 : j1;
-                    int j3 = j < size.width - cn ? j + cn : j;
-                    int j4 = j < size.width - cn*2 ? j + cn*2 : j3;
-                    for( k = 0; k < 5; k++ )
-                    {
-                        const T* rowk = row[k];
-                        p[k*5] = rowk[j0]; p[k*5+1] = rowk[j1];
-                        p[k*5+2] = rowk[j]; p[k*5+3] = rowk[j3];
-                        p[k*5+4] = rowk[j4];
-                    }
+                WT p[25];
+                int j1 = j >= cn ? j - cn : j;
+                int j0 = j >= cn*2 ? j - cn*2 : j1;
+                int j3 = j < size.width - cn ? j + cn : j;
+                int j4 = j < size.width - cn*2 ? j + cn*2 : j3;
+                for( k = 0; k < 5; k++ )
+                {
+                    const T* rowk = row[k];
+                    p[k*5] = rowk[j0]; p[k*5+1] = rowk[j1];
+                    p[k*5+2] = rowk[j]; p[k*5+3] = rowk[j3];
+                    p[k*5+4] = rowk[j4];
+                }
 
-                    dst[j] = (T)selectMedianScalar(p, 25);
+                dst[j] = (T)selectMedianScalar(p, 25);
             }
         }
     }

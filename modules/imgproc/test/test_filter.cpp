@@ -1122,25 +1122,29 @@ static void testMedianBlurZeroOne(int depth)
             ASSERT_EQ((T)(ones >= 5), dst.at<T>((m / 32) * 3 + 1, (m % 32) * 3 + 1)) << "3x3 mask=" << m;
         }
     }
-    // Exhaustive 5x5: all 6^5 = 7,776 row-sorted binary patterns (precondition-reduced Zero-One).
+    // Exhaustive 5x5: all 6^5 = 7,776 row-sorted binary patterns at both row parities
+    // so both row-pair branches of the 2-row SIMD kernel are tested on every pattern.
+    for (int y_pad = 0; y_pad < 2; ++y_pad)
     {
-        Mat src(72 * 5, 108 * 5, depth), dst;
+        Mat src(72 * 5 + y_pad, 108 * 5, depth, Scalar::all(0)), dst;
         for (int idx = 0; idx < 7776; ++idx)
             for (int dy = 0, t = idx; dy < 5; ++dy, t /= 6)
                 for (int dx = 0, c = t % 6; dx < 5; ++dx)
-                    src.at<T>((idx / 108) * 5 + dy, (idx % 108) * 5 + dx) = (T)(dx < c);
+                    src.at<T>(y_pad + (idx / 108) * 5 + dy, (idx % 108) * 5 + dx) = (T)(dx < c);
         medianBlur(src, dst, 5);
         for (int idx = 0; idx < 7776; ++idx)
         {
             int ones = 0;
             for (int dy = 0, t = idx; dy < 5; ++dy, t /= 6) ones += t % 6;
-            ASSERT_EQ((T)(ones >= 13), dst.at<T>((idx / 108) * 5 + 2, (idx % 108) * 5 + 2)) << "5x5 idx=" << idx;
+            ASSERT_EQ((T)(ones >= 13), dst.at<T>(y_pad + (idx / 108) * 5 + 2, (idx % 108) * 5 + 2))
+                << "5x5 y_pad=" << y_pad << " idx=" << idx;
         }
     }
-    // 7x7 binary boundary & edge patterns (critical 24 vs 25 ones threshold).
+    // 7x7 binary boundary & edge patterns (critical 24 vs 25 ones threshold) at both row parities.
+    for (int y_pad = 0; y_pad < 2; ++y_pad)
     {
         const int cols = 64, rows = 32, total = cols * rows;
-        Mat src(rows * 7, cols * 7, depth), dst;
+        Mat src(rows * 7 + y_pad, cols * 7, depth, Scalar::all(0)), dst;
         std::vector<T> expected(total);
         for (int idx = 0; idx < total; ++idx)
         {
@@ -1154,13 +1158,14 @@ static void testMedianBlurZeroOne(int depth)
             {
                 ones += c[r];
                 for (int dx = 0; dx < 7; ++dx)
-                    src.at<T>((idx / cols) * 7 + r, (idx % cols) * 7 + dx) = (T)(dx < c[r]);
+                    src.at<T>(y_pad + (idx / cols) * 7 + r, (idx % cols) * 7 + dx) = (T)(dx < c[r]);
             }
             expected[idx] = (T)(ones >= 25);
         }
         medianBlur(src, dst, 7);
         for (int idx = 0; idx < total; ++idx)
-            ASSERT_EQ(expected[idx], dst.at<T>((idx / cols) * 7 + 3, (idx % cols) * 7 + 3)) << "7x7 idx=" << idx;
+            ASSERT_EQ(expected[idx], dst.at<T>(y_pad + (idx / cols) * 7 + 3, (idx % cols) * 7 + 3))
+                << "7x7 y_pad=" << y_pad << " idx=" << idx;
     }
 }
 
