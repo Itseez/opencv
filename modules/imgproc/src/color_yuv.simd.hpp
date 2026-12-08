@@ -5,6 +5,15 @@
 #include "precomp.hpp"
 #include "opencv2/core/hal/intrin.hpp"
 
+// The SVE implementation of YUV420p -> RGB below is compiled in when this file is built with SVE
+// enabled (__ARM_FEATURE_SVE, e.g. -march=armv8.2-a+sve2); the generic implementation is used otherwise.
+#if defined(__ARM_FEATURE_SVE)
+#include <arm_sve.h>
+#define CV_YUV_SVE 1
+#else
+#define CV_YUV_SVE 0
+#endif
+
 namespace cv {
 namespace hal {
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
@@ -1385,6 +1394,139 @@ struct YUV420sp2RGB8Invoker : ParallelLoopBody
     }
 };
 
+#if CV_YUV_SVE
+// The chroma terms of n4 2x2 blocks (one lane per block) as in the scalar code:
+// ruv = 2^19 + CVR * (v - 128), guv = 2^19 + CVG * (v - 128) + CUG * (u - 128), buv = 2^19 + CUB * (u - 128),
+// computed from the zero-extended u and v as C * x + (2^19 - 128 * C).
+static inline void YUV420pChroma_SVE(svint32_t u, svint32_t v, svbool_t pg,
+                                    svint32_t cR, svint32_t cGv, svint32_t cGu, svint32_t cB,
+                                    svint32_t r0, svint32_t g0, svint32_t b0,
+                                    svint32_t& ruv, svint32_t& guv, svint32_t& buv)
+{
+    ruv = svmla_s32_x(pg, r0, v, cR);
+    guv = svmla_s32_x(pg, svmla_s32_x(pg, g0, v, cGv), u, cGu);
+    buv = svmla_s32_x(pg, b0, u, cB);
+}
+
+// The RGB values of 8 consecutive pixels (int32, one lane per pixel, already shifted):
+// max(0, y - 16) * CY + term, >> 20, with the chroma term of each pixel's block replicated with a ZIP.
+static inline void YUV420pLuma_SVE(svint32_t y, const svint32_t& kr, const svint32_t& kg, const svint32_t& kb, bool odd,
+                                  svbool_t pg, svint32_t v16, svint32_t vzero, svint32_t cY,
+                                  svint32_t& r, svint32_t& g, svint32_t& b)
+{
+    y = svmax_s32_x(pg, svsub_s32_x(pg, y, v16), vzero);
+    y = svmul_s32_x(pg, y, cY);
+    r = svasr_n_s32_x(pg, svadd_s32_x(pg, y, odd ? svzip2_s32(kr, kr) : svzip1_s32(kr, kr)), ITUR_BT_601_SHIFT);
+    g = svasr_n_s32_x(pg, svadd_s32_x(pg, y, odd ? svzip2_s32(kg, kg) : svzip1_s32(kg, kg)), ITUR_BT_601_SHIFT);
+    b = svasr_n_s32_x(pg, svadd_s32_x(pg, y, odd ? svzip2_s32(kb, kb) : svzip1_s32(kb, kb)), ITUR_BT_601_SHIFT);
+}
+
+// The low halfwords of the int32 values are exact (the values are small): narrow 16 pixels of one
+// channel to halfwords, saturating to [0, 255].
+static inline svint16_t YUV420pNarrow_SVE(svint32_t c0, svint32_t c1, svbool_t pg16, svint16_t v255, svint16_t vzero)
+{
+    svint16_t lo = svuzp1_s16(svreinterpret_s16_s32(c0), svreinterpret_s16_s32(c1));
+    return svmax_s16_x(pg16, svmin_s16_x(pg16, lo, v255), vzero);
+}
+// the low bytes of 32 clamped pixels of one channel, as a planar byte vector
+static inline svuint8_t YUV420pPlanar_SVE(svint16_t lo, svint16_t hi)
+{
+    return svuzp1_u8(svreinterpret_u8_s16(lo), svreinterpret_u8_s16(hi));
+}
+
+// One row of a VL-pixel block: 4 luma vectors x 3 channels, narrowed to planar bytes and
+// written with the interleaved store. For the blocks that lie entirely inside the row (FULL) every
+// predicate is all-true, the valid pixels are selected otherwise.
+template<int bIdx, int dcn, bool FULL>
+static inline void YUV420pRow_SVE(const uchar* Y, uchar* ROW, uint32_t j, uint32_t n4, uint32_t width,
+                                const svint32_t& kr0, const svint32_t& kg0, const svint32_t& kb0,
+                                const svint32_t& kr1, const svint32_t& kg1, const svint32_t& kb1,
+                                svint32_t v16, svint32_t vzero, svint32_t cY)
+{
+    const svbool_t pg16 = svptrue_b16(), pg32 = svptrue_b32();
+    const svint16_t v255 = svdup_n_s16(255), vzero16 = svdup_n_s16(0);
+    const svbool_t pgA = FULL ? pg32 : svwhilelt_b32_u32(j, width);
+    const svbool_t pgB = FULL ? pg32 : svwhilelt_b32_u32(j + n4, width);
+    const svbool_t pgC = FULL ? pg32 : svwhilelt_b32_u32(j + 2 * n4, width);
+    const svbool_t pgD = FULL ? pg32 : svwhilelt_b32_u32(j + 3 * n4, width);
+    svint32_t tr0, tg0, tb0, tr1, tg1, tb1;
+    YUV420pLuma_SVE(svreinterpret_s32_u32(svld1ub_u32(pgA, Y + j)), kr0, kg0, kb0, false, pg32, v16, vzero, cY, tr0, tg0, tb0);
+    YUV420pLuma_SVE(svreinterpret_s32_u32(svld1ub_u32(pgB, Y + j + n4)), kr0, kg0, kb0, true, pg32, v16, vzero, cY, tr1, tg1, tb1);
+    svint16_t lor = YUV420pNarrow_SVE(tr0, tr1, pg16, v255, vzero16);
+    svint16_t log_ = YUV420pNarrow_SVE(tg0, tg1, pg16, v255, vzero16);
+    svint16_t lob = YUV420pNarrow_SVE(tb0, tb1, pg16, v255, vzero16);
+    svint32_t tr2, tg2, tb2, tr3, tg3, tb3;
+    YUV420pLuma_SVE(svreinterpret_s32_u32(svld1ub_u32(pgC, Y + j + 2 * n4)), kr1, kg1, kb1, false, pg32, v16, vzero, cY, tr2, tg2, tb2);
+    YUV420pLuma_SVE(svreinterpret_s32_u32(svld1ub_u32(pgD, Y + j + 3 * n4)), kr1, kg1, kb1, true, pg32, v16, vzero, cY, tr3, tg3, tb3);
+    svint16_t hir = YUV420pNarrow_SVE(tr2, tr3, pg16, v255, vzero16);
+    svint16_t hig = YUV420pNarrow_SVE(tg2, tg3, pg16, v255, vzero16);
+    svint16_t hib = YUV420pNarrow_SVE(tb2, tb3, pg16, v255, vzero16);
+    svuint8_t R = YUV420pPlanar_SVE(lor, hir);
+    svuint8_t G = YUV420pPlanar_SVE(log_, hig);
+    svuint8_t B = YUV420pPlanar_SVE(lob, hib);
+    const svbool_t pgPx = FULL ? svptrue_b8() : svwhilelt_b8_u32(j, width);
+    if (dcn == 3)
+    {
+        if (bIdx == 2)
+            svst3_u8(pgPx, ROW + j * 3, svcreate3(R, G, B));
+        else
+            svst3_u8(pgPx, ROW + j * 3, svcreate3(B, G, R));
+    }
+    else
+    {
+        const svuint8_t alpha = svdup_n_u8(0xff);
+        if (bIdx == 2)
+            svst4_u8(pgPx, ROW + j * 4, svcreate4(R, G, B, alpha));
+        else
+            svst4_u8(pgPx, ROW + j * 4, svcreate4(B, G, R, alpha));
+    }
+}
+
+// One VL-pixel block of a row pair (FULL: the block lies entirely inside the rows).
+template<int bIdx, int dcn, bool FULL>
+static inline void YUV420pBlock_SVE(uchar* row1, uchar* row2, const uchar* y1, const uchar* y2, const uchar* u, const uchar* v,
+                                   uint32_t j, uint32_t n4, uint32_t width)
+{
+    const svbool_t pg32 = svptrue_b32();
+    const int half = 1 << (ITUR_BT_601_SHIFT - 1);
+    const svint32_t cY = svdup_n_s32(ITUR_BT_601_CY), v16 = svdup_n_s32(16), vzero = svdup_n_s32(0);
+    // C * (x - 128) + 2^19 == C * x + (2^19 - 128 * C) with x the zero-extended chroma byte
+    const svint32_t cR = svdup_n_s32(ITUR_BT_601_CVR), cB = svdup_n_s32(ITUR_BT_601_CUB);
+    const svint32_t cGv = svdup_n_s32(ITUR_BT_601_CVG), cGu = svdup_n_s32(ITUR_BT_601_CUG);
+    const svint32_t r0 = svdup_n_s32(half - 128 * ITUR_BT_601_CVR);
+    const svint32_t b0 = svdup_n_s32(half - 128 * ITUR_BT_601_CUB);
+    const svint32_t g0 = svdup_n_s32(half - 128 * (ITUR_BT_601_CVG + ITUR_BT_601_CUG));
+    const svbool_t pgC0 = FULL ? pg32 : svwhilelt_b32_u32(j / 2, width / 2);
+    const svbool_t pgC1 = FULL ? pg32 : svwhilelt_b32_u32(j / 2 + n4, width / 2);
+    const svint32_t u0 = svreinterpret_s32_u32(svld1ub_u32(pgC0, u + j / 2));
+    const svint32_t u1 = svreinterpret_s32_u32(svld1ub_u32(pgC1, u + j / 2 + n4));
+    const svint32_t v0 = svreinterpret_s32_u32(svld1ub_u32(pgC0, v + j / 2));
+    const svint32_t v1 = svreinterpret_s32_u32(svld1ub_u32(pgC1, v + j / 2 + n4));
+    // chroma terms of the first (0) and second (1) half of the chroma samples of the block
+    svint32_t kr0, kg0, kb0, kr1, kg1, kb1;
+    YUV420pChroma_SVE(u0, v0, pg32, cR, cGv, cGu, cB, r0, g0, b0, kr0, kg0, kb0);
+    YUV420pChroma_SVE(u1, v1, pg32, cR, cGv, cGu, cB, r0, g0, b0, kr1, kg1, kb1);
+    YUV420pRow_SVE<bIdx, dcn, FULL>(y1, row1, j, n4, width, kr0, kg0, kb0, kr1, kg1, kb1, v16, vzero, cY);
+    YUV420pRow_SVE<bIdx, dcn, FULL>(y2, row2, j, n4, width, kr0, kg0, kb0, kr1, kg1, kb1, v16, vzero, cY);
+}
+
+// Converts a row pair with SVE, VL pixels at a time: the blocks that lie entirely inside the rows
+// are processed with all-true predicates, the last (partial) block with predicates selecting the
+// valid pixels.
+template<int bIdx, int dcn>
+static void YUV420p2RGB_SVE(uchar* row1, uchar* row2, const uchar* y1, const uchar* y2,
+                            const uchar* u, const uchar* v, int width)
+{
+    const uint32_t VL = (uint32_t)svcntb();   // pixels per iteration
+    const uint32_t n4 = (uint32_t)svcntw();   // 32-bit lanes per vector: pixels per luma vector
+    uint32_t j = 0;
+    for (; j + VL <= (uint32_t)width; j += VL)
+        YUV420pBlock_SVE<bIdx, dcn, true>(row1, row2, y1, y2, u, v, j, n4, (uint32_t)width);
+    if (j < (uint32_t)width)
+        YUV420pBlock_SVE<bIdx, dcn, false>(row1, row2, y1, y2, u, v, j, n4, (uint32_t)width);
+}
+#endif // CV_YUV_SVE
+
 template<int bIdx, int dcn>
 struct YUV420p2RGB8Invoker : ParallelLoopBody
 {
@@ -1421,6 +1563,9 @@ struct YUV420p2RGB8Invoker : ParallelLoopBody
             uchar* row1 = dst_data + dst_step * j;
             uchar* row2 = dst_data + dst_step * (j + 1);
             const uchar* y2 = y1 + stride;
+#if CV_YUV_SVE
+            YUV420p2RGB_SVE<bIdx, dcn>(row1, row2, y1, y2, u1, v1, width);
+#else
             int i = 0;
 
 #if (CV_SIMD || CV_SIMD_SCALABLE)
@@ -1453,6 +1598,7 @@ struct YUV420p2RGB8Invoker : ParallelLoopBody
 
                 cvtYuv42xxp2RGB8<bIdx, dcn, true>(u, v, vy01, vy11, vy02, vy12, row1, row2);
             }
+#endif // CV_YUV_SVE
         }
     }
 };
