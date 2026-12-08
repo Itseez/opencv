@@ -238,11 +238,10 @@ class stitching_leave_biggest_component_test(NewOpenCVTests):
         indices = cv.detail.leaveBiggestComponent(features, matches, 0.3)
 
         # std::vector<int> must come back as a flat 1-D array, not nested lists
-        self.assertEqual(indices.ndim, 1)
-        self.assertGreater(len(indices), 0)
-        for idx in indices:
-            self.assertIsInstance(int(idx), int)
-            self.assertTrue(0 <= idx < len(images))
+        self.assertIsInstance(indices, np.ndarray)
+        self.assertTrue(np.issubdtype(indices.dtype, np.integer))
+        self.assertEqual(indices.shape, (len(images),))
+        self.assertEqual(sorted(indices.tolist()), list(range(len(images))))
 
 
 if __name__ == '__main__':
