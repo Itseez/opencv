@@ -1391,6 +1391,20 @@ struct Layer_Test_RotaryEmbedding : public testing::TestWithParam<tuple<Backend,
         if (!supported)
             throw SkipTestException("Backend/target is not supported by the new graph engine");
     }
+    static void expectOutOfRange(Net& net, Backend backend)
+    {
+        bool caughtOutOfRange = false;
+        try {
+            net.forward();
+        } catch (const cv::Exception& e) {
+            EXPECT_EQ(e.code, cv::Error::StsOutOfRange);
+            if (backend == DNN_BACKEND_CUDA) {
+                EXPECT_EQ(e.err, "DNN/CUDA: some of indices are outside of range");
+            }
+            caughtOutOfRange = true;
+        }
+        EXPECT_TRUE(caughtOutOfRange);
+    }
 };
 
 TEST_P(Layer_Test_RotaryEmbedding, ModesAndPartial)
@@ -1484,17 +1498,39 @@ TEST_P(Layer_Test_RotaryEmbedding, OutOfRange)
         net.setInput(C, "COS");
         net.setInput(Sn, "SIN");
         net.setInput(badPosMat, "POS");
-        bool caughtOutOfRange = false;
-        try {
-            net.forward();
-        } catch (const cv::Exception& e) {
-            EXPECT_EQ(e.code, cv::Error::StsOutOfRange);
-            if (backend == DNN_BACKEND_CUDA) {
-                EXPECT_EQ(e.err, "DNN/CUDA: some of indices are outside of range");
-            }
-            caughtOutOfRange = true;
-        }
-        EXPECT_TRUE(caughtOutOfRange);
+        expectOutOfRange(net, backend);
+    }
+}
+
+TEST_P(Layer_Test_RotaryEmbedding, OutOfRangeStartPosition)
+{
+    Backend backend;
+    Target target;
+    requireSupported(backend, target);
+
+    const int B = 2, S = 3, C = 32, M = 16, rdimHalf = 2;
+    const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_ms_start_position_rotary_dim.onnx", true);
+    Mat X(MatShape{B, S, C}, CV_32F), Cos(MatShape{M, rdimHalf}, CV_32F), Sin(MatShape{M, rdimHalf}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(Cos, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(Sin, RNG::UNIFORM, -1.f, 1.f);
+
+    std::vector<int64_t> badStarts{int64_t(-1), int64_t(M - S + 1)};
+    if (backend == DNN_BACKEND_CUDA)
+        badStarts.push_back(std::numeric_limits<int64_t>::max());
+
+    for (int64_t badStart : badStarts) {
+        SCOPED_TRACE(testing::Message() << "badStart=" << badStart);
+        Mat posMat(MatShape{1}, CV_64S);
+        posMat.at<int64_t>(0) = badStart;
+        Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(X, "x");
+        net.setInput(posMat, "position_ids");
+        net.setInput(Cos, "cos_cache");
+        net.setInput(Sin, "sin_cache");
+        expectOutOfRange(net, backend);
     }
 }
 
