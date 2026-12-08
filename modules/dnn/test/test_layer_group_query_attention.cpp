@@ -260,11 +260,14 @@ static Net makeNonpadAttentionNet(int qHeads, int kvHeads, bool hasMask, bool is
         net.connect(0, (int)i, id, (int)i);
     if (presentOutIdx >= 0)
     {
-        LayerParams sinkLp;
-        sinkLp.type = "Relu";
-        sinkLp.name = "present_sink";
-        int sid = net.addLayer(sinkLp.name, sinkLp.type, sinkLp);
-        net.connect(id, presentOutIdx, sid, 0);
+        for (int p = 0; p <= presentOutIdx; ++p)
+        {
+            LayerParams sinkLp;
+            sinkLp.type = "ReLU";
+            sinkLp.name = cv::format("present_sink_%d", p);
+            int sid = net.addLayer(sinkLp.name, sinkLp.type, sinkLp);
+            net.connect(id, p, sid, 0);
+        }
     }
     net.setInputsNames(names);
     return net;
@@ -396,6 +399,7 @@ struct NonpadGuardCase {
     int maskKv;
     bool withPast;
     int presentOutIdx;
+    const char* expectedErr;
 };
 
 static std::ostream& operator<<(std::ostream& os, const NonpadGuardCase& c) { return os << c.name; }
@@ -426,20 +430,28 @@ TEST_P(AttentionOnnxAi_NonpadGuard, RejectsInvalidConfig)
     else
         np.setTo(Scalar(2));
     net.setInput(np, "nonpad_kv_seqlen");
-    EXPECT_ANY_THROW(net.forward());
+    try
+    {
+        net.forward();
+        FAIL() << "Expected cv::Exception containing: " << c.expectedErr;
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(c.expectedErr), std::string::npos) << e.what();
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, AttentionOnnxAi_NonpadGuard, testing::Values(
-    NonpadGuardCase{"wrong_dtype_int32", CV_32S, {2}, {2, 3}, 5, false, -1},
-    NonpadGuardCase{"wrong_rank_2d", CV_64S, {1, 2}, {2, 3}, 5, false, -1},
-    NonpadGuardCase{"wrong_batch_len", CV_64S, {3}, {2, 3, 4}, 5, false, -1},
-    NonpadGuardCase{"negative_len", CV_64S, {2}, {-1, 3}, 5, false, -1},
-    NonpadGuardCase{"exceeds_kv_len", CV_64S, {2}, {2, 6}, 5, false, -1},
-    NonpadGuardCase{"short_mask_below_max_nonpad", CV_64S, {2}, {2, 4}, 3, false, -1},
-    NonpadGuardCase{"past_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, true, -1},
-    NonpadGuardCase{"present_key_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 1},
-    NonpadGuardCase{"present_value_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 2},
-    NonpadGuardCase{"present_and_qk_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 3}
+    NonpadGuardCase{"wrong_dtype_int32", CV_32S, {2}, {2, 3}, 5, false, -1, "nonpad_kv_seqlen must be int64"},
+    NonpadGuardCase{"wrong_rank_2d", CV_64S, {1, 2}, {2, 3}, 5, false, -1, "nonpad_kv_seqlen must be 1D [batch]"},
+    NonpadGuardCase{"wrong_batch_len", CV_64S, {3}, {2, 3, 4}, 5, false, -1, "nonpad_kv_seqlen length must match query batch"},
+    NonpadGuardCase{"negative_len", CV_64S, {2}, {-1, 3}, 5, false, -1, "nonpad_kv_seqlen is outside [0, total_kv_seq]"},
+    NonpadGuardCase{"exceeds_kv_len", CV_64S, {2}, {2, 6}, 5, false, -1, "nonpad_kv_seqlen is outside [0, total_kv_seq]"},
+    NonpadGuardCase{"short_mask_below_max_nonpad", CV_64S, {2}, {2, 4}, 3, false, -1, "attn_mask last dimension must be >= max(nonpad_kv_seqlen)"},
+    NonpadGuardCase{"past_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, true, -1, "past_key/past_value cannot be combined with nonpad_kv_seqlen"},
+    NonpadGuardCase{"present_key_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 1, "present_key/present_value cannot be combined with nonpad_kv_seqlen"},
+    NonpadGuardCase{"present_value_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 2, "present_key/present_value cannot be combined with nonpad_kv_seqlen"},
+    NonpadGuardCase{"present_and_qk_combined_with_nonpad", CV_64S, {2}, {2, 3}, 5, false, 3, "present_key/present_value cannot be combined with nonpad_kv_seqlen"}
 ));
 
 }} // namespace opencv_test::(anonymous)
