@@ -43,6 +43,74 @@
 
 namespace opencv_test { namespace {
 
+TEST(Imgproc_FloodFill, accuracy)
+{
+    const Mat src = Mat_<uchar>({4, 5}, {
+          0, 255, 255, 255, 255,
+          0, 255,   0, 255, 255,
+        255,   0,   0, 255, 255,
+        255, 255, 255, 255,   0
+    });
+
+    for (int connectivity : {4, 8})
+    {
+        SCOPED_TRACE(connectivity);
+        Mat expected = src.clone();
+        expected.at<uchar>(0, 0) = 17;
+        expected.at<uchar>(1, 0) = 17;
+        if (connectivity == 8)
+        {
+            // The second component is reachable only across a diagonal.
+            expected.at<uchar>(1, 2) = 17;
+            expected.at<uchar>(2, 1) = 17;
+            expected.at<uchar>(2, 2) = 17;
+        }
+
+        Mat actual = src.clone();
+        Rect bounds;
+        const int area = floodFill(actual, Point(0, 0), Scalar(17), &bounds,
+                                   Scalar(), Scalar(), connectivity);
+        EXPECT_EQ(connectivity == 4 ? 2 : 5, area);
+        EXPECT_EQ(connectivity == 4 ? Rect(0, 0, 1, 2) : Rect(0, 0, 3, 3), bounds);
+        EXPECT_MAT_NEAR(expected, actual, 0);
+    }
+}
+
+TEST(Imgproc_FloodFill, mask_only_range_accuracy)
+{
+    const Mat src = Mat_<uchar>({2, 5}, {
+        10, 11, 12, 13, 40,
+        90, 90, 90, 90, 90
+    });
+    const Rect interior(1, 1, src.cols, src.rows);
+    const int maskValue = 9;
+
+    for (bool fixedRange : {false, true})
+    {
+        SCOPED_TRACE(fixedRange);
+        // A floating range follows the ramp until the existing mask blocks it.
+        // A fixed range compares every candidate to the seed value of 10.
+        const int expectedArea = fixedRange ? 2 : 3;
+        Mat mask = Mat::zeros(src.rows + 2, src.cols + 2, CV_8UC1);
+        mask.at<uchar>(1, 4) = 7;
+        Mat expected(mask.size(), mask.type(), Scalar(1));
+        expected(interior).setTo(0);
+        expected(Rect(1, 1, expectedArea, 1)).setTo(maskValue);
+        expected.at<uchar>(1, 4) = 7;
+
+        Mat actual = src.clone();
+        Rect bounds;
+        const int flags = 4 | (maskValue << 8) | FLOODFILL_MASK_ONLY |
+                          (fixedRange ? FLOODFILL_FIXED_RANGE : 0);
+        const int area = floodFill(actual, mask, Point(0, 0), Scalar(17), &bounds,
+                                   Scalar(1), Scalar(1), flags);
+        EXPECT_EQ(expectedArea, area);
+        EXPECT_EQ(Rect(0, 0, expectedArea, 1), bounds);
+        EXPECT_MAT_NEAR(expected, mask, 0);
+        EXPECT_MAT_NEAR(src, actual, 0);
+    }
+}
+
 TEST(Imgproc_FloodFill, maskValue)
 {
     const int n = 50;
