@@ -516,7 +516,7 @@ TEST(Photo_CalibrateDebevec, bug_24966)
 
 TEST(Photo_MergeRobertson, bug_23526)
 {
-    const int channelsList[] = {1, 2, 3, 4};
+    const int channelsList[] = {1, 2, 3, 4, 5};
     std::vector<float> times = {0.25f, 1.0f};
     Ptr<MergeRobertson> merge = createMergeRobertson();
 
@@ -532,6 +532,7 @@ TEST(Photo_MergeRobertson, bug_23526)
         ASSERT_NO_THROW(merge->process(images, hdr, times));
         EXPECT_EQ(images[0].size(), hdr.size());
         EXPECT_EQ(CV_MAKE_TYPE(CV_32F, channels), hdr.type());
+        EXPECT_TRUE(checkRange(hdr));
     }
 }
 }} // namespace
