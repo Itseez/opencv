@@ -673,10 +673,12 @@ class FuncVariant(object):
         # Prevent names duplication after named arguments are merged
         # to the main arguments list
         argument_names = tuple(arg.name for arg in arguments)
-        assert len(set(argument_names)) == len(argument_names), \
-            "Duplicate arguments with names '{}' in function '{}'. "\
-            "Please, check named arguments used in function interface".format(
-                argument_names, self.name
+        if len(set(argument_names)) != len(argument_names):
+            raise ValueError(
+                "Duplicate arguments with names '{}' in function '{}'. "
+                "Please, check named arguments used in function interface".format(
+                    argument_names, self.name
+                )
             )
 
         self.args = arguments
