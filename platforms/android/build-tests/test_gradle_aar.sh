@@ -35,7 +35,8 @@ echo "Cloning OpenCV Android SDK ... Done!"
 
 # drop cmake bin name and "bin" folder from path
 echo "ndk.dir=${ANDROID_NDK}" > "test-gradle-aar/local.properties"
-echo "cmake.dir=$(dirname $(dirname $(which cmake)))" >> "test-gradle-aar/local.properties"
+cmake_bin="$(command -v cmake)" || { echo "CMake not found in PATH" >&2; exit 1; }
+echo "cmake.dir=$(dirname "$(dirname "$cmake_bin")")" >> "test-gradle-aar/local.properties"
 
 sed -i "s/opencv_source = 'sdk_path'/opencv_source = 'maven_local'/g" test-gradle-aar/settings.gradle
 sed -i "s+opencv_maven_path = '<path_to_maven_repo>'+opencv_maven_path = 'file\\://$LOCAL_MAVEN_REPO'+g" test-gradle-aar/settings.gradle
