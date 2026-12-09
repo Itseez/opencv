@@ -398,12 +398,12 @@ TEST(Test_ONNX_conv, spatial_chunks_of_a_large_plane)
     Mat inp(std::vector<int>{1, 3, 2200, 2200}, CV_32F);
     randu(inp, -1.f, 1.f);
     const int prevThreads = getNumThreads();
-    setNumThreads(1);
-    net.setInput(inp);
-    Mat ref = net.forward().clone();
-    setNumThreads(256);
-    Mat out;
+    Mat ref, out;
     try {
+        setNumThreads(1);
+        net.setInput(inp);
+        ref = net.forward().clone();
+        setNumThreads(256);
         net.setInput(inp);
         out = net.forward().clone();
     } catch (...) {
