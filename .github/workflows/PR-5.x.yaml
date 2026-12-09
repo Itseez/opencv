@@ -10,6 +10,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  patch:
+    name: PR whitespace and patch size
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check whitespace and patch bundles
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_OWNER: ${{ github.event.pull_request.head.repo.owner.login }}
+          PR_BRANCH: ${{ github.head_ref }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: bash .github/scripts/check-pr-patches.sh
+
   lint:
     name: Python linters
     runs-on: ubuntu-22.04
