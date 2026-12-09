@@ -105,9 +105,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
             if (count == 0) {
                 CV_Error(Error::StsBadArg, "number of elements is zero or negative");
             }
-            if (count > std::numeric_limits<size_type>::max() / sizeof(element_type)) {
-                CV_Error(Error::StsNoMem, "allocation byte size overflows size_t");
-            }
 
             /* we need to fully own the memory to perform optimizations */
             if (wrapped.use_count() == 1) {
