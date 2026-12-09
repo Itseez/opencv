@@ -164,7 +164,10 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                                function_symbol_name: SymbolName) -> None:
         function = find_function_node(root_node, function_symbol_name)
         dtype_node = TypeVarTypeNode("NumPyScalarT")
-        for overload in function.overloads:
+        idx = 0
+        while idx < len(function.overloads):
+            overload = function.overloads[idx]
+            idx += 1
             if overload.return_type is None \
                     or not _is_matlike(overload.return_type.type_node):
                 continue
@@ -172,15 +175,27 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                            for name in arg_names]
             if None in arg_indices:
                 continue
+            refined_indices = []
             for i in cast(Sequence[int], arg_indices):
                 # UMat overloads and arguments of other types are not refined
                 if not _is_matlike(overload.arguments[i].type_node):
                     break
+                refined_indices.append(i)
             else:
                 array_node = NDArrayTypeNode("Mat", dtype=dtype_node)
-                for i in cast(Sequence[int], arg_indices):
-                    overload.arguments[i].type_node = array_node
-                overload.return_type.type_node = array_node
+                arguments = list(overload.arguments)
+                for i in refined_indices:
+                    arguments[i] = FunctionNode.Arg(
+                        overload.arguments[i].name, array_node,
+                        overload.arguments[i].default_value
+                    )
+                # Insert the generic overload before the original MatLike one.
+                # The original one stays as a fallback for inputs whose dtype is
+                # not always kept (e.g. int64) and for cv2.Mat inputs.
+                function.overloads.insert(idx - 1, FunctionNode.Overload(
+                    arguments, FunctionNode.RetType(array_node)
+                ))
+                idx += 1
 
     return _make_dtype_preserving
 

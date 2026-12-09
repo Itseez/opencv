@@ -524,18 +524,21 @@ class TypeVarTypeNode(TypeNode):
     a function, so type checkers can infer the output type from the input.
     Example:
     ```python
-    NumPyScalarT = _typing.TypeVar("NumPyScalarT", bound="numpy.generic")
+    NumPyScalarT = _typing.TypeVar("NumPyScalarT", "numpy.uint8", "numpy.float32")
     ```
     is defined as follows:
     ```python
-    TypeVarTypeNode("NumPyScalarT", bound="numpy.generic")
+    TypeVarTypeNode("NumPyScalarT", constraints=("numpy.uint8", "numpy.float32"))
     ```
-    The bound is written as a string, so it is never evaluated in runtime.
+    Constraints (or the bound) are written as strings, so they are never
+    evaluated in runtime.
     """
     def __init__(self, ctype_name: str, bound: Optional[str] = None,
+                 constraints: Sequence[str] = (),
                  required_modules: Tuple[str, ...] = ()) -> None:
         super().__init__(ctype_name, required_modules)
         self.bound = bound
+        self.constraints = tuple(constraints)
 
     @property
     def typename(self) -> str:
@@ -556,8 +559,10 @@ class TypeVarTypeNode(TypeNode):
 
     @property
     def definition(self) -> str:
-        bound = "" if self.bound is None else f', bound="{self.bound}"'
-        return f'_typing.TypeVar("{self.typename}"{bound})'
+        args = [f'"{c}"' for c in self.constraints]
+        if self.bound is not None:
+            args.append(f'bound="{self.bound}"')
+        return f'_typing.TypeVar("{self.typename}"' + "".join(f", {a}" for a in args) + ")"
 
 
 class NDArrayTypeNode(TypeNode):
