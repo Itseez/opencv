@@ -1397,7 +1397,11 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
             const __m512 vscale = v512_load_halves(scalebufA, scalebufB).val;
             const __m512 vbias = v512_load_halves(biasbufA, biasbufB).val;
             const __m512 valpha = v512_load_halves(alphabufA, alphabufB).val;
-            const __m512 vmaxval = _mm512_set1_ps(maxval);
+            // Loaded from an array: with _mm512_set1_ps(maxval) MSVC 2019 used 9, the final
+            // value of the kpos counter below, as the limit from the second block on.
+            float maxvalbuf[K0];
+            std::fill_n(maxvalbuf, K0, maxval);
+            const __m512 vmaxval = v512_load_halves(maxvalbuf, maxvalbuf).val;
             const float zbuf[C0] = {};
             // The sums are separate variables: Clang keeps an array of them in memory.
             #define KPAIR3_512_POSITIONS(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9)

@@ -38,12 +38,14 @@ static Mat conv3x3Reference(const Mat& inp, const Mat& weights, const Mat& bias,
 }
 
 // Output channel counts give no, one or several pairs of 8-channel blocks,
-// with and without an odd or a partial block left over.
-typedef testing::TestWithParam<tuple<int, int, int> > Test_Conv2_3x3;
+// with and without an odd or a partial block left over. The small input is run
+// as one stripe, so one kernel call goes through several blocks.
+typedef testing::TestWithParam<tuple<int, int, int, Size> > Test_Conv2_3x3;
 TEST_P(Test_Conv2_3x3, OutputBlocks)
 {
     const int C = get<0>(GetParam()), K = get<1>(GetParam()), stride = get<2>(GetParam());
-    const int N = 2, H = 9, W = 23, C0 = 8;
+    const int H = get<3>(GetParam()).height, W = get<3>(GetParam()).width;
+    const int N = 2, C0 = 8;
     const int C1 = divUp(C, C0), K1 = divUp(K, C0), Ho = (H - 1) / stride + 1, Wo = (W - 1) / stride + 1;
 
     LayerParams lp;
@@ -76,7 +78,8 @@ TEST_P(Test_Conv2_3x3, OutputBlocks)
 INSTANTIATE_TEST_CASE_P(/**/, Test_Conv2_3x3, Combine(
     Values(3, 28),
     Values(6, 8, 16, 24, 28, 32, 56),
-    Values(1, 2)));
+    Values(1, 2),
+    Values(Size(23, 9), Size(7, 5))));
 
 // Just enough of the ONNX protobuf encoding to describe the model of the test below.
 static std::string pbVarint(uint64_t v)
