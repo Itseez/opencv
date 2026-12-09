@@ -1020,7 +1020,7 @@ static void conv32fC8_1x1_kpair(const void* inp__, const void* residual__, void*
 // Specialized 2D 3x3 convolution kernel with stride=1, dilation=1.
 static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out__,
                               const ConvState& cs, const void* weights__,
-                              const float* scale__, const float* bias__)
+                              const float* scale__, const float* bias__, int kblk0)
 {
     const MatShape& inpshape = cs.inpshape;
     const MatShape& outshape = cs.outshape;
@@ -1037,7 +1037,8 @@ static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out
 
     int Kblk_ = cs.wshape[1];
     int C1Max_ = cs.wshape[3];
-    int total_blocks = N * cs.ngroups * Kblk_;
+    const int nKblk_ = Kblk_ - kblk0;  // the blocks before kblk0 are done by the caller
+    int total_blocks = N * cs.ngroups * nKblk_;
 
     if ((K_/cs.ngroups) % inpshape.back() != 0) {
         memset(out__, 0, outtotal*sizeof(float));
@@ -1089,10 +1090,10 @@ static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out
             const int chunk_id = t % nSpatChunks;
             const int p0 = chunk_id * planeblocks / nSpatChunks;
             const int p1 = (chunk_id + 1) * planeblocks / nSpatChunks;
-            const int n = block_id / (ngroups * Kblk);
-            const int rem = block_id - n * (ngroups * Kblk);
-            const int g = rem / Kblk;
-            const int kblk = rem - g * Kblk;
+            const int n = block_id / (ngroups * nKblk_);
+            const int rem = block_id - n * (ngroups * nKblk_);
+            const int g = rem / nKblk_;
+            const int kblk = kblk0 + rem - g * nKblk_;
 
             const int k_base = g * Kg + kblk * K0;
             if (k_base >= K) continue;
@@ -1301,9 +1302,10 @@ static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out
 
 #if CV_SIMD256 && defined(__AVX2__)
 // Fast AVX2 3x3 conv for any stride: computes two blocks of 8 output channels at once.
+// Covers the first Kpair_ pairs of full blocks.
 static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void* out__,
                                 const ConvState& cs, const void* weights__,
-                                const float* scale__, const float* bias__)
+                                const float* scale__, const float* bias__, int Kpair_)
 {
     const MatShape& inpshape = cs.inpshape;
     const MatShape& outshape = cs.outshape;
@@ -1318,8 +1320,6 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
 
     int Kblk_ = cs.wshape[1];
     int C1Max_ = cs.wshape[3];
-    CV_Assert((Kblk_ & 1) == 0);
-    int Kpair_ = Kblk_ / 2;
     int total_blocks_pair = N * cs.ngroups * Kpair_;
 
     const double pix_macs = 2 * convBlockMacsPerPixel(cs);
@@ -1803,7 +1803,7 @@ static void conv32fC8_1x1_strided(const void* inp__, const void* residual__, voi
 // 2D 3x3 convolution with arbitrary stride and dilation = 1.
 static void conv32fC8_3x3_strided(const void* inp__, const void* residual__, void* out__,
                                    const ConvState& cs, const void* weights__,
-                                   const float* scale__, const float* bias__)
+                                   const float* scale__, const float* bias__, int kblk0)
 {
     const MatShape& inpshape = cs.inpshape;
     const MatShape& outshape = cs.outshape;
@@ -1820,7 +1820,8 @@ static void conv32fC8_3x3_strided(const void* inp__, const void* residual__, voi
 
     int Kblk_ = cs.wshape[1];
     int C1Max_ = cs.wshape[3];
-    int total_blocks = N * cs.ngroups * Kblk_;
+    const int nKblk_ = Kblk_ - kblk0;  // the blocks before kblk0 are done by the caller
+    int total_blocks = N * cs.ngroups * nKblk_;
 
     if ((K_/cs.ngroups) % inpshape.back() != 0) {
         memset(out__, 0, outtotal*sizeof(float));
@@ -1876,10 +1877,10 @@ static void conv32fC8_3x3_strided(const void* inp__, const void* residual__, voi
             const int chunk_id = t % nSpatChunks;
             const int p0 = chunk_id * planeblocks / nSpatChunks;
             const int p1 = (chunk_id + 1) * planeblocks / nSpatChunks;
-            const int n = block_id / (ngroups * Kblk);
-            const int rem = block_id - n * (ngroups * Kblk);
-            const int g = rem / Kblk;
-            const int kblk = rem - g * Kblk;
+            const int n = block_id / (ngroups * nKblk_);
+            const int rem = block_id - n * (ngroups * nKblk_);
+            const int g = rem / nKblk_;
+            const int kblk = kblk0 + rem - g * nKblk_;
 
             const int k_base = g * Kg + kblk * K0;
             if (k_base >= K) continue;
@@ -2124,17 +2125,26 @@ static void conv32fC8(const void* inp__, const void* residual__, void* out__,
     if (is3x3 && cs.strides[0] == 1 &&
         cs.dilations[1] == 1 && cs.dilations[2] == 1 &&
         cs.outshape.dims <= 5) {
+        int Kpair = 0;
     #if CV_SIMD256 && defined(__AVX2__)
         // Any input channel count: also faster on narrow inputs (measured on YOLO26n).
-        int Kblk = cs.wshape[1];
-        int K_ = cs.outshape.channels();
-        if ((Kblk & 1) == 0 && (K_ % 8) == 0 && cs.ngroups == 1) {
-            return conv32fC8_3x3_kpair(inp__, residual__, out__, cs, weights__, scale__, bias__);
-        }
+        if (cs.ngroups == 1)
+            Kpair = cs.outshape.channels() / 16;
     #endif
-        if (cs.strides[1] == 1 && cs.strides[2] == 1)
-            return conv32fC8_3x3s1(inp__, residual__, out__, cs, weights__, scale__, bias__);
-        return conv32fC8_3x3_strided(inp__, residual__, out__, cs, weights__, scale__, bias__);
+        const int kblk0 = 2 * Kpair;
+        // An odd or partial block is left over. It goes first: with a partial block the
+        // single-block kernel zeroes the whole output.
+        if (kblk0 < cs.wshape[1]) {
+            if (cs.strides[1] == 1 && cs.strides[2] == 1)
+                conv32fC8_3x3s1(inp__, residual__, out__, cs, weights__, scale__, bias__, kblk0);
+            else
+                conv32fC8_3x3_strided(inp__, residual__, out__, cs, weights__, scale__, bias__, kblk0);
+        }
+    #if CV_SIMD256 && defined(__AVX2__)
+        if (Kpair > 0)
+            conv32fC8_3x3_kpair(inp__, residual__, out__, cs, weights__, scale__, bias__, Kpair);
+    #endif
+        return;
     }
 #endif  // !CV_SIMD_SCALABLE
 
