@@ -471,16 +471,19 @@ OPJ_SIZE_T opjReadFromBuffer(void* dist, OPJ_SIZE_T count, detail::OpjMemoryBuff
     }
 }
 
-OPJ_SIZE_T opjSkipFromBuffer(OPJ_SIZE_T count, detail::OpjMemoryBuffer* buffer) {
-    const OPJ_SIZE_T bytesToSkip = std::min(buffer->availableBytes(), count);
+// Has the exact opj_stream_skip_fn signature: OPJ_OFF_T is 64-bit also where OPJ_SIZE_T is 32-bit
+OPJ_OFF_T opjSkipFromBuffer(OPJ_OFF_T count, void* userData) {
+    detail::OpjMemoryBuffer* buffer = static_cast<detail::OpjMemoryBuffer*>(userData);
+    const OPJ_SIZE_T bytesToSkip = static_cast<OPJ_SIZE_T>(
+        std::min(static_cast<uint64_t>(buffer->availableBytes()), static_cast<uint64_t>(count)));
     if (bytesToSkip > 0)
     {
         buffer->pos += bytesToSkip;
-        return bytesToSkip;
+        return static_cast<OPJ_OFF_T>(bytesToSkip);
     }
     else
     {
-        return static_cast<OPJ_SIZE_T>(-1);
+        return -1;
     }
 }
 
@@ -505,7 +508,7 @@ detail::StreamPtr opjCreateBufferInputStream(detail::OpjMemoryBuffer* buf)
         opj_stream_set_user_data_length(stream.get(), buf->length);
 
         opj_stream_set_read_function(stream.get(), (opj_stream_read_fn)(opjReadFromBuffer));
-        opj_stream_set_skip_function(stream.get(), (opj_stream_skip_fn)(opjSkipFromBuffer));
+        opj_stream_set_skip_function(stream.get(), opjSkipFromBuffer);
         opj_stream_set_seek_function(stream.get(), (opj_stream_seek_fn)(opjSeekFromBuffer));
     }
     return stream;
