@@ -177,6 +177,7 @@ private:
     int             dithering;
     int             lzwMinCodeSize, lzwMaxCodeSize;
     bool            fast;
+    bool            grayPalette; // all frames are 8-bit single-channel: write them with a grey palette
 
     bool writeFrames(const std::vector<Mat>& img_vec, const std::vector<int>& params);
     bool writeHeader(const std::vector<Mat>& img_vec, const int loopCount);
