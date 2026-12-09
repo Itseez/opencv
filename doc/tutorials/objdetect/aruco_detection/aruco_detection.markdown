@@ -651,6 +651,22 @@ This value is useful to reduce the error correction capabilities in order to avo
 @see cv::aruco::DetectorParameters::errorCorrectionRate
 
 
+### Contrast-enhanced pass
+
+#### contrastEnhancementClipLimit and contrastEnhancementTileGrid
+
+When `contrastEnhancementClipLimit` is greater than 0, the detection runs a second time on a copy of the image
+enhanced with CLAHE (see `cv::createCLAHE()`), and the markers found only in that copy are added to the result.
+This helps with markers whose cells have little contrast, for instance small or distant markers whose cells are
+blurred, or markers greyed by reflections on a glossy print. Clip limits of 2 to 3 work well.
+`contrastEnhancementTileGrid` is the number of CLAHE tiles along each image side (default 16).
+
+The detection takes about twice as long, and with large dictionaries a few more false detections can appear,
+so the pass is disabled by default.
+
+@see cv::aruco::DetectorParameters::contrastEnhancementClipLimit, cv::aruco::DetectorParameters::contrastEnhancementTileGrid
+
+
 ### Corner Refinement
 
 After markers have been detected and identified, the last step is performing subpixel refinement
