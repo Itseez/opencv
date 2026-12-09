@@ -368,6 +368,8 @@ public:
     const int len = range.end - range.start;
     const T* src = srcmat.ptr<T>() + range.start;
     const size_t srcstep = srcmat.step/sizeof(src[0]);
+    // Private to this call: one accumulator shared between stripes puts two threads on the
+    // same cache line wherever a stripe boundary falls mid-line, once per source row.
     AutoBuffer<WT> buffer(len);
     WT* buf = buffer.data();
     ST* dst = dstmat.ptr<ST>() + range.start;
@@ -382,7 +384,7 @@ public:
         src += srcstep;
         ReduceR_SIMD<T, WT, Op> simd_op;
         i = simd_op(src, 0, len, buf, op);
-    #if CV_ENABLE_UNROLLED
+        #if CV_ENABLE_UNROLLED
         for(; i <= len - 4; i += 4 )
         {
             WT s0, s1;
@@ -394,7 +396,7 @@ public:
             s1 = op(buf[i+3], (WT)src[i+3]);
             buf[i+2] = s0; buf[i+3] = s1;
         }
-    #endif
+        #endif
         for( ; i < len; i++ )
             buf[i] = op(buf[i], (WT)src[i]);
     }

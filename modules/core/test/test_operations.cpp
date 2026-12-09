@@ -1527,7 +1527,13 @@ struct sort_accuracy : public ::testing::TestWithParam<sort_accuracy_params>
     {
         cv::RNG rng(cvtest::TS::ptr()->get_rng());
         src.create(sz, depth);
-        cvtest::randUni(rng, src, Scalar::all(0), Scalar::all(256));
+        double lo = 0, hi = 256;
+        if (depth == CV_8S || depth == CV_16U || depth == CV_16S)
+        {
+            lo = cvtest::getMinVal(depth);
+            hi = cvtest::getMaxVal(depth) + 1;
+        }
+        cvtest::randUni(rng, src, Scalar::all(lo), Scalar::all(hi));
     }
 
     template<typename T>
