@@ -933,6 +933,8 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
             for filename in files_with_intrinsics:
                 print("Reading intrinsics from", filename)
                 storage = cv.FileStorage(filename, cv.FileStorage_READ)
+                if not storage.isOpened():
+                    raise OSError("Cannot open camera intrinsics file: {}".format(filename))
                 camera_matrix = storage.getNode('cameraMatrix').mat()
                 if camera_matrix is None:
                     camera_matrix = storage.getNode('camera_matrix').mat()
