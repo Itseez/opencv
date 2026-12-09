@@ -283,3 +283,5 @@ if(HAVE_CUDA)
     endif()
   endforeach()
 endif()
+
+ocv_detect_cuda_jit()

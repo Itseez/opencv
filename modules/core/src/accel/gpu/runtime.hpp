@@ -15,6 +15,12 @@
 #  define CV_GPU(name) hip##name
 #  define CV_GPU_NS hip_impl
 #  define CV_GPU_RUNTIME "hip"
+#  define CV_GPU_ATTR_MAX_THREADS_PER_CU hipDeviceAttributeMaxThreadsPerMultiProcessor
+#  define CV_GPU_ATTR_MAX_REGISTERS_PER_CU hipDeviceAttributeMaxRegistersPerMultiprocessor
+#  define CV_GPU_ATTR_MAX_SHARED_PER_CU hipDeviceAttributeMaxSharedMemoryPerMultiprocessor
+#  define CV_GPU_ATTR_L2_CACHE_SIZE hipDeviceAttributeL2CacheSize
+#  define CV_GPU_ATTR_MEMORY_CLOCK hipDeviceAttributeMemoryClockRate
+#  define CV_GPU_ATTR_MEMORY_BUS_WIDTH hipDeviceAttributeMemoryBusWidth
 #  define CV_GPU_ERROR_OUT_OF_MEMORY hipErrorOutOfMemory
 #  define CV_GPU_ERROR_NO_KERNEL_IMAGE hipErrorNoBinaryForGpu
 #  define CV_GPU_ATTR_MEMORY_POOLS hipDeviceAttributeMemoryPoolsSupported
@@ -29,6 +35,12 @@ typedef hipDeviceAttribute_t cvGpuDeviceAttr;
 #  define CV_GPU(name) cuda##name
 #  define CV_GPU_NS cuda_impl
 #  define CV_GPU_RUNTIME "cuda"
+#  define CV_GPU_ATTR_MAX_THREADS_PER_CU cudaDevAttrMaxThreadsPerMultiProcessor
+#  define CV_GPU_ATTR_MAX_REGISTERS_PER_CU cudaDevAttrMaxRegistersPerMultiprocessor
+#  define CV_GPU_ATTR_MAX_SHARED_PER_CU cudaDevAttrMaxSharedMemoryPerMultiprocessor
+#  define CV_GPU_ATTR_L2_CACHE_SIZE cudaDevAttrL2CacheSize
+#  define CV_GPU_ATTR_MEMORY_CLOCK cudaDevAttrMemoryClockRate
+#  define CV_GPU_ATTR_MEMORY_BUS_WIDTH cudaDevAttrGlobalMemoryBusWidth
 #  define CV_GPU_ERROR_OUT_OF_MEMORY cudaErrorMemoryAllocation
 #  define CV_GPU_ERROR_NO_KERNEL_IMAGE cudaErrorNoKernelImageForDevice
 #  define CV_GPU_ATTR_MEMORY_POOLS cudaDevAttrMemoryPoolsSupported
@@ -43,6 +55,15 @@ typedef cudaDeviceAttr cvGpuDeviceAttr;
 // stream-ordered memory pools came with CUDA 11.2; older toolkits allocate with Malloc
 #if defined(CV_ACCEL_GPU_HIP) || CUDART_VERSION >= 11020
 #  define CV_ACCEL_GPU_HAVE_POOLS 1
+#endif
+
+#if (defined(CV_ACCEL_GPU_HIP) && defined(OPENCV_ACCEL_HIP_JIT)) || \
+    (!defined(CV_ACCEL_GPU_HIP) && defined(OPENCV_ACCEL_CUDA_JIT))
+#  define CV_ACCEL_GPU_JIT
+#endif
+#if (defined(CV_ACCEL_GPU_HIP) && defined(HAVE_ACCEL_HIP_RTC)) || \
+    (!defined(CV_ACCEL_GPU_HIP) && defined(HAVE_ACCEL_CUDA_RTC))
+#  define CV_ACCEL_GPU_HAVE_RTC
 #endif
 
 #endif // OPENCV_CORE_SRC_ACCEL_GPU_RUNTIME_HPP
