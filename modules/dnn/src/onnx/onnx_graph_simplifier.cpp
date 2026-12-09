@@ -1214,15 +1214,40 @@ public:
         setFusedNode("Celu", input);
     }
 
-    static float extractAlpha(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id)
+    // Reads a scalar float alpha from an initializer or a Constant node ("value" or "value_float").
+    // Returns false for anything else, e.g. CastLike as in the ONNX Celu function body.
+    static bool extractAlpha(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, float& alpha_value)
     {
-        const Ptr<ImportNodeWrapper> node = net->getNode(node_id);
-        int const_id = getInputNodeId(net, node, input_id);
-        Ptr<ImportNodeWrapper> alpha_ptr = net->getNode(const_id);
-        opencv_onnx::NodeProto* alpha_node = alpha_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-        opencv_onnx::TensorProto alpha_proto = alpha_node->attribute(0).t();
-        Mat alpha_mat = getMatFromTensor(alpha_proto);
-        return *alpha_mat.ptr<float>();
+        auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
+        Mat alpha_mat;
+        int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
+        if (initializer_id != -1)
+            alpha_mat = onnx_net->getMatFromInitializer(initializer_id);
+        else
+        {
+            int const_id = getInputNodeId(net, net->getNode(node_id), input_id);
+            if (const_id < 0)
+                return false;
+            Ptr<ImportNodeWrapper> alpha_ptr = net->getNode(const_id);
+            if (alpha_ptr->getType() != "Constant")
+                return false;
+            const opencv_onnx::NodeProto* alpha_node = alpha_ptr.dynamicCast<ONNXNodeWrapper>()->node;
+            for (int i = 0; i < alpha_node->attribute_size(); i++)
+            {
+                const opencv_onnx::AttributeProto& attr = alpha_node->attribute(i);
+                if (attr.name() == "value_float")
+                {
+                    alpha_value = attr.f();
+                    return true;
+                }
+                if (attr.name() == "value")
+                    alpha_mat = getMatFromTensor(attr.t(), false, onnx_net->basePath);
+            }
+        }
+        if (alpha_mat.total() != 1 || alpha_mat.depth() != CV_32F)
+            return false;
+        alpha_value = alpha_mat.at<float>(0);
+        return true;
     }
 
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
@@ -1230,8 +1255,13 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            float alpha_div = extractAlpha(net, matchedNodesIds[div], 1);
-            float alpha_mul = extractAlpha(net, matchedNodesIds[mul], 0);
+            // Mul is commutative, so alpha may be either of its inputs.
+            const Ptr<ImportNodeWrapper> mul_node = net->getNode(matchedNodesIds[mul]);
+            int mul_alpha_input = getInputNodeId(net, mul_node, 0) == matchedNodesIds[elu] ? 1 : 0;
+            float alpha_div = 0.f, alpha_mul = 0.f;
+            if (!extractAlpha(net, matchedNodesIds[div], 1, alpha_div) ||
+                !extractAlpha(net, matchedNodesIds[mul], mul_alpha_input, alpha_mul))
+                return false;
             float alpha_elu = 1.f;
 
             Ptr<ImportNodeWrapper> elu_ptr = net->getNode(matchedNodesIds[elu]);
