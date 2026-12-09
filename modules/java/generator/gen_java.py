@@ -786,23 +786,26 @@ class JavaWrapperGenerator(object):
                             if type_dict[a.ctype]["v_type"] == "vector_Mat":
                                 j_prologue.append( "List<Mat> %(n)s_tmplm = new ArrayList<Mat>((%(n)s != null) ? %(n)s.size() : 0);" % {"n" : a.name } )
                                 j_prologue.append( "Mat %(n)s_mat = Converters.%(t)s_to_Mat(%(n)s, %(n)s_tmplm);" % {"n" : a.name, "t" : a.ctype} )
-                                if fi.ctype:
-                                    j_fences.append("%s_tmplm" % a.name)
-                                    if "O" not in a.out:
-                                        j_fences.append("%s_mat" % a.name)
+                                j_fences.append(a.name)
+                                j_fences.append("%s_tmplm" % a.name)
+                                if "O" not in a.out:
+                                    j_fences.append("%s_mat" % a.name)
                             else:
                                 if not type_dict[a.ctype]["j_type"].startswith("MatOf"):
                                     j_prologue.append( "Mat %(n)s_mat = Converters.%(t)s_to_Mat(%(n)s);" % {"n" : a.name, "t" : a.ctype} )
-                                    if fi.ctype and "O" not in a.out:
+                                    j_fences.append(a.name)
+                                    if "O" not in a.out:
                                         j_fences.append("%s_mat" % a.name)
                                 else:
                                     j_prologue.append( "Mat %s_mat = %s;" % (a.name, a.name) )
+                                    j_fences.append(a.name)
                             c_prologue.append( "Mat_to_%(t)s( %(n)s_mat, %(n)s );" % {"n" : a.name, "t" : a.ctype} )
                         else:
                             if not type_dict[a.ctype]["j_type"].startswith("MatOf"):
                                 j_prologue.append( "Mat %s_mat = new Mat();" % a.name )
                             else:
                                 j_prologue.append( "Mat %s_mat = %s;" % (a.name, a.name) )
+                                j_fences.append(a.name)
                         if "O" in a.out:
                             if not type_dict[a.ctype]["j_type"].startswith("MatOf"):
                                 j_epilogue.append("Converters.Mat_to_%(t)s(%(n)s_mat, %(n)s);" % {"t" : a.ctype, "n" : a.name})
@@ -829,6 +832,8 @@ class JavaWrapperGenerator(object):
                                 jn_args.append ( ArgInfo([ f[0], a.name + f[1], "", [], "" ]) )
                             # For C++ code: use conventional format as is
                             jni_args.append( ArgInfo([ f[0], a.name + normalize_field_name(f[1]), "", [], "" ]) )
+                            if f[1] in (".nativeObj", ".getNativeObjAddr()"):
+                                j_fences.append(a.name)
                     if "O" in a.out and not self.isWrapped(a.ctype): # out arg, pass as double[]
                         jn_args.append ( ArgInfo([ "double[]", "%s_out" % a.name, "", [], "" ]) )
                         jni_args.append ( ArgInfo([ "double[]", "%s_out" % a.name, "", [], "" ]) )
@@ -992,55 +997,44 @@ class JavaWrapperGenerator(object):
             if fi.classname:
                 static = fi.static
 
-            if j_fences:
-                if self.module != "core":
-                    ci.imports.add("org.opencv.core.CleanableMat")
-                j_code.write( Template(
+            if j_fences and self.module != "core":
+                ci.imports.add("org.opencv.core.CleanableMat")
+
+            is_super_ctor = (ret_type == "" and bool(fi.classname and ci.base))
+            use_try_finally = bool(j_fences) and not is_super_ctor
+            body_indent = " " * 12 if use_try_finally else " " * 8
+
+            call_stmt = "%s%s_%d(%s)%s;" % (
+                ret_val,
+                fi.jname,
+                suffix_counter,
+                ", ".join([a.name for a in jn_args]),
+                tail,
+            )
+            call_lines = [call_stmt] + j_epilogue + ([ret] if ret else [])
+            body = "\n".join(body_indent + line for line in call_lines)
+            if use_try_finally:
+                fences = "\n".join("            CleanableMat.reachabilityFence(%s);" % f for f in j_fences)
+                body = "        try {\n%s\n        } finally {\n%s\n        }" % (body, fences)
+            elif j_fences:
+                fences = "\n".join("        CleanableMat.reachabilityFence(%s);" % f for f in j_fences)
+                body = "%s\n%s" % (body, fences)
+
+            j_code.write( Template(
 """    public $static$j_type$j_name($j_args) {$prologue
-        try {
-            $ret_val$jn_name($jn_args_call)$tail;$epilogue$ret
-        } finally {
-$fences
-        }
+$body
     }
 
 """
-                    ).substitute(
-                        ret = "\n            " + ret if ret else "",
-                        ret_val = ret_val,
-                        tail = tail,
-                        prologue = "\n        " + "\n        ".join(j_prologue) if j_prologue else "",
-                        epilogue = "\n            " + "\n            ".join(j_epilogue) if j_epilogue else "",
-                        fences = "\n".join("            CleanableMat.reachabilityFence(%s);" % f for f in j_fences),
-                        static = static + " " if static else "",
-                        j_type=type_dict[fi.ctype]["j_type"] + " " if type_dict[fi.ctype]["j_type"] else "",
-                        j_name=fi.jname,
-                        j_args=", ".join(j_args),
-                        jn_name=fi.jname + '_' + str(suffix_counter),
-                        jn_args_call=", ".join( [a.name for a in jn_args] ),
-                    )
+                ).substitute(
+                    prologue = "\n        " + "\n        ".join(j_prologue) if j_prologue else "",
+                    body = body,
+                    static = static + " " if static else "",
+                    j_type = type_dict[fi.ctype]["j_type"] + " " if type_dict[fi.ctype]["j_type"] else "",
+                    j_name = fi.jname,
+                    j_args = ", ".join(j_args),
                 )
-            else:
-                j_code.write( Template(
-"""    public $static$j_type$j_name($j_args) {$prologue
-        $ret_val$jn_name($jn_args_call)$tail;$epilogue$ret
-    }
-
-"""
-                    ).substitute(
-                        ret = "\n        " + ret if ret else "",
-                        ret_val = ret_val,
-                        tail = tail,
-                        prologue = "\n        " + "\n        ".join(j_prologue) if j_prologue else "",
-                        epilogue = "\n        " + "\n        ".join(j_epilogue) if j_epilogue else "",
-                        static = static + " " if static else "",
-                        j_type=type_dict[fi.ctype]["j_type"] + " " if type_dict[fi.ctype]["j_type"] else "",
-                        j_name=fi.jname,
-                        j_args=", ".join(j_args),
-                        jn_name=fi.jname + '_' + str(suffix_counter),
-                        jn_args_call=", ".join( [a.name for a in jn_args] ),
-                    )
-                )
+            )
 
 
             # cpp part:

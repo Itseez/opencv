@@ -1,8 +1,12 @@
 package org.opencv.test.core;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.opencv.core.Core;
 import org.opencv.core.Core.MinMaxLocResult;
@@ -2142,5 +2146,98 @@ public class CoreTest extends OpenCVTestCase {
 
         assertEquals(0.0, total, EPS);
         assertListEquals(Arrays.asList(0, -1), assignment.toList());
+    }
+
+    private static void mergeTempList(int sz, Mat dst, AtomicReference<WeakReference<Mat>> activeRef) {
+        Mat m0 = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(1));
+        Mat m1 = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(2));
+        Mat m2 = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(3));
+        WeakReference<Mat> ref = new WeakReference<Mat>(m0);
+        List<Mat> mv = Arrays.asList(m0, m1, m2);
+        m0 = null;
+        m1 = null;
+        m2 = null;
+        activeRef.set(ref);
+        try {
+            Core.merge(mv, dst);
+        } finally {
+            activeRef.set(null);
+        }
+    }
+
+    private static MinMaxLocResult minMaxLocTempMats(int sz, AtomicReference<WeakReference<Mat>> activeRef) {
+        Mat src = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(7));
+        Mat mask = new Mat(sz, sz, CvType.CV_8UC1, new Scalar(1));
+        WeakReference<Mat> ref = new WeakReference<Mat>(src);
+        activeRef.set(ref);
+        try {
+            return Core.minMaxLoc(src, mask);
+        } finally {
+            activeRef.set(null);
+        }
+    }
+
+    public void testMergeAndMinMaxLocReachability() throws InterruptedException {
+        final int prevThreads = Core.getNumThreads();
+        Core.setNumThreads(1);
+        final Mat out = new Mat();
+        final AtomicReference<WeakReference<Mat>> activeRef = new AtomicReference<WeakReference<Mat>>();
+        final AtomicInteger collectedDuringCall = new AtomicInteger(0);
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = null;
+        try {
+            for (int i = 0; i < 20000; i++) {
+                mergeTempList(2, out, activeRef);
+                minMaxLocTempMats(2, activeRef);
+            }
+
+            gcThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (!stop.get()) {
+                        WeakReference<Mat> ref = activeRef.get();
+                        if (ref != null) {
+                            System.gc();
+                            if (activeRef.get() == ref && ref.get() == null) {
+                                collectedDuringCall.incrementAndGet();
+                            }
+                        }
+                        try {
+                            Thread.sleep(1);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+            });
+            gcThread.setDaemon(true);
+            gcThread.start();
+
+            for (int i = 0; i < 25; i++) {
+                mergeTempList(1536, out, activeRef);
+                assertEquals(3, out.channels());
+                assertEquals(1.0, out.get(0, 0)[0], EPS);
+            }
+            assertTrue("Mat element in List<Mat> was collected during Core.merge (" +
+                collectedDuringCall.get() + " times)", collectedDuringCall.get() <= 1);
+
+            collectedDuringCall.set(0);
+            for (int i = 0; i < 25; i++) {
+                MinMaxLocResult res = minMaxLocTempMats(1536, activeRef);
+                assertEquals(7.0, res.minVal, EPS);
+                assertEquals(7.0, res.maxVal, EPS);
+            }
+            assertTrue("Mat argument was collected during Core.minMaxLoc (" +
+                collectedDuringCall.get() + " times)", collectedDuringCall.get() <= 1);
+        } finally {
+            stop.set(true);
+            if (gcThread != null) {
+                gcThread.interrupt();
+                gcThread.join(1000);
+            }
+            out.release();
+            Core.setNumThreads(prevThreads);
+        }
     }
 }

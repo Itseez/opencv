@@ -1,9 +1,12 @@
 package org.opencv.test.imgproc;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.opencv.core.Core;
 import org.opencv.core.CvType;
@@ -1940,42 +1943,89 @@ public class ImgprocTest extends OpenCVTestCase {
         assertMatEqual(truth, dst, EPS);
     }
 
-    private static void allocateAndInvokeAlgorithm(Mat src, Mat out) {
+    private static void applyTempClahe(Mat src, Mat out, AtomicReference<WeakReference<?>> activeRef) {
         CLAHE clahe = Imgproc.createCLAHE();
-        clahe.apply(src, out);
-        Imgproc.createCLAHE().clear();
+        WeakReference<CLAHE> ref = new WeakReference<CLAHE>(clahe);
+        activeRef.set(ref);
+        try {
+            clahe.apply(src, out);
+        } finally {
+            activeRef.set(null);
+        }
     }
 
-    public void testAlgorithmUnderGcPressure() throws InterruptedException {
-        Mat src = new Mat(64, 64, CvType.CV_8UC1, new Scalar(128));
-        Mat out = new Mat();
+    private static void blurTempMat(int sz, int ksize, Mat out, AtomicReference<WeakReference<?>> activeRef) {
+        Mat src = new Mat(sz, sz, CvType.CV_32FC1, new Scalar(128));
+        WeakReference<Mat> ref = new WeakReference<Mat>(src);
+        activeRef.set(ref);
+        try {
+            Imgproc.GaussianBlur(src, out, new Size(ksize, ksize), 0);
+        } finally {
+            activeRef.set(null);
+        }
+    }
+
+    public void testReachabilityAcrossNativeCalls() throws InterruptedException {
+        final int prevThreads = Core.getNumThreads();
+        Core.setNumThreads(1);
+        final Mat tiny = new Mat(16, 16, CvType.CV_8UC1, new Scalar(128));
+        final Mat large = new Mat(2048, 2048, CvType.CV_8UC1, new Scalar(128));
+        final Mat out = new Mat();
+        final AtomicReference<WeakReference<?>> activeRef = new AtomicReference<WeakReference<?>>();
+        final AtomicInteger collectedDuringCall = new AtomicInteger(0);
         final AtomicBoolean stop = new AtomicBoolean(false);
-        Thread gcThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                while (!stop.get()) {
-                    System.gc();
-                    try {
-                        Thread.sleep(1);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
+        Thread gcThread = null;
+        try {
+            for (int i = 0; i < 20000; i++) {
+                applyTempClahe(tiny, out, activeRef);
+                blurTempMat(4, 3, out, activeRef);
+            }
+
+            gcThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (!stop.get()) {
+                        WeakReference<?> ref = activeRef.get();
+                        if (ref != null) {
+                            System.gc();
+                            if (activeRef.get() == ref && ref.get() == null) {
+                                collectedDuringCall.incrementAndGet();
+                            }
+                        }
+                        try {
+                            Thread.sleep(1);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
+            });
+            gcThread.setDaemon(true);
+            gcThread.start();
+
+            for (int i = 0; i < 25; i++) {
+                applyTempClahe(large, out, activeRef);
             }
-        });
-        gcThread.setDaemon(true);
-        gcThread.start();
-        try {
-            for (int i = 0; i < 1000; i++) {
-                allocateAndInvokeAlgorithm(src, out);
+            assertTrue("CLAHE receiver was collected during CLAHE.apply (" +
+                collectedDuringCall.get() + " times)", collectedDuringCall.get() <= 1);
+
+            collectedDuringCall.set(0);
+            for (int i = 0; i < 25; i++) {
+                blurTempMat(1024, 51, out, activeRef);
             }
+            assertTrue("Mat argument was collected during Imgproc.GaussianBlur (" +
+                collectedDuringCall.get() + " times)", collectedDuringCall.get() <= 1);
         } finally {
             stop.set(true);
-            gcThread.interrupt();
-            gcThread.join(1000);
-            src.release();
+            if (gcThread != null) {
+                gcThread.interrupt();
+                gcThread.join(1000);
+            }
+            tiny.release();
+            large.release();
             out.release();
+            Core.setNumThreads(prevThreads);
         }
     }
 }

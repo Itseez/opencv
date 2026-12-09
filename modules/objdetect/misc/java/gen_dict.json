@@ -13,6 +13,7 @@
                     "        encode_1(nativeObj, encoded_info, qrcode.nativeObj);",
                     "    } finally {",
                     "        org.opencv.core.CleanableMat.reachabilityFence(this);",
+                    "        org.opencv.core.CleanableMat.reachabilityFence(qrcode);",
                     "    }",
                     "}",
                     "\n"
