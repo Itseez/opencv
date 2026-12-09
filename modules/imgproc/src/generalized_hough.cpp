@@ -42,6 +42,7 @@
 
 #include "precomp.hpp"
 #include "opencv2/core/hal/intrin.hpp"
+#include <algorithm>
 #include <functional>
 #include <limits>
 
@@ -754,6 +755,32 @@ namespace
         }
     }
 
+    int angleEqWindows(const double* theta, size_t n, double tTheta, double eps, size_t* begins, size_t* ends)
+    {
+        if (eps >= 180.0)
+        {
+            begins[0] = 0;
+            ends[0] = n;
+            return 1;
+        }
+        const double pad = 1e-6;
+        const double lo = tTheta - 360.0 * std::floor(tTheta / 360.0);
+        int count = 0;
+        for (int m = -1; m <= 1; ++m)
+        {
+            const double a = lo + 360.0 * m - pad, b = lo + 360.0 * m + eps + pad;
+            const size_t first = std::lower_bound(theta, theta + n, a) - theta;
+            const size_t last = std::upper_bound(theta + first, theta + n, b) - theta;
+            if (first < last)
+            {
+                begins[count] = first;
+                ends[count] = last;
+                ++count;
+            }
+        }
+        return count;
+    }
+
     template <typename VoteLevelsFn>
     void voteHistogram(const Range& fullRange, bool useParallel, size_t histSize, int* hist, VoteLevelsFn voteLevels)
     {
@@ -1032,19 +1059,22 @@ namespace
                     searchPairs(chunk * npoints / numChunks, (chunk + 1) * npoints / numChunks, &pairsPerChunk[chunk]);
             }, (double)numChunks);
 
-            Feature feature;
-            for (size_t chunk = 0; chunk < numChunks; ++chunk)
+            parallel_for_(Range(0, levels_ + 1), [&](const Range& range)
             {
-                for (int bin = 0; bin <= levels_; ++bin)
+                Feature feature;
+                for (int bin = range.start; bin < range.end; ++bin)
                 {
-                    const PairsOfBin& binPairs = pairsPerChunk[chunk][bin];
-                    for (size_t k = 0; k < binPairs.size() && features[bin].size() < maxBufferSize; ++k)
+                    for (size_t chunk = 0; chunk < numChunks; ++chunk)
                     {
-                        computeFeature(points[binPairs[k].idx1], points[binPairs[k].idx2], feature);
-                        features[bin].push_back(feature);
+                        const PairsOfBin& binPairs = pairsPerChunk[chunk][bin];
+                        for (size_t k = 0; k < binPairs.size() && features[bin].size() < maxBufferSize; ++k)
+                        {
+                            computeFeature(points[binPairs[k].idx1], points[binPairs[k].idx2], feature);
+                            features[bin].push_back(feature);
+                        }
                     }
                 }
-            }
+            });
         }
         else
             searchPairs(0, npoints, NULL);
@@ -1101,11 +1131,21 @@ namespace
         imageP1y_.resize(total);
         imageP2x_.resize(total);
         imageP2y_.resize(total);
+        std::vector<int> order;
         for (int i = 0; i < nlevels; ++i)
         {
-            for (size_t k = 0, idx = imageLevelOfs_[i]; k < imageFeatures_[i].size(); ++k, ++idx)
+            const std::vector<Feature>& levelFeatures = imageFeatures_[i];
+            order.resize(levelFeatures.size());
+            for (size_t k = 0; k < order.size(); ++k)
+                order[k] = (int)k;
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b)
             {
-                const Feature& f = imageFeatures_[i][k];
+                return levelFeatures[a].p1.theta < levelFeatures[b].p1.theta;
+            });
+
+            for (size_t k = 0, idx = imageLevelOfs_[i]; k < order.size(); ++k, ++idx)
+            {
+                const Feature& f = levelFeatures[order[k]];
                 imageTheta_[idx] = f.p1.theta;
                 imageD12_[idx] = f.d12;
                 imageP1x_[idx] = f.p1.pos.x;
@@ -1176,11 +1216,17 @@ namespace
             for (int i = r.start; i < r.end; ++i)
             {
                 const size_t ofs = imageLevelOfs_[i], n = imageLevelOfs_[i + 1] - ofs;
+                const double* theta = imageTheta_.data() + ofs;
+                const double* d12 = imageD12_.data() + ofs;
                 for (size_t j = 0; j < templFeatures_[i].size(); ++j)
                 {
                     const Feature& templF = templFeatures_[i][j];
-                    voteScale(imageTheta_.data() + ofs, imageD12_.data() + ofs, n, templF.p1.theta + angle, templF.d12,
-                              angleEpsilon_, minScale_, maxScale_, iScaleStep, hist);
+                    const double tTheta = templF.p1.theta + angle;
+                    size_t begins[3], ends[3];
+                    const int nwin = angleEqWindows(theta, n, tTheta, angleEpsilon_, begins, ends);
+                    for (int w = 0; w < nwin; ++w)
+                        voteScale(theta + begins[w], d12 + begins[w], ends[w] - begins[w], tTheta, templF.d12,
+                                  angleEpsilon_, minScale_, maxScale_, iScaleStep, hist);
                 }
             }
         };
@@ -1245,9 +1291,15 @@ namespace
                     params.r1 = templF.r1;
                     params.r2 = templF.r2;
 
-                    (atomic ? votePosition<true> : votePosition<false>)(
-                        imageTheta_.data() + ofs, imageP1x_.data() + ofs, imageP1y_.data() + ofs,
-                        imageP2x_.data() + ofs, imageP2y_.data() + ofs, n, params);
+                    size_t begins[3], ends[3];
+                    const int nwin = angleEqWindows(imageTheta_.data() + ofs, n, params.tTheta, params.eps, begins, ends);
+                    for (int w = 0; w < nwin; ++w)
+                    {
+                        const size_t b = ofs + begins[w];
+                        (atomic ? votePosition<true> : votePosition<false>)(
+                            imageTheta_.data() + b, imageP1x_.data() + b, imageP1y_.data() + b,
+                            imageP2x_.data() + b, imageP2y_.data() + b, ends[w] - begins[w], params);
+                    }
                 }
             }
         };
