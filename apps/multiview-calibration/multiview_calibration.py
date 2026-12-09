@@ -539,7 +539,8 @@ def visualizeResults(detection_mask, Rs, Ts, Ks, distortions, models,
 
 def visualizeFromFile(file):
     file_read = cv.FileStorage(file, cv.FileStorage_READ)
-    assert file_read.isOpened(), file
+    if not file_read.isOpened():
+        raise OSError("Cannot open calibration results file: {}".format(file))
     read_keys = [
         'Rs', 'distortions', 'Ks', 'Ts', 'rvecs0', 'tvecs0',
         'errors_per_frame', 'output_pairs', 'image_points', 'models',
