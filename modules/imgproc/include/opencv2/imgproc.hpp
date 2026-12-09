@@ -2608,12 +2608,24 @@ void initInverseRectificationMap( InputArray cameraMatrix, InputArray distCoeffs
                            InputArray R, InputArray newCameraMatrix,
                            const Size& size, int m1type, OutputArray map1, OutputArray map2 );
 
-//! initializes maps for #remap for wide-angle
-CV_EXPORTS
+/** @brief Initializes maps for #remap for wide-angle camera images.
+
+@param cameraMatrix Input 3x3 camera matrix \f$A=\vecthreethree{f_x}{0}{c_x}{0}{f_y}{c_y}{0}{0}{1}\f$.
+@param distCoeffs Input vector of distortion coefficients of 4, 5, 8, 12 or 14 elements.
+@param imageSize Size of the source image.
+@param destImageWidth Width of the destination image.
+@param m1type Type of the first output map. Can be CV_32FC1, CV_32FC2 or CV_16SC2, see #convertMaps.
+@param map1 The first output map for #remap.
+@param map2 The second output map for #remap (empty when @p m1type is CV_32FC2).
+@param projType Projection type, see #UndistortTypes.
+@param alpha Optional projection parameter in range [0, 1).
+@return Computed scale factor for the projection map.
+ */
+CV_EXPORTS_W
 float initWideAngleProjMap(InputArray cameraMatrix, InputArray distCoeffs,
                            Size imageSize, int destImageWidth,
                            int m1type, OutputArray map1, OutputArray map2,
-                           enum UndistortTypes projType = PROJ_SPHERICAL_EQRECT, double alpha = 0);
+                           UndistortTypes projType = PROJ_SPHERICAL_EQRECT, double alpha = 0);
 inline
 float initWideAngleProjMap(InputArray cameraMatrix, InputArray distCoeffs,
                            Size imageSize, int destImageWidth,
