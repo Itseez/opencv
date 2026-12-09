@@ -809,6 +809,11 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
     dist_m: length of a grid cell
     models: NUM_CAMERAS (cv.CALIB_MODEL_PINHOLE | cv.CALIB_MODEL_FISHEYE)
     """
+    if len(files_with_images) != len(models):
+        raise ValueError("Expected one camera model per image list")
+    if len(grid_size) != 2:
+        raise ValueError("Expected grid_size to contain width and height")
+
 # [calib_init]
     if pattern_type.lower() == 'checkerboard' or pattern_type.lower() == 'charuco':
         pattern = chessboard_points(grid_size, dist_m)
@@ -827,7 +832,6 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
 
 # [calib_init]
 
-    assert len(files_with_images) == len(models) and len(grid_size) == 2
     if cam_ids is None:
         cam_ids = list(range(len(files_with_images)))
 
