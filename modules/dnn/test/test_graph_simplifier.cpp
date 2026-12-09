@@ -97,6 +97,9 @@ TEST_F(Test_Graph_Simplifier, SoftmaxSubgraph) {
     test_conformance("test_logsoftmax_axis_1_expanded", "Softmax");
     test_conformance("test_logsoftmax_large_number_expanded", "Softmax");
     test_conformance("test_logsoftmax_default_axis_expanded", "Softmax");
+    test("softmax_all_axes_no_fusion", std::vector<std::string>{"Exp", "NaryEltwise", "Reduce"});
+    test("softmax_axes_mismatch_no_fusion", std::vector<std::string>{"Exp", "NaryEltwise", "Reduce"});
+    test("log_softmax_axes_mismatch_no_fusion", std::vector<std::string>{"Exp", "Log", "NaryEltwise", "Reduce"});
 }
 
 TEST_F(Test_Graph_Simplifier, HardSwishSubgraph) {
@@ -119,6 +122,7 @@ TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {
     test("reduceL2_subgraph_2", "Normalize");
     test("reduceL2_subgraph", "Normalize");
     test("normalize_fusion", "Normalize");
+    test("normalize_two_axes_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce"});
 }
 
 TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {

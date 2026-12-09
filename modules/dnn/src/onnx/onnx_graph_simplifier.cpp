@@ -319,6 +319,24 @@ static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id
     return true;
 }
 
+// Reads the `axes` attribute of a reduction node; false unless it holds exactly one axis.
+static bool getSingleAxisAttr(const Ptr<ImportNodeWrapper>& node, int& axis)
+{
+    const opencv_onnx::NodeProto* proto = node.dynamicCast<ONNXNodeWrapper>()->node;
+    for (int i = 0; i < proto->attribute_size(); i++)
+    {
+        const opencv_onnx::AttributeProto& attr = proto->attribute(i);
+        if (attr.name() == "axes")
+        {
+            if (attr.ints_size() != 1)
+                return false;
+            axis = (int)attr.ints(0);
+            return true;
+        }
+    }
+    return false;
+}
+
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
     auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
     int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
@@ -1039,30 +1057,25 @@ protected:
 class SoftMaxSubgraphBase : public Subgraph
 {
 public:
-    SoftMaxSubgraphBase() : axis(1), id(-1) {}
+    SoftMaxSubgraphBase() : axis(1), id(-1), sumId(-1) {}
 
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
-        if (Subgraph::match(net, nodeId, matchedNodesIds))
-        {
-            CV_Assert(id >= 0 && id < matchedNodesIds.size());
-            Ptr<ImportNodeWrapper> sum = net->getNode(matchedNodesIds[id]);
-            opencv_onnx::NodeProto* node = sum.dynamicCast<ONNXNodeWrapper>()->node;
-
-            for (int i = 0; i < node->attribute_size(); i++)
-            {
-                opencv_onnx::AttributeProto attr = node->attribute(i);
-                if (attr.name() != "axes")
-                    continue;
-                if (attr.ints_size() != 1)
-                    CV_Error(Error::StsNotImplemented, format("Unexpected number of axes: %d", attr.ints_size()));
-                axis = attr.ints(0);
-                return true;
-            }
-            CV_Error(Error::StsNotImplemented, "Missed axes attribute");
-        }
-        return false;
+        if (!Subgraph::match(net, nodeId, matchedNodesIds))
+            return false;
+        CV_Assert(id >= 0 && id < matchedNodesIds.size());
+        // Softmax normalizes along one axis: a reduction over all or several axes is not fused.
+        if (!getSingleAxisAttr(net->getNode(matchedNodesIds[id]), axis))
+            return false;
+        if (sumId < 0)
+            return true;
+        // The ReduceSum (axes as input since opset 13) must reduce the same axis as ReduceMax.
+        Mat sumAxes = extractConstant(net, matchedNodesIds[sumId], 1);
+        if (sumAxes.total() != 1)
+            return false;
+        sumAxes.convertTo(sumAxes, CV_32S);
+        return sumAxes.at<int>(0) == axis;
     }
 
     virtual void finalize(const Ptr<ImportGraphWrapper>&,
@@ -1086,7 +1099,7 @@ public:
 
 protected:
     int axis;
-    int id;
+    int id, sumId;
 };
 
 class SoftMaxSubgraph : public SoftMaxSubgraphBase
@@ -1116,6 +1129,7 @@ public:
         int sub = addNodeToMatch("Sub", input, reducemax);
         int exp = addNodeToMatch("Exp", sub);
         int reducesum = addNodeToMatch("ReduceSum", exp, addNodeToMatch(""));
+        sumId = reducesum;
         addNodeToMatch("Div", exp, reducesum);
         setFusedNode("Softmax", input);
     }
@@ -1134,6 +1148,7 @@ public:
         int sub_1 = addNodeToMatch("Sub", input, reducemax);
         int exp = addNodeToMatch("Exp", sub_1);
         int reducesum = addNodeToMatch("ReduceSum", exp, addNodeToMatch(""));
+        sumId = reducesum;
         int log = addNodeToMatch("Log", reducesum);
         addNodeToMatch("Sub", sub_1, log);
         setFusedNode("LogSoftmax", input);
@@ -1287,24 +1302,9 @@ public:
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
-        if (Subgraph::match(net, nodeId, matchedNodesIds))
-        {
-            Ptr<ImportNodeWrapper> norm = net->getNode(matchedNodesIds[normNodeOrder]);
-            opencv_onnx::NodeProto* node = norm.dynamicCast<ONNXNodeWrapper>()->node;
-
-            for (int i = 0; i < node->attribute_size(); i++)
-            {
-                opencv_onnx::AttributeProto attr = node->attribute(i);
-                if (attr.name() != "axes")
-                    continue;
-                if (attr.ints_size() != 1)
-                    CV_Error(Error::StsNotImplemented, format("Unexpected number of axes: %d", attr.ints_size()));
-                axis = attr.ints(0);
-                return true;
-            }
-            CV_Error(Error::StsNotImplemented, "Missed axes attribute");
-        }
-        return false;
+        // Only a reduction over a single axis is fused; others run as separate layers.
+        return Subgraph::match(net, nodeId, matchedNodesIds) &&
+               getSingleAxisAttr(net->getNode(matchedNodesIds[normNodeOrder]), axis);
     }
 
     virtual void finalize(const Ptr<ImportGraphWrapper>&,

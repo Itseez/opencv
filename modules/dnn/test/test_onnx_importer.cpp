@@ -3876,6 +3876,15 @@ TEST_P(Test_ONNX_layers, Gelu)
     testONNXModels("gelu_approximation_not_gelu");
 }
 
+// Reductions over all or several axes, or over different axes, must not be fused into Softmax or Normalize.
+TEST_P(Test_ONNX_layers, FusionReduceAxes)
+{
+    testONNXModels("softmax_all_axes_no_fusion");
+    testONNXModels("normalize_two_axes_no_fusion");
+    testONNXModels("softmax_axes_mismatch_no_fusion");
+    testONNXModels("log_softmax_axes_mismatch_no_fusion");
+}
+
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
 {
     testONNXModels("clip-vit-base-head");
