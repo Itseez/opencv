@@ -79,13 +79,6 @@ static void requireDiscreteOpenCL()
         throw SkipTestException("Requires OpenCL device without host-unified memory");
 }
 
-struct UseOpenCLGuard
-{
-    bool prev;
-    explicit UseOpenCLGuard(bool enable) : prev(cv::ocl::useOpenCL()) { cv::ocl::setUseOpenCL(enable); }
-    ~UseOpenCLGuard() { cv::ocl::setUseOpenCL(prev); }
-};
-
 static Mat makeSyntheticFeatureImage(RNG& rng)
 {
     Mat img(280, 340, CV_8UC1);
@@ -171,14 +164,8 @@ TEST_P(Features2d_AKAZE_OclTieRounding, ocl_matches_cpu_at_tie_sizes_and_half_pi
 
     Mat descCpu;
     UMat descOclU;
-    {
-        UseOpenCLGuard guard(false);
-        akaze->compute(img, kpsCpu, descCpu);
-    }
-    {
-        UseOpenCLGuard guard(true);
-        akaze->compute(uimg, kpsOcl, descOclU);
-    }
+    akaze->compute(img, kpsCpu, descCpu);
+    akaze->compute(uimg, kpsOcl, descOclU);
     Mat descOcl = descOclU.getMat(ACCESS_READ);
     ASSERT_EQ(descCpu.size(), descOcl.size());
     EXPECT_EQ(0.0, cvtest::norm(descCpu, descOcl, NORM_HAMMING))
@@ -214,12 +201,9 @@ TEST(Features2d_AKAZE, ocl_rounds_octave1_tie_scale_to_even)
             kpsHi.push_back(KeyPoint((float)x, (float)y, 10.4f, 0.0f, 1.0f, 1, 4));
         }
     UMat uLo, uTie, uHi;
-    {
-        UseOpenCLGuard guard(true);
-        akaze->compute(uimg, kpsLo, uLo);
-        akaze->compute(uimg, kpsTie, uTie);
-        akaze->compute(uimg, kpsHi, uHi);
-    }
+    akaze->compute(uimg, kpsLo, uLo);
+    akaze->compute(uimg, kpsTie, uTie);
+    akaze->compute(uimg, kpsHi, uHi);
     EXPECT_EQ(0.0, cvtest::norm(uTie.getMat(ACCESS_READ), uLo.getMat(ACCESS_READ), NORM_HAMMING));
     EXPECT_GT(cvtest::norm(uTie.getMat(ACCESS_READ), uHi.getMat(ACCESS_READ), NORM_HAMMING), 50.0);
 #endif
@@ -300,7 +284,6 @@ TEST(Features2d_KAZE, ocl_rounds_tie_scale_to_even)
             for (int x = 70; x <= 280; x += 35)
                 kps.push_back(KeyPoint((float)x, (float)y, sz, 0.0f, 1.0f, 0, 2));
         UMat udesc;
-        UseOpenCLGuard guard(true);
         kaze->compute(uimg, kps, udesc);
         return udesc.getMat(ACCESS_READ).clone();
     };
