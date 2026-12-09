@@ -567,7 +567,7 @@ cv::Moments cv::moments( InputArray _src, bool binary )
 
     const int xtiles = (size.width + TILE_SIZE - 1) / TILE_SIZE;
     const int ytiles = (size.height + TILE_SIZE - 1) / TILE_SIZE;
-    std::vector<double> tileMoments((size_t)ytiles * xtiles * 10);
+    AutoBuffer<double> tileMoments((size_t)ytiles * xtiles * 10);
 
     parallel_for_(Range(0, ytiles), [&](const Range& range)
     {
