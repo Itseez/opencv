@@ -767,9 +767,10 @@ public:
         if (padMode == "SAME")
         {
             for (int i = 0; i < pads_begin.size(); i++) {
-                if (strides[i] <= kernel_size[i])
+                const int kernel_extent = dilations[i] * (kernel_size[i] - 1) + 1;
+                if (strides[i] <= kernel_extent)
                 {
-                    int pads_at_i = kernel_size[i] - 1 - (shape_x[i+2] - 1 + strides[i]) % strides[i];
+                    int pads_at_i = kernel_extent - 1 - (shape_x[i+2] - 1 + strides[i]) % strides[i];
                     pads_begin[i] = pads_at_i / 2;
                     // if odd, add extra padding to the end for SAME_UPPER
                     // or to the beginning for SAME_LOWER. Since here we cannot
