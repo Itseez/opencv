@@ -53,7 +53,19 @@ inline float shDcToColor(float dc)
 // Sigma = R S S^T R^T, symmetric positive semi-definite for any rotation and scale.
 inline Matx33f covariance(const Vec3f& scale, const Vec4f& rot)
 {
-    Matx33f rs = Quatf(rot[0], rot[1], rot[2], rot[3]).toRotMat3x3(QUAT_ASSUME_NOT_UNIT);
+    Quatf q(rot[0], rot[1], rot[2], rot[3]);
+    const float n = q.norm();
+    if (n < Quatf::CV_QUAT_EPS)
+    {
+        q = Quatf(1.f, 0.f, 0.f, 0.f);
+    }
+    else
+    {
+        const float inv = 1.f / n;
+        q = Quatf(rot[0] * inv, rot[1] * inv, rot[2] * inv, rot[3] * inv);
+    }
+
+    Matx33f rs = q.toRotMat3x3(QUAT_ASSUME_UNIT);
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
             rs(i, j) *= scale[j];
