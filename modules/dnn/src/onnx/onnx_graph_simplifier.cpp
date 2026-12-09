@@ -319,6 +319,16 @@ static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id
     return true;
 }
 
+// True if input `input_id` of node `node_id` is a scalar constant equal to `expected`.
+static bool isScalarConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, float expected)
+{
+    Mat m = extractConstant(net, node_id, input_id);
+    if (m.total() != 1)
+        return false;
+    m.convertTo(m, CV_32F);
+    return m.at<float>(0) == expected;
+}
+
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
     auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
     int initializer_id = onnx_net->getInputInitializerId(node_id, input_id);
@@ -1380,7 +1390,7 @@ public:
     {
         int input = addNodeToMatch("");
         int power = addNodeToMatch("Constant");
-        int squared = addNodeToMatch("Pow", input, power);
+        squared = addNodeToMatch("Pow", input, power);
         int sum = addNodeToMatch("ReduceSum", squared);
         int sqrtNode = addNodeToMatch("Sqrt", sum);
         int eps = addNodeToMatch("Constant");
@@ -1389,6 +1399,16 @@ public:
         addNodeToMatch("Div", input, add);
         setFusedNode("Normalize", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
+               isScalarConstant(net, matchedNodesIds[squared], 1, 2.f);
+    }
+
+private:
+    int squared;
 };
 
 class NormalizeSubgraph4 : public NormalizeSubgraphBase
@@ -1419,10 +1439,20 @@ public:
         int clip = addNodeToMatch("Clip", sum);
         int sqrt = addNodeToMatch("Sqrt", clip);
         int one = addNodeToMatch("Constant");
-        int div = addNodeToMatch("Div", one, sqrt);
+        div = addNodeToMatch("Div", one, sqrt);
         addNodeToMatch("Mul", input, div);
         setFusedNode("Normalize", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return NormalizeSubgraphBase::match(net, nodeId, matchedNodesIds) &&
+               isScalarConstant(net, matchedNodesIds[div], 0, 1.f);
+    }
+
+private:
+    int div;
 };
 
 /*  Constant folding shape for Expand.
@@ -1576,12 +1606,24 @@ public:
     SoftplusSubgraph()
     {
         int input = addNodeToMatch("");
-        int exp = addNodeToMatch("Exp", input);
+        exp = addNodeToMatch("Exp", input);
         int addVal = addNodeToMatch("");
-        int add = addNodeToMatch("Add", addVal, exp);
+        add = addNodeToMatch("Add", addVal, exp);
         addNodeToMatch("Log", add);
         setFusedNode("Softplus", input);
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        float addVal;
+        return Subgraph::match(net, nodeId, matchedNodesIds) &&
+               extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[exp], addVal) &&
+               addVal == 1.f;
+    }
+
+private:
+    int exp, add;
 };
 
 class ExtractScalesSubgraph : public Subgraph
@@ -1743,8 +1785,15 @@ public:
         shape1 = addNodeToMatch("");
         shape2 = addNodeToMatch("");
     }
+
+    virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
+                       std::vector<int>& matchedNodesIds) CV_OVERRIDE
+    {
+        return Subgraph::match(net, nodeId, matchedNodesIds) &&
+               isScalarConstant(net, matchedNodesIds[divNode], 0, 1.f);
+    }
 protected:
-    int input, var, mean, weight, bias, A, shape1, shape2;
+    int input, var, mean, weight, bias, A, shape1, shape2, divNode;
 };
 
 class BatchNormalizationSubgraph1 : public BatchNormalizationSubgraphBase
@@ -1759,7 +1808,7 @@ public:
         int shape4 = addNodeToMatch("Constant");
         int reshape4 = addNodeToMatch("Reshape", mean, shape4);
         int sqrtNode = addNodeToMatch("Sqrt", reshape3);
-        int divNode = addNodeToMatch("Div", A, sqrtNode);
+        divNode = addNodeToMatch("Div", A, sqrtNode);
         int mul1 = addNodeToMatch("Mul", reshape1, divNode);
         int mul2 = addNodeToMatch("Mul", reshape4, mul1);
         int sub = addNodeToMatch("Sub", reshape2, mul2);
@@ -1775,7 +1824,7 @@ public:
     BatchNormalizationSubgraph2()
     {
         int sqrtNode = addNodeToMatch("Sqrt", var);
-        int divNode = addNodeToMatch("Div", A, sqrtNode);
+        divNode = addNodeToMatch("Div", A, sqrtNode);
         int mul1 = addNodeToMatch("Mul", weight, divNode);
         int reshape2 = addNodeToMatch("Reshape", mul1, shape2);
 

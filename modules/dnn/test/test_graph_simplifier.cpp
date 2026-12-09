@@ -119,6 +119,8 @@ TEST_F(Test_Graph_Simplifier, NormalizeSubgraph) {
     test("reduceL2_subgraph_2", "Normalize");
     test("reduceL2_subgraph", "Normalize");
     test("normalize_fusion", "Normalize");
+    test("normalize_pow3_no_fusion", std::vector<std::string>{"NaryEltwise", "Reduce", "Sqrt"});
+    test("normalize_numerator2_no_fusion", std::vector<std::string>{"Clip", "NaryEltwise", "Reduce", "Sqrt"});
 }
 
 TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {
@@ -128,6 +130,7 @@ TEST_F(Test_Graph_Simplifier, BatchNormalizationSubgraph) {
     */
     test("frozenBatchNorm2d", "BatchNorm");
     test("batch_norm_subgraph", "BatchNorm");
+    test("batch_norm_numerator2_no_fusion", "NaryEltwise");
 }
 
 TEST_F(Test_Graph_Simplifier, ExpandSubgraph) {
@@ -141,6 +144,7 @@ TEST_F(Test_Graph_Simplifier, MishSubgraph) {
     */
     test("mish_no_softplus", "Mish");
     test("mish", "Mish");
+    test("mish_add2_no_fusion", std::vector<std::string>{"Exp", "Log", "NaryEltwise", "TanH"});
 }
 
 TEST_F(Test_Graph_Simplifier, AttentionSubgraph) {
