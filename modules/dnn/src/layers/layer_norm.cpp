@@ -68,15 +68,16 @@ public:
 
         auto x_shape = inputs[0];
         int x_ndims = static_cast<int>(x_shape.size());
+        const int norm_axis = normalize_axis(axis, x_ndims);
 
         // Weight and bias are either constants or variable
         auto w_shape = blobs.empty() ? inputs[1] : shape(blobs.front());
         // if axis == last_dim, scale and b are both 1d tensor (represented as 2d mat nx1)
         int w_ndims = static_cast<int>(w_shape.size());
-        w_ndims = (axis == x_ndims - 1 && w_ndims == 2) ? w_ndims - 1 : w_ndims;
-        CV_CheckEQ(x_ndims - axis, w_ndims, "LayerNorm: shape of weight does not match with given axis and shape of input");
+        w_ndims = (norm_axis == x_ndims - 1 && w_ndims == 2) ? w_ndims - 1 : w_ndims;
+        CV_CheckEQ(x_ndims - norm_axis, w_ndims, "LayerNorm: shape of weight does not match with given axis and shape of input");
         for (int i = 0; i < w_ndims; ++i)
-            CV_CheckEQ(x_shape[axis+i], w_shape[i], "LayerNorm: weight dimensions does not match with input dimensions");
+            CV_CheckEQ(x_shape[norm_axis + i], w_shape[i], "LayerNorm: weight dimensions does not match with input dimensions");
         if (num_inputs >= 3)
         {
             auto b_shape = blobs.empty() ? inputs[2] : shape(blobs.back());
@@ -89,13 +90,7 @@ public:
         return false;
     }
 
-    virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE {
-        std::vector<Mat> inputs;
-        inputs_arr.getMatVector(inputs);
-
-        const auto input_shape = shape(inputs[0]);
-        axis = normalize_axis(axis, static_cast<int>(input_shape.size()));
-
+    virtual void finalize(InputArrayOfArrays, OutputArrayOfArrays) CV_OVERRIDE {
 #ifdef HAVE_OPENCL
         weight_umat.release();
         bias_umat.release();
@@ -123,12 +118,13 @@ public:
         const auto &input = inputs[0];
         const auto &scale = blobs.empty() ? inputs[1] : blobs.front();
         auto &output = outputs[0];
+        const int norm_axis = normalize_axis(axis, input.dims);
 
         if ((inputs.size() + blobs.size()) >= 3) {
             const auto &bias = blobs.empty() ? inputs[2] : blobs.back();
-            fastNorm(input, scale, bias, output, epsilon, static_cast<size_t>(axis));
+            fastNorm(input, scale, bias, output, epsilon, static_cast<size_t>(norm_axis));
         } else {
-            fastNorm(input, scale, output, epsilon, static_cast<size_t>(axis));
+            fastNorm(input, scale, output, epsilon, static_cast<size_t>(norm_axis));
         }
     }
 
@@ -150,8 +146,9 @@ public:
         auto &output = outputs[0];
 
         const auto input_shape = shape(input);
-        size_t loops = static_cast<size_t>(total(input_shape, 0, axis)),
-               norm_size = static_cast<size_t>(total(input_shape, axis));
+        const int norm_axis = normalize_axis(axis, static_cast<int>(input_shape.size()));
+        size_t loops = static_cast<size_t>(total(input_shape, 0, norm_axis)),
+               norm_size = static_cast<size_t>(total(input_shape, norm_axis));
         float inv_norm_size = 1.f / norm_size;
 
         if (weight_umat.empty()) {
@@ -244,16 +241,18 @@ public:
 
         auto input_tensor_wrapper = inputs[0].dynamicCast<CannBackendWrapper>();
         auto input_tensor_desc = input_tensor_wrapper->getTensorDesc();
+        const int input_dims = static_cast<int>(input_tensor_desc->GetShape().GetDimNum());
+        const int norm_axis = normalize_axis(axis, input_dims);
 
-        CV_CheckNE(axis, static_cast<int>(input_tensor_desc->GetShape().GetDimNum() - 1), "LayerNorm: CANN does not support axis set as last axis due to 1D mat compatibility issue");
+        CV_CheckNE(norm_axis, input_dims - 1, "LayerNorm: CANN does not support axis set as last axis due to 1D mat compatibility issue");
 
         auto last_node = nodes[0].dynamicCast<CannBackendNode>()->getOp();
 
         auto op = std::make_shared<ge::op::LayerNorm>(name);
 
         // set attrs
-        op->set_attr_begin_norm_axis(axis);
-        op->set_attr_begin_params_axis(axis);
+        op->set_attr_begin_norm_axis(norm_axis);
+        op->set_attr_begin_params_axis(norm_axis);
         op->set_attr_epsilon(epsilon);
 
         // set inputs
@@ -306,13 +305,14 @@ public:
                                         const std::vector<Ptr<BackendNode> >& nodes) CV_OVERRIDE {
         auto ieInpNode = nodes[0].dynamicCast<InfEngineNgraphNode>()->node;
         const auto &input_shape = ieInpNode.get_shape();
+        const int norm_axis = normalize_axis(axis, static_cast<int>(input_shape.size()));
         std::shared_ptr<ov::Node> mvn, result;
         ov::Output<ov::Node> scale, bias;
 
         // mvn
         // https://docs.openvino.ai/2023.1/openvino_docs_ops_normalization_MVN_6.html
-        std::vector<int64_t> axes_v(input_shape.size() - axis);
-        std::iota(axes_v.begin(), axes_v.end(), axis);
+        std::vector<int64_t> axes_v(input_shape.size() - norm_axis);
+        std::iota(axes_v.begin(), axes_v.end(), norm_axis);
         auto axes = std::make_shared<ov::op::v0::Constant>(ov::element::i64, ov::Shape{axes_v.size()}, axes_v.data());
         bool normalize_variance = true;
         mvn = std::make_shared<ov::op::v6::MVN>(ieInpNode, axes, normalize_variance, epsilon, ov::op::MVNEpsMode::INSIDE_SQRT);
@@ -333,7 +333,7 @@ public:
                 bias = std::make_shared<ov::op::v0::Constant>(ov::element::f32, std::vector<size_t>(bias_shape.begin(), bias_shape.end()), bias_mat.data);
             }
         }
-        if (axis == -1 || axis == input_shape.size() - 1) { // special case for 1D tensor (2D mat)
+        if (norm_axis == static_cast<int>(input_shape.size()) - 1) { // special case for 1D tensor (2D mat)
             std::vector<int64_t> shared_shape_v(input_shape.size(), 1);
             shared_shape_v.back() = -1;
             auto shared_shape = std::make_shared<ov::op::v0::Constant>(ov::element::i64, ov::Shape{shared_shape_v.size()}, shared_shape_v.data());
@@ -360,12 +360,13 @@ public:
 
         auto input_wrapper = inputs[0].dynamicCast<CUDABackendWrapper>();
         auto input_shape = input_wrapper->getShape();
-        size_t loops = static_cast<size_t>(total(input_shape, 0, axis));
+        const int norm_axis = normalize_axis(axis, static_cast<int>(input_shape.size()));
+        size_t loops = static_cast<size_t>(total(input_shape, 0, norm_axis));
 
         const auto scale = blobs.empty() ? Mat() : blobs.front(),
                    bias = blobs.empty() ? Mat() : blobs.back();
 
-        return make_cuda_node<cuda4dnn::LayerNormOp>(preferableTarget, std::move(context->stream), scale, bias, axis, epsilon, loops);
+        return make_cuda_node<cuda4dnn::LayerNormOp>(preferableTarget, std::move(context->stream), scale, bias, norm_axis, epsilon, loops);
     }
 #endif // HAVE_CUDA
 };
