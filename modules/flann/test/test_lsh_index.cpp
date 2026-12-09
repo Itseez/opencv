@@ -165,26 +165,21 @@ TEST(Flann_LSH, load_rejects_invalid_stream)
         EXPECT_THROW(loaded.load(features, file.path), cv::Exception);
     }
 
-    // key_size larger than the saved features' bit width (2 bytes = 16 bits, with key_size = 20); the file
-    // is written by hand because building an LSH index on features narrower than size_t is not supported
+    // key_size larger than the saved features' bit width (2 bytes = 16 bits, with key_size = 20);
+    // the saved file is patched because building an LSH index with key_size > feature bits throws
     Mat narrow(32, 2, CV_8UC1);
     theRNG().fill(narrow, RNG::UNIFORM, 0, 256);
     {
-        const size_t matrix_ofs = params_ofs + 3 * sizeof(int);
-        std::vector<char> narrowBuf(saved.begin(), saved.begin() + matrix_ofs + sizeof(cvflann::Matrix<uchar>));
-        cvflann::IndexHeader hdr;
-        memcpy(&hdr, &narrowBuf[0], sizeof(hdr));
-        hdr.cols = (size_t)narrow.cols;
-        memcpy(&narrowBuf[0], &hdr, sizeof(hdr));
+        TempFile narrowFile(".flann");
+        {
+            flann::Index narrowBuilt(narrow, flann::LshIndexParams(4, 12, 1));
+            narrowBuilt.save(narrowFile.path);
+        }
+        std::vector<char> narrowBuf = readFileBytes(narrowFile.path);
         setIntAt(narrowBuf, params_ofs + sizeof(int), 20);
-        cvflann::Matrix<uchar> matHdr;
-        memcpy(&matHdr, &narrowBuf[matrix_ofs], sizeof(matHdr));
-        matHdr.cols = matHdr.stride = (size_t)narrow.cols;
-        memcpy(&narrowBuf[matrix_ofs], &matHdr, sizeof(matHdr));
-        narrowBuf.insert(narrowBuf.end(), (const char*)narrow.data, (const char*)narrow.data + narrow.total());
-        writeFileBytes(file.path, narrowBuf);
+        writeFileBytes(narrowFile.path, narrowBuf);
         flann::Index loaded;
-        EXPECT_THROW(loaded.load(narrow, file.path), cv::Exception);
+        EXPECT_THROW(loaded.load(narrow, narrowFile.path), cv::Exception);
     }
 
     // saved Matrix with one row less or one column more than the header that load() checks, data to match

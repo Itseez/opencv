@@ -159,8 +159,6 @@ public:
             FLANN_THROW(cv::Error::StsParseError, "Cannot read from file");
         if (saved.rows != dataset_.rows || saved.cols != dataset_.cols)
             FLANN_THROW(cv::Error::StsParseError, "Invalid dataset size in LSH index file");
-        if (((size_t)key_size + sizeof(ElementType) * CHAR_BIT - 1) / (sizeof(ElementType) * CHAR_BIT) > saved.cols)
-            FLANN_THROW(cv::Error::StsParseError, "Invalid LSH index parameters in file");
         const size_t count = saved.rows * saved.cols;
         std::unique_ptr<ElementType[]> data(count ? new ElementType[count] : NULL);
         if (count && fread(data.get(), sizeof(ElementType), count, stream) != count)
