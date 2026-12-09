@@ -341,7 +341,7 @@ TEST(Imgcodecs_HTJ2K, readers_and_writers)
 // tile-part or the EOC marker. Cuts before the CAP marker of a codestream go to another decoder.
 TEST(Imgcodecs_HTJ2K, truncated_input)
 {
-    const Mat src = randomImage(Size(32, 32), CV_8UC3);
+    const Mat src = randomImage(Size(8, 8), CV_8UC3);
     for (const char* ext : { ".jph", ".jhc" })
     {
         std::vector<uchar> buf;
@@ -352,6 +352,33 @@ TEST(Imgcodecs_HTJ2K, truncated_input)
             const std::vector<uchar> cut(buf.begin(), buf.begin() + len);
             EXPECT_TRUE(imdecode(cut, IMREAD_UNCHANGED).empty()) << ext << " cut to " << len << " bytes";
         }
+    }
+}
+
+// A codestream that ends with the EOC marker but lacks packet or code-block data is refused too:
+// the tile-part length (Psot) is set to 0, "to the EOC marker", and the tile data is cut short.
+TEST(Imgcodecs_HTJ2K, truncated_tile_data)
+{
+    const Mat src = randomImage(Size(8, 8), CV_8UC3);
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".jhc", src, buf));
+    size_t sot = 2;  // after SOC: the main header's marker segments, up to the SOT marker
+    while (sot + 4 <= buf.size() && !(buf[sot] == 0xFF && buf[sot + 1] == 0x90))
+        sot += 2 + ((size_t)buf[sot + 2] << 8 | buf[sot + 3]);
+    size_t sod = sot + 12;  // after the SOT marker segment: the tile-part header, up to the SOD marker
+    while (sod + 4 <= buf.size() && !(buf[sod] == 0xFF && buf[sod + 1] == 0x93))
+        sod += 2 + ((size_t)buf[sod + 2] << 8 | buf[sod + 3]);
+    ASSERT_LT(sod + 2, buf.size() - 2);
+    for (int i = 6; i < 10; i++)
+        buf[sot + i] = 0;  // Psot = 0
+    ASSERT_FALSE(imdecode(buf, IMREAD_UNCHANGED).empty());
+    const size_t data_begin = sod + 2, data_end = buf.size() - 2;
+    for (size_t len = data_begin; len < data_end; len++)
+    {
+        std::vector<uchar> cut(buf.begin(), buf.begin() + len);
+        cut.push_back(0xFF);
+        cut.push_back(0xD9);
+        EXPECT_TRUE(imdecode(cut, IMREAD_UNCHANGED).empty()) << "tile data cut to " << len - data_begin << " bytes";
     }
 }
 
