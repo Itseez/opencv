@@ -3229,6 +3229,42 @@ TEST_P(Core_SumWide, no_32bit_wraparound)
 INSTANTIATE_TEST_CASE_P(/**/, Core_SumWide,
     testing::Combine(testing::Values(1, 2, 3, 4), testing::Values(4, 7, 127)));
 
+typedef testing::TestWithParam<tuple<int, int>> Core_Sum3C;
+
+TEST_P(Core_Sum3C, accuracy)
+{
+    int depth = get<0>(GetParam());
+    int npix  = get<1>(GetParam());
+    int type  = CV_MAKETYPE(depth, 3);
+
+    RNG rng(42 + depth * 1000 + npix);
+    Mat src(1, npix, type);
+    double lo = (depth == CV_8U || depth == CV_16U) ? 0 : (depth == CV_8S ? -128 : -32768);
+    double hi = depth == CV_8U ? 255 : (depth == CV_8S ? 127 : (depth == CV_16U ? 65535 : 32767));
+    rng.fill(src, RNG::UNIFORM, lo, hi + 1);
+
+    Scalar got = cv::sum(src);
+
+    Mat srcf;
+    src.convertTo(srcf, CV_64FC3);
+    Scalar ref = cv::sum(srcf);
+
+    for (int c = 0; c < 3; c++)
+        EXPECT_DOUBLE_EQ(ref[c], got[c]) << "depth=" << depth << " npix=" << npix << " channel=" << c;
+
+    for (double v : {lo, hi})
+    {
+        Scalar sum_v = cv::sum(Mat(1, npix, type, Scalar::all(v)));
+        for (int c = 0; c < 3; c++)
+            EXPECT_EQ(npix * v, sum_v[c]) << "depth=" << depth << " npix=" << npix << " value=" << v << " channel=" << c;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Core, Core_Sum3C,
+    testing::Combine(
+        testing::Values(CV_8U, CV_8S, CV_16U, CV_16S),
+        testing::Values(15, 16, 64, 300, 9600)));
+
 TEST(Core_MeanStdDev, regression_multichannel)
 {
     {

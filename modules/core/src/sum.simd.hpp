@@ -29,8 +29,44 @@ struct Sum_SIMD<uchar, int>
 {
     int operator () (const uchar * src0, const uchar * mask, int * dst, int len, int cn) const
     {
-        if (mask || (cn != 1 && cn != 2 && cn != 4))
+        if (mask || (cn != 1 && cn != 2 && cn != 3 && cn != 4))
             return 0;
+        if (cn == 3)
+        {
+            int p = 0;
+            v_uint32 v_sum0 = vx_setzero_u32();
+            v_uint32 v_sum1 = vx_setzero_u32();
+            v_uint32 v_sum2 = vx_setzero_u32();
+            int len0 = len & -VTraits<v_uint8>::vlanes();
+            while (p < len0)
+            {
+                const int ptmp = min(p + 256 * VTraits<v_uint16>::vlanes(), len0);
+                v_uint16 v_s0 = vx_setzero_u16();
+                v_uint16 v_s1 = vx_setzero_u16();
+                v_uint16 v_s2 = vx_setzero_u16();
+                for (; p < ptmp; p += VTraits<v_uint8>::vlanes())
+                {
+                    v_uint8 a, b, c;
+                    v_load_deinterleave(src0 + p * 3, a, b, c);
+                    v_uint16 al, ah, bl, bh, cl, ch;
+                    v_expand(a, al, ah);
+                    v_expand(b, bl, bh);
+                    v_expand(c, cl, ch);
+                    v_s0 = v_add(v_s0, v_add(al, ah));
+                    v_s1 = v_add(v_s1, v_add(bl, bh));
+                    v_s2 = v_add(v_s2, v_add(cl, ch));
+                }
+                v_uint32 h0, h1;
+                v_expand(v_s0, h0, h1); v_sum0 = v_add(v_sum0, v_add(h0, h1));
+                v_expand(v_s1, h0, h1); v_sum1 = v_add(v_sum1, v_add(h0, h1));
+                v_expand(v_s2, h0, h1); v_sum2 = v_add(v_sum2, v_add(h0, h1));
+            }
+            dst[0] += (int)v_reduce_sum(v_sum0);
+            dst[1] += (int)v_reduce_sum(v_sum1);
+            dst[2] += (int)v_reduce_sum(v_sum2);
+            v_cleanup();
+            return p;
+        }
         len *= cn;
 
         int x = 0;
@@ -84,8 +120,44 @@ struct Sum_SIMD<schar, int>
 {
     int operator () (const schar * src0, const uchar * mask, int * dst, int len, int cn) const
     {
-        if (mask || (cn != 1 && cn != 2 && cn != 4))
+        if (mask || (cn != 1 && cn != 2 && cn != 3 && cn != 4))
             return 0;
+        if (cn == 3)
+        {
+            int p = 0;
+            v_int32 v_sum0 = vx_setzero_s32();
+            v_int32 v_sum1 = vx_setzero_s32();
+            v_int32 v_sum2 = vx_setzero_s32();
+            int len0 = len & -VTraits<v_int8>::vlanes();
+            while (p < len0)
+            {
+                const int ptmp = min(p + 256 * VTraits<v_int16>::vlanes(), len0);
+                v_int16 v_s0 = vx_setzero_s16();
+                v_int16 v_s1 = vx_setzero_s16();
+                v_int16 v_s2 = vx_setzero_s16();
+                for (; p < ptmp; p += VTraits<v_int8>::vlanes())
+                {
+                    v_int8 a, b, c;
+                    v_load_deinterleave(src0 + p * 3, a, b, c);
+                    v_int16 al, ah, bl, bh, cl, ch;
+                    v_expand(a, al, ah);
+                    v_expand(b, bl, bh);
+                    v_expand(c, cl, ch);
+                    v_s0 = v_add(v_s0, v_add(al, ah));
+                    v_s1 = v_add(v_s1, v_add(bl, bh));
+                    v_s2 = v_add(v_s2, v_add(cl, ch));
+                }
+                v_int32 h0, h1;
+                v_expand(v_s0, h0, h1); v_sum0 = v_add(v_sum0, v_add(h0, h1));
+                v_expand(v_s1, h0, h1); v_sum1 = v_add(v_sum1, v_add(h0, h1));
+                v_expand(v_s2, h0, h1); v_sum2 = v_add(v_sum2, v_add(h0, h1));
+            }
+            dst[0] += v_reduce_sum(v_sum0);
+            dst[1] += v_reduce_sum(v_sum1);
+            dst[2] += v_reduce_sum(v_sum2);
+            v_cleanup();
+            return p;
+        }
         len *= cn;
 
         int x = 0;
@@ -139,8 +211,32 @@ struct Sum_SIMD<ushort, int>
 {
     int operator () (const ushort * src0, const uchar * mask, int * dst, int len, int cn) const
     {
-        if (mask || (cn != 1 && cn != 2 && cn != 4))
+        if (mask || (cn != 1 && cn != 2 && cn != 3 && cn != 4))
             return 0;
+        if (cn == 3)
+        {
+            int p = 0;
+            v_uint32 v_sum0 = vx_setzero_u32();
+            v_uint32 v_sum1 = vx_setzero_u32();
+            v_uint32 v_sum2 = vx_setzero_u32();
+            for (; p <= len - VTraits<v_uint16>::vlanes(); p += VTraits<v_uint16>::vlanes())
+            {
+                v_uint16 a, b, c;
+                v_load_deinterleave(src0 + p * 3, a, b, c);
+                v_uint32 al, ah, bl, bh, cl, ch;
+                v_expand(a, al, ah);
+                v_expand(b, bl, bh);
+                v_expand(c, cl, ch);
+                v_sum0 = v_add(v_sum0, v_add(al, ah));
+                v_sum1 = v_add(v_sum1, v_add(bl, bh));
+                v_sum2 = v_add(v_sum2, v_add(cl, ch));
+            }
+            dst[0] += (int)v_reduce_sum(v_sum0);
+            dst[1] += (int)v_reduce_sum(v_sum1);
+            dst[2] += (int)v_reduce_sum(v_sum2);
+            v_cleanup();
+            return p;
+        }
         len *= cn;
 
         int x = 0;
@@ -178,8 +274,32 @@ struct Sum_SIMD<short, int>
 {
     int operator () (const short * src0, const uchar * mask, int * dst, int len, int cn) const
     {
-        if (mask || (cn != 1 && cn != 2 && cn != 4))
+        if (mask || (cn != 1 && cn != 2 && cn != 3 && cn != 4))
             return 0;
+        if (cn == 3)
+        {
+            int p = 0;
+            v_int32 v_sum0 = vx_setzero_s32();
+            v_int32 v_sum1 = vx_setzero_s32();
+            v_int32 v_sum2 = vx_setzero_s32();
+            for (; p <= len - VTraits<v_int16>::vlanes(); p += VTraits<v_int16>::vlanes())
+            {
+                v_int16 a, b, c;
+                v_load_deinterleave(src0 + p * 3, a, b, c);
+                v_int32 al, ah, bl, bh, cl, ch;
+                v_expand(a, al, ah);
+                v_expand(b, bl, bh);
+                v_expand(c, cl, ch);
+                v_sum0 = v_add(v_sum0, v_add(al, ah));
+                v_sum1 = v_add(v_sum1, v_add(bl, bh));
+                v_sum2 = v_add(v_sum2, v_add(cl, ch));
+            }
+            dst[0] += v_reduce_sum(v_sum0);
+            dst[1] += v_reduce_sum(v_sum1);
+            dst[2] += v_reduce_sum(v_sum2);
+            v_cleanup();
+            return p;
+        }
         len *= cn;
 
         int x = 0;
