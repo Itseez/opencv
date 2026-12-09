@@ -168,6 +168,7 @@ TEST(Features2d_KAZE, ocl_compute_after_detect)
         // no keypoints, and a keypoint level outside the pyramid
         vector<KeyPoint> none;
         EXPECT_NO_THROW(kaze->compute(uimg, none, desc));
+        EXPECT_TRUE(desc.empty()) << "extended=" << extended;
         vector<KeyPoint> bad(1, kp[0]);
         bad[0].class_id = -1;
         EXPECT_THROW(kaze->compute(uimg, bad, desc), cv::Exception) << "extended=" << extended;

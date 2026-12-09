@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html
 
 #include "test_precomp.hpp"
+#include "opencv2/core/ocl.hpp"
 
 namespace opencv_test { namespace {
 const string FEATURES2D_DIR = "features2d";
@@ -71,10 +72,15 @@ TEST( Features2d_DescriptorExtractor_KAZE, compute_after_detect )
         // compute() on the detected keypoints, in reverse order, gives the detectAndCompute() rows in reverse order
         vector<KeyPoint> kp;
         Mat desc_dc, desc;
+        const bool oclWasOn = cv::ocl::useOpenCL();
+        cv::ocl::setUseOpenCL(false);
         kaze->detectAndCompute(img, noArray(), kp, desc_dc);
+        cv::ocl::setUseOpenCL(oclWasOn);
         ASSERT_FALSE(kp.empty());
         vector<KeyPoint> kp_rev(kp.rbegin(), kp.rend());
+        cv::ocl::setUseOpenCL(false);
         kaze->compute(img, kp_rev, desc);
+        cv::ocl::setUseOpenCL(oclWasOn);
         flip(desc, desc, 0);
         EXPECT_EQ(0.0, cvtest::norm(desc_dc, desc, NORM_INF)) << "extended=" << extended << " upright=" << upright;
     }
