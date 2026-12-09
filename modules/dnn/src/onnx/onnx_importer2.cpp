@@ -273,6 +273,7 @@ protected:
     void parseBlackmanWindow       (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseHannWindow           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseHammingWindow        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseMelWeightMatrix      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseCenterCropPad        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseGridSample           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseDeformConv           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -2488,6 +2489,18 @@ void ONNXImporter2::parseHammingWindow(LayerParams& layerParams, const opencv_on
     addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter2::parseMelWeightMatrix(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    CV_CheckEQ(node_proto.input_size(), 5, "MelWeightMatrix: five inputs are required");
+    layerParams.type = "MelWeightMatrix";
+    // T3 has no type with a code above BFLOAT16 (those are the float8 and 4-bit types). Bool and
+    // complex codes map to OpenCV types that the layer rejects.
+    int onnxType = layerParams.get<int>("output_datatype", opencv_onnx::TensorProto_DataType_FLOAT);
+    CV_CheckLE(onnxType, (int)opencv_onnx::TensorProto_DataType_BFLOAT16, "MelWeightMatrix: unsupported output_datatype");
+    layerParams.set("output_datatype", dataType2cv(onnxType));
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseDFT(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "DFT";
@@ -3856,6 +3869,7 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["BlackmanWindow"] = &ONNXImporter2::parseBlackmanWindow;
     dispatch["HannWindow"] = &ONNXImporter2::parseHannWindow;
     dispatch["HammingWindow"] = &ONNXImporter2::parseHammingWindow;
+    dispatch["MelWeightMatrix"] = &ONNXImporter2::parseMelWeightMatrix;
     dispatch["GridSample"] = &ONNXImporter2::parseGridSample;
     dispatch["DeformConv"] = &ONNXImporter2::parseDeformConv;
     dispatch["AffineGrid"] = &ONNXImporter2::parseAffineGrid;

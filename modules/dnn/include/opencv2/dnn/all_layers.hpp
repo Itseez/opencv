@@ -1734,6 +1734,12 @@ CV__DNN_INLINE_NS_BEGIN
         static Ptr<HammingWindowLayer> create(const LayerParams &params);
     };
 
+    class CV_EXPORTS MelWeightMatrixLayer : public Layer
+    {
+    public:
+        static Ptr<MelWeightMatrixLayer> create(const LayerParams &params);
+    };
+
     class CV_EXPORTS DetLayer : public Layer
     {
     public:
