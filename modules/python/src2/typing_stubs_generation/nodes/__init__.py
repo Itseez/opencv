@@ -8,5 +8,6 @@ from .type_node import (
     TypeNode, OptionalTypeNode, UnionTypeNode, NoneTypeNode, TupleTypeNode,
     ASTNodeTypeNode, AliasTypeNode, SequenceTypeNode, AnyTypeNode,
     AggregatedTypeNode, NDArrayTypeNode, AliasRefTypeNode, PrimitiveTypeNode,
-    CallableTypeNode, DictTypeNode, ClassTypeNode, PathLikeTypeNode
+    CallableTypeNode, DictTypeNode, ClassTypeNode, PathLikeTypeNode,
+    TypeVarTypeNode
 )

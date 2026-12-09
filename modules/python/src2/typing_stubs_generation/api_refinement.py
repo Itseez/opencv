@@ -8,7 +8,8 @@ from .nodes import (NamespaceNode, FunctionNode, OptionalTypeNode, TypeNode,
                     ClassProperty, PrimitiveTypeNode, ASTNodeTypeNode,
                     AggregatedTypeNode, CallableTypeNode, AnyTypeNode,
                     TupleTypeNode, UnionTypeNode, ProtocolClassNode,
-                    DictTypeNode, ClassTypeNode, AliasRefTypeNode)
+                    DictTypeNode, ClassTypeNode, AliasRefTypeNode, AliasTypeNode,
+                    NDArrayTypeNode, TypeVarTypeNode)
 from .ast_utils import (find_function_node, SymbolName,
                         for_each_function_overload, ScopeNotFoundError,
                         SymbolNotFoundError)
@@ -141,6 +142,47 @@ def make_optional_arg(*arg_names: str) -> Callable[[NamespaceNode, SymbolName], 
                 )
 
     return _make_optional_arg
+
+
+def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolName], None]:
+    """Link dtypes of the listed array arguments and the returned array.
+
+    NumPy overloads of the refined function become generic over the array
+    dtype, so a type checker knows that the result has the same dtype as
+    the input:
+
+        def erode(src: numpy.ndarray[Any, numpy.dtype[NumPyScalarT]], ...)
+            -> numpy.ndarray[Any, numpy.dtype[NumPyScalarT]]: ...
+
+    Only the dtype is generic, because the shape of the output may differ from
+    the input one, e.g. (H, W, 1) input is returned as (H, W). Overloads with
+    UMat arguments and arguments that are not listed (e.g. `dst`) are kept
+    unchanged. This can't be derived from the function signature, so it should
+    be applied to functions with the same input and output dtype only.
+    """
+    def _make_dtype_preserving(root_node: NamespaceNode,
+                               function_symbol_name: SymbolName) -> None:
+        function = find_function_node(root_node, function_symbol_name)
+        dtype_node = TypeVarTypeNode("NumPyScalarT")
+        for overload in function.overloads:
+            if overload.return_type is None \
+                    or not _is_matlike(overload.return_type.type_node):
+                continue
+            arg_indices = [_find_argument_index(overload.arguments, name)
+                           for name in arg_names]
+            if None in arg_indices:
+                continue
+            for i in cast(Sequence[int], arg_indices):
+                # UMat overloads and arguments of other types are not refined
+                if not _is_matlike(overload.arguments[i].type_node):
+                    break
+            else:
+                array_node = NDArrayTypeNode("Mat", dtype=dtype_node)
+                for i in cast(Sequence[int], arg_indices):
+                    overload.arguments[i].type_node = array_node
+                overload.return_type.type_node = array_node
+
+    return _make_dtype_preserving
 
 
 def convert_returned_scalar_to_tuple(root: NamespaceNode) -> None:
@@ -383,6 +425,11 @@ def _trim_class_name_from_argument_types(
                 ast_node._typename = fixed_name
 
 
+def _is_matlike(type_node: Optional[TypeNode]) -> bool:
+    return isinstance(type_node, AliasTypeNode) \
+        and type_node.typename == "MatLike"
+
+
 def _find_argument_index(arguments: Sequence[FunctionNode.Arg],
                          name: str) -> Optional[int]:
     for i, arg in enumerate(arguments):
@@ -478,6 +525,39 @@ def refine_umat_constructor(root_node: NamespaceNode,
             )
 
 
+# Functions that return an array with the same dtype as the input one(s).
+# Functions with `ddepth`, `dtype` or similar arguments are not listed here,
+# because the output dtype depends on the value of the argument.
+DTYPE_PRESERVING_FUNCTIONS = {
+    # Filtering and morphology
+    "erode": ("src", ),
+    "dilate": ("src", ),
+    "morphologyEx": ("src", ),
+    "medianBlur": ("src", ),
+    "GaussianBlur": ("src", ),
+    "bilateralFilter": ("src", ),
+    # Per-element logical operations
+    "bitwise_not": ("src", ),
+    "bitwise_and": ("src1", "src2"),
+    "bitwise_or": ("src1", "src2"),
+    "bitwise_xor": ("src1", "src2"),
+    # Colorspace conversion and contours
+    "cvtColor": ("src", ),
+    "approxPolyDP": ("curve", ),
+    # Drawing functions modify the input image in place and return it
+    "line": ("img", ),
+    "arrowedLine": ("img", ),
+    "rectangle": ("img", ),
+    "circle": ("img", ),
+    "ellipse": ("img", ),
+    "polylines": ("img", ),
+    "fillPoly": ("img", ),
+    "fillConvexPoly": ("img", ),
+    "drawContours": ("image", ),
+    "drawMarker": ("img", ),
+    "putText": ("img", ),
+}
+
 NODES_TO_REFINE = {
     SymbolName(("cv", ), (), "min"): refine_min_max,
     SymbolName(("cv", ), (), "max"): refine_min_max,
@@ -522,6 +602,11 @@ NODES_TO_REFINE = {
     # Fix for issue #28534: inRange should accept Scalar for lowerb and upperb
     SymbolName(("cv", ), (), "inRange"): make_matlike_or_scalar_arg("lowerb", "upperb"),
 }
+
+NODES_TO_REFINE.update({
+    SymbolName(("cv", ), (), name): make_dtype_preserving(*arg_names)
+    for name, arg_names in DTYPE_PRESERVING_FUNCTIONS.items()
+})
 
 ERROR_CLASS_PROPERTIES = (
     ClassProperty("code", PrimitiveTypeNode.int_(), False),
