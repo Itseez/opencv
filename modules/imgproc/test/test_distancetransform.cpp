@@ -44,6 +44,217 @@
 
 namespace opencv_test { namespace {
 
+class CV_DisTransTest : public cvtest::ArrayTest
+{
+public:
+    CV_DisTransTest();
+
+protected:
+    void get_test_array_types_and_sizes( int test_case_idx, vector<vector<Size> >& sizes, vector<vector<int> >& types ) CV_OVERRIDE;
+    double get_success_error_level( int test_case_idx, int i, int j ) CV_OVERRIDE;
+    void run_func() CV_OVERRIDE;
+    void prepare_to_validation( int ) CV_OVERRIDE;
+
+    void get_minmax_bounds( int i, int j, int type, Scalar& low, Scalar& high ) CV_OVERRIDE;
+    int prepare_test_case( int test_case_idx ) CV_OVERRIDE;
+
+    int mask_size;
+    int dist_type;
+};
+
+
+CV_DisTransTest::CV_DisTransTest()
+{
+    test_array[INPUT].push_back(NULL);
+    test_array[OUTPUT].push_back(NULL);
+    test_array[REF_OUTPUT].push_back(NULL);
+    optional_mask = false;
+    element_wise_relative_error = true;
+}
+
+
+void CV_DisTransTest::get_test_array_types_and_sizes( int test_case_idx,
+                                                vector<vector<Size> >& sizes, vector<vector<int> >& types )
+{
+    RNG& rng = ts->get_rng();
+    cvtest::ArrayTest::get_test_array_types_and_sizes( test_case_idx, sizes, types );
+
+    types[INPUT][0] = CV_8UC1;
+    types[OUTPUT][0] = types[REF_OUTPUT][0] = CV_32FC1;
+
+    mask_size = (cvtest::randInt(rng) & 1) ? DIST_MASK_3 : DIST_MASK_5;
+
+    int dist_idx = cvtest::randInt(rng) % 3;
+    dist_type = dist_idx == 0 ? DIST_C : dist_idx == 1 ? DIST_L1 : DIST_L2;
+}
+
+
+double CV_DisTransTest::get_success_error_level( int /*test_case_idx*/, int /*i*/, int /*j*/ )
+{
+    Size sz = test_mat[INPUT][0].size();
+    return dist_type == DIST_C || dist_type == DIST_L1 ? 0 : 0.01 * std::max(sz.width, sz.height);
+}
+
+
+void CV_DisTransTest::get_minmax_bounds( int i, int j, int type, Scalar& low, Scalar& high )
+{
+    cvtest::ArrayTest::get_minmax_bounds( i, j, type, low, high );
+    if( i == INPUT && CV_MAT_DEPTH(type) == CV_8U )
+    {
+        low = Scalar::all(0);
+        high = Scalar::all(10);
+    }
+}
+
+int CV_DisTransTest::prepare_test_case( int test_case_idx )
+{
+    int code = cvtest::ArrayTest::prepare_test_case( test_case_idx );
+    if( code > 0 )
+    {
+        // the function's response to an "all-nonzeros" image is not determined,
+        // so put at least one zero point
+        Mat& mat = test_mat[INPUT][0];
+        RNG& rng = ts->get_rng();
+        int i = cvtest::randInt(rng) % mat.rows;
+        int j = cvtest::randInt(rng) % mat.cols;
+        mat.at<uchar>(i, j) = 0;
+    }
+
+    return code;
+}
+
+
+void CV_DisTransTest::run_func()
+{
+    cv::distanceTransform( test_mat[INPUT][0], test_mat[OUTPUT][0], dist_type, mask_size );
+}
+
+
+static void refDistTransform( const Mat& src, Mat& dst, int dist_type, int mask_size )
+{
+    const int width = src.cols, height = src.rows;
+    const float init_val = 1e6f;
+    float mask[3] = {0};
+    int ofs[16] = {0};
+    float delta[16] = {0};
+    int count = 0;
+
+    CV_Assert( mask_size == 3 || mask_size == 5 );
+
+    if( dist_type == DIST_C )
+    {
+        mask_size = 3;
+        mask[0] = mask[1] = 1.f;
+    }
+    else if( dist_type == DIST_L1 )
+    {
+        mask_size = 3;
+        mask[0] = 1.f;
+        mask[1] = 2.f;
+    }
+    else if( mask_size == 3 )
+    {
+        mask[0] = 0.955f;
+        mask[1] = 1.3693f;
+    }
+    else
+    {
+        mask[0] = 1.0f;
+        mask[1] = 1.4f;
+        mask[2] = 2.1969f;
+    }
+
+    Mat temp( height + mask_size - 1, width + mask_size - 1, CV_32FC1 );
+    const int tstep = static_cast<int>(temp.step / sizeof(float));
+
+    if( mask_size == 3 )
+    {
+        count = 4;
+        ofs[0] = -1;          delta[0] = mask[0];
+        ofs[1] = -tstep - 1;  delta[1] = mask[1];
+        ofs[2] = -tstep;      delta[2] = mask[0];
+        ofs[3] = -tstep + 1;  delta[3] = mask[1];
+    }
+    else
+    {
+        count = 8;
+        ofs[0] = -1;              delta[0] = mask[0];
+        ofs[1] = -tstep - 2;      delta[1] = mask[2];
+        ofs[2] = -tstep - 1;      delta[2] = mask[1];
+        ofs[3] = -tstep;          delta[3] = mask[0];
+        ofs[4] = -tstep + 1;      delta[4] = mask[1];
+        ofs[5] = -tstep + 2;      delta[5] = mask[2];
+        ofs[6] = -tstep * 2 - 1;  delta[6] = mask[2];
+        ofs[7] = -tstep * 2 + 1;  delta[7] = mask[2];
+    }
+
+    for( int i = 0; i < mask_size / 2; i++ )
+    {
+        float* t0 = temp.ptr<float>(i);
+        float* t1 = temp.ptr<float>(temp.rows - i - 1);
+
+        for( int j = 0; j < width + mask_size - 1; j++ )
+            t0[j] = t1[j] = init_val;
+    }
+
+    for( int i = 0; i < height; i++ )
+    {
+        const uchar* s = src.ptr<uchar>(i);
+        float* tmp = temp.ptr<float>(i + mask_size / 2) + (mask_size / 2);
+
+        for( int j = 0; j < mask_size / 2; j++ )
+            tmp[-j - 1] = tmp[j + width] = init_val;
+
+        for( int j = 0; j < width; j++ )
+        {
+            if( s[j] == 0 )
+                tmp[j] = 0.f;
+            else
+            {
+                float min_dist = init_val;
+                for( int k = 0; k < count; k++ )
+                {
+                    float t = tmp[j + ofs[k]] + delta[k];
+                    if( min_dist > t )
+                        min_dist = t;
+                }
+                tmp[j] = min_dist;
+            }
+        }
+    }
+
+    for( int i = height - 1; i >= 0; i-- )
+    {
+        float* d = dst.ptr<float>(i);
+        float* tmp = temp.ptr<float>(i + mask_size / 2) + (mask_size / 2);
+
+        for( int j = width - 1; j >= 0; j-- )
+        {
+            float min_dist = tmp[j];
+            if( min_dist > mask[0] )
+            {
+                for( int k = 0; k < count; k++ )
+                {
+                    float t = tmp[j - ofs[k]] + delta[k];
+                    if( min_dist > t )
+                        min_dist = t;
+                }
+                tmp[j] = min_dist;
+            }
+            d[j] = min_dist;
+        }
+    }
+}
+
+
+void CV_DisTransTest::prepare_to_validation( int /*test_case_idx*/ )
+{
+    refDistTransform( test_mat[INPUT][0], test_mat[REF_OUTPUT][0], dist_type, mask_size );
+}
+
+
+TEST(Imgproc_DistanceTransform, accuracy) { CV_DisTransTest test; test.safe_run(); }
+
 BIGDATA_TEST(Imgproc_DistanceTransform, large_image_12218)
 {
     const int lls_maxcnt = 79992000;   // labels's maximum count
