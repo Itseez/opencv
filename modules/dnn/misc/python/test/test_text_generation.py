@@ -211,6 +211,76 @@ class TextGenerationModelTest(NewOpenCVTests):
         with self.assertRaises(cv.error):
             model.generate("a")
 
+    def test_objc_swift_primitive_vector_return(self):
+        repo_root = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..")
+        )
+        gen_objc = os.path.join(repo_root, "modules", "objc", "generator", "gen_objc.py")
+        hdr_parser = os.path.join(repo_root, "modules", "python", "src2", "hdr_parser.py")
+        if not (os.path.isfile(gen_objc) and os.path.isfile(hdr_parser)):
+            self.skipTest("OpenCV source tree not available for gen_objc.py check")
+
+        import json
+        import subprocess
+        import sys
+
+        out_dir = tempfile.mkdtemp(prefix="ocv_objc_gen_")
+        try:
+            cfg_path = os.path.join(out_dir, "cfg.json")
+            cfg = {
+                "rootdir": repo_root,
+                "modules": [
+                    {"name": "core", "location": "modules/core"},
+                    {"name": "dnn", "location": "modules/dnn"},
+                ],
+                "preprocessor_definitions": {"CV_VERSION_MAJOR": 5},
+            }
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+
+            subprocess.check_call(
+                [sys.executable, gen_objc, "-p", hdr_parser, "-c", cfg_path, "-t", "ios", "-f", "opencv2"],
+                cwd=out_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            dnn_ext_path = os.path.join(out_dir, "gen", "objc", "dnn", "DnnExt.swift")
+            with open(dnn_ext_path, "r", encoding="utf-8") as f:
+                dnn_ext = f.read()
+
+            expected_overload = (
+                "public extension TextGenerationModel {\n"
+                "    @nonobjc func generateTokens(promptIds: [Int32]) -> [Int32] {\n"
+                "        let promptIdsVector = IntVector(promptIds)\n"
+                "        let ret = generateTokens(promptIds: promptIdsVector)\n"
+                "        return ret.array\n"
+                "    }\n"
+                "}"
+            )
+            self.assertIn(expected_overload, dnn_ext)
+
+            # Also verify all primitive vector and nested primitive vector return conversions.
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ocv_gen_objc", gen_objc)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            core_dict_path = os.path.join(repo_root, "modules", "core", "misc", "objc", "gen_dict.json")
+            with open(core_dict_path, "r", encoding="utf-8") as f:
+                mod.type_dict.update(json.load(f).get("type_dict", {}))
+
+            self.assertEqual(mod.build_swift_return("vector_int", False), "\n        return ret.array")
+            self.assertEqual(mod.build_swift_return("vector_float", False), "\n        return ret.array")
+            self.assertEqual(mod.build_swift_return("vector_double", False), "\n        return ret.array")
+            self.assertEqual(mod.build_swift_return("vector_char", False), "\n        return ret.array")
+            self.assertEqual(mod.build_swift_return("vector_uchar", False), "\n        return ret.unsignedArray")
+            self.assertEqual(mod.build_swift_return("vector_vector_int", False), "\n        return ret.map { $0.array }")
+            self.assertEqual(mod.build_swift_return("string", False), "\n        return ret")
+            self.assertEqual(mod.build_swift_return("void", False), "")
+            self.assertEqual(mod.build_swift_return("vector_int", True), "")
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     NewOpenCVTests.bootstrap()

@@ -708,6 +708,20 @@ def build_swift_logues(args):
                 epilogue.append(a.name + ".append(contentsOf: " +  extension_tmp_arg(a) + " as! " + get_swift_type(a.ctype) + ")")
     return prologue, epilogue
 
+def build_swift_return(ret_type, constructor):
+    if ret_type is None or ret_type == "void" or constructor:
+        return ""
+    if ret_type in type_dict:
+        if type_dict[ret_type].get("primitive_vector", False):
+            unsigned = type_dict[ret_type].get("unsigned", False)
+            array_prop = "unsignedArray" if unsigned else "array"
+            return "\n        return ret." + array_prop
+        elif type_dict[ret_type].get("primitive_vector_vector", False):
+            unsigned = type_dict[ret_type].get("unsigned", False)
+            array_prop = "unsignedArray" if unsigned else "array"
+            return "\n        return ret.map { $0." + array_prop + " }"
+    return "\n        return ret"
+
 def add_method_to_dict(class_name, fi):
     static = fi.static if fi.classname else True
     if (class_name, fi.objc_name) not in method_dict:
@@ -1297,7 +1311,7 @@ $unrefined_call$epilogue$ret
                             prologue = "        " + "\n        ".join(pro),
                             unrefined_call = "        " + build_unrefined_call(fi.swift_name, args, constructor, static, ci.name, ret_type is not None and ret_type != "void"),
                             epilogue = "\n        " + "\n        ".join(epi) if len(epi) > 0 else "",
-                            ret = "\n        return ret" if ret_type is not None and ret_type != "void" and not constructor else ""
+                            ret = build_swift_return(ret_type, constructor)
                         )
                     )
                 extension_signatures.append((ci.name, prototype))
