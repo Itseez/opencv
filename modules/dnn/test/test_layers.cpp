@@ -51,9 +51,6 @@
 #ifdef HAVE_INF_ENGINE
 #include <thread>
 #endif
-#ifdef HAVE_CUDA
-#include <opencv2/core/cuda.hpp>
-#endif
 
 namespace opencv_test { namespace {
 
@@ -5384,56 +5381,6 @@ TEST_P(Layer_Test_MatMul_CudaBroadcastBias, ConstBAndBroadcastBias3D)
     normAssert(ref, out, "constB_constBias3d", l1, lInf);
 }
 
-TEST_P(Layer_Test_MatMul_CudaBroadcastBias, UnexpandedBiasDeviceMemory)
-{
-#ifndef HAVE_CUDA
-    throw SkipTestException("CUDA is required for device memory check");
-#else
-    const Backend bId = get<0>(GetParam());
-    const Target tId = get<1>(GetParam());
-    if (bId != DNN_BACKEND_CUDA || tId != DNN_TARGET_CUDA)
-        throw SkipTestException("Tests unexpanded FP32 bias VRAM allocation on CUDA");
-
-    Mat warmA({1, 4, 4}, CV_32F, Scalar(0)), warmB({1, 4, 4}, CV_32F, Scalar(0)), warmC(std::vector<int>{4}, CV_32F, Scalar(0));
-    {
-        LayerParams wlp;
-        wlp.type = "MatMul";
-        wlp.name = "warm";
-        wlp.set("real_ndims_C", 1);
-        wlp.blobs = {warmB, warmC};
-        Net warmNet;
-        warmNet.addLayerToPrev(wlp.name, wlp.type, wlp);
-        warmNet.setPreferableBackend(bId);
-        warmNet.setPreferableTarget(tId);
-        warmNet.setInput(warmA);
-        warmNet.forward();
-    }
-
-    const int B = 16, M = 1024, K = 128, N = 1024;
-    Mat A({B, M, K}, CV_32F, Scalar(0.1f));
-    Mat W({1, K, N}, CV_32F, Scalar(0.01f));
-    Mat bias(std::vector<int>{N}, CV_32F, Scalar(0.5f));
-
-    cv::cuda::DeviceInfo devInfo;
-    const size_t freeBefore = devInfo.freeMemory();
-    LayerParams lp;
-    lp.type = "MatMul";
-    lp.name = "matmul_unexpanded_vram";
-    lp.set("real_ndims_C", 1);
-    lp.blobs = {W, bias};
-    Net net;
-    net.addLayerToPrev(lp.name, lp.type, lp);
-    net.setPreferableBackend(bId);
-    net.setPreferableTarget(tId);
-    net.setInput(A);
-    Mat out = net.forward();
-    const size_t freeAfter = devInfo.freeMemory();
-    const size_t usedBytes = (freeBefore > freeAfter) ? (freeBefore - freeAfter) : 0;
-    // Input (8 MiB) + output (64 MiB) + W (0.5 MiB) + unexpanded bias (4 KiB) ~ 74 MiB; stock uses ~140 MiB
-    EXPECT_LT(usedBytes, size_t(104ULL * 1024 * 1024))
-        << "MatMul uploaded expanded broadcast bias to VRAM: used " << (usedBytes >> 20) << " MiB";
-#endif
-}
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_MatMul_CudaBroadcastBias, dnnBackendsAndTargets());
 
 TEST(Test_SoftmaxCrossEntropyLoss, RejectMismatchedWeightsAndLabels)

@@ -737,13 +737,12 @@ class MatMulLayerImpl CV_FINAL : public MatMulLayer {
             input_B = blobs.front();
             if (blobs.size() >= 2) {
                 const Mat& rawBias = blobs[1];
-                if (outputs.shape(0).dims <= (int)CSL_MAX_TENSOR_RANK &&
-                    rawBias.dims <= (int)CSL_MAX_TENSOR_RANK) {
+                if (rawBias.dims <= (int)CSL_MAX_TENSOR_RANK) {
                     Mat b;
                     if (beta != 1.f)
-                        rawBias.convertTo(b, rawBias.type(), beta);
+                        rawBias.convertTo(b, -1, beta);
                     else
-                        b = rawBias.isContinuous() ? rawBias : rawBias.clone();
+                        b = rawBias;
                     if (b.dims == 0)
                         b = b.reshape(1, 1);
                     bias = b;

@@ -4121,12 +4121,30 @@ TEST_P(Test_ONNX_layers, Resize1D) {
 }
 
 TEST_P(Test_ONNX_layers, MatMulAddFusion) {
-    // New-engine CUDA MatMul/GEMM does not yet cover this fused variant; skip for now.
-    if (backend == DNN_BACKEND_CUDA)
-        applyTestTag(CV_TEST_TAG_DNN_SKIP_CUDA, CV_TEST_TAG_DNN_SKIP_CUDA_FP16);
     double l1 = (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL) ? 0.0018 : default_l1;
     double lInf = (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && target == DNN_TARGET_OPENCL) ? 0.011 : default_lInf;
     testONNXModels("biased_matmul", npy, l1, lInf);
+}
+
+TEST_P(Test_ONNX_layers, MatMulScaledConstBBroadcastBias3D) {
+    testONNXModels("matmul_scaled_constb_bias3d");
+    if (backend == DNN_BACKEND_CUDA) {
+        Net net = readNetFromONNX(_tf("models/matmul_scaled_constb_bias3d.onnx", required));
+        ASSERT_FALSE(net.empty());
+        Mat inp = blobFromNPY(_tf("data/input_matmul_scaled_constb_bias3d.npy"));
+        testInputShapes(net, {inp});
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(inp);
+        Mat out = net.forward();
+        Ptr<Graph> g = net.getMainGraph();
+        ASSERT_TRUE(g);
+        ASSERT_EQ(1u, g->prog().size());
+        EXPECT_EQ("MatMul", g->prog()[0]->type);
+        EXPECT_EQ(DNN_BACKEND_CUDA, g->opBackend(0));
+        Mat ref = blobFromNPY(_tf("data/output_matmul_scaled_constb_bias3d.npy"));
+        normAssert(ref, out, "matmul_scaled_constb_bias3d", default_l1, default_lInf);
+    }
 }
 
 TEST_P(Test_ONNX_layers, MatMulNBits) {
