@@ -702,7 +702,7 @@ void UMat::createOn(const accel::Device& device, const MatShape& _shape, int _ty
     setSize(*this, std::max(shape0.dims, 1), shape0.dims > 0 ? shape0.p : &one, 0, true);
     offset = 0;
     if (total() > 0)
-        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p);
+        u = device.impl()->allocator->allocate(device.impl(), dims, size.p, _type, step.p, usageFlags);
     finalizeHdr(*this);
     addref();
     size.dims = dims = shape0.dims;

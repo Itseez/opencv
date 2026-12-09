@@ -15,9 +15,18 @@ namespace cv { namespace accel { namespace detail {
 
 namespace {
 
+//! UMatData::allocatorFlags_: the memory came from Backend::allocateDeviceOnly()
+enum { DEVICE_ONLY = 1 };
+
 inline Device::Impl* deviceOf(const UMatData* u)
 {
     return static_cast<Device::Impl*>(u->allocatorContext.get());
+}
+
+//! Backend::allocateDeviceOnly() when @p deviceOnly, else allocate(); NULL when out of memory
+inline void* allocateOn(Backend& b, int device, size_t size, bool deviceOnly)
+{
+    return deviceOnly ? b.allocateDeviceOnly(device, size) : b.allocate(device, size);
 }
 
 //! a header that keeps @p u alive, for Stream::retain()
@@ -76,7 +85,8 @@ void forEachPlane(int dims, const size_t sz[], const size_t srcofs[], const size
 
 } // namespace
 
-UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* sizes, int type, size_t* step) const
+UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* sizes, int type, size_t* step,
+                                     UMatUsageFlags usage) const
 {
     size_t total = CV_ELEM_SIZE(type);
     for (int i = dims - 1; i >= 0; i--)
@@ -87,13 +97,20 @@ UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* siz
     CV_Assert(total > 0);
 
     Backend& b = *dev->backend;
-    void* handle = b.allocate(dev->index, total);
+    bool deviceOnly = (usage & USAGE_ALLOCATE_DEVICE_MEMORY) != 0;
+    void* handle = allocateOn(b, dev->index, total, deviceOnly);
     if (!handle)
     {
         // memory kept for this thread's finished work is given back first
         Stream& s = threadStream(dev);
         s.synchronize();
         s.releaseFinished();
+        handle = allocateOn(b, dev->index, total, deviceOnly);
+    }
+    if (!handle && deviceOnly)
+    {
+        // a device's own memory, such as an integrated GPU's carve-out, can be full while the rest is not
+        deviceOnly = false;
         handle = b.allocate(dev->index, total);
     }
     if (!handle)
@@ -105,7 +122,8 @@ UMatData* BackendAllocator::allocate(Device::Impl* dev, int dims, const int* siz
     u->size = total;
     u->handle = handle;
     u->allocatorContext = std::shared_ptr<void>(dev, [](void*) {});    // devices live as long as the process
-    u->data = u->origdata = (uchar*)b.hostAddress(dev->index, handle);
+    u->allocatorFlags_ = deviceOnly ? DEVICE_ONLY : 0;
+    u->data = u->origdata = deviceOnly ? 0 : (uchar*)b.hostAddress(dev->index, handle);
     if (!u->data)
         u->flags |= UMatData::COPY_ON_MAP;  // the host copy is made on the first CPU access
     return u;
@@ -130,7 +148,10 @@ void BackendAllocator::deallocate(UMatData* u) const
     Device::Impl* dev = deviceOf(u);
     if (u->copyOnMap())
         fastFree(u->data);
-    dev->backend->deallocate(dev->index, u->handle);
+    if (u->allocatorFlags_ & DEVICE_ONLY)
+        dev->backend->deallocateDeviceOnly(dev->index, u->handle);
+    else
+        dev->backend->deallocate(dev->index, u->handle);
     u->handle = 0;
     u->data = u->origdata = 0;
     delete u;

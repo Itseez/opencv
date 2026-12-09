@@ -45,8 +45,10 @@ in UMatData::allocatorContext. Memory the CPU cannot address gets a host copy on
 class BackendAllocator CV_FINAL : public MatAllocator
 {
 public:
-    //! a buffer on @p dev of @p sizes and @p type, with the steps of a continuous one in @p step
-    UMatData* allocate(Device::Impl* dev, int dims, const int* sizes, int type, size_t* step) const;
+    /** @brief A buffer on @p dev of @p sizes and @p type, with the steps of a continuous one in @p step.
+    USAGE_ALLOCATE_DEVICE_MEMORY in @p usage asks for memory only kernels use (Backend::allocateDeviceOnly()). */
+    UMatData* allocate(Device::Impl* dev, int dims, const int* sizes, int type, size_t* step,
+                       UMatUsageFlags usage) const;
 
     //! refuses: device data is created with UMat::createOn(), which names the device
     UMatData* allocate(int dims, const int* sizes, int type, void* data, size_t* step,

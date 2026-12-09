@@ -93,6 +93,13 @@ Memory the CPU addresses (an integrated GPU's, when the backend says so with
 `Backend::hostAddress()`) is used in place: `getMat()` waits for the thread's device work and
 returns the device's own bytes.
 
+An operation's temporaries, which only kernels touch, are created with
+`createOn(device, shape, type, cv::USAGE_ALLOCATE_DEVICE_MEMORY)`. The allocator then asks for
+`Backend::allocateDeviceOnly()`, which defaults to `allocate()`. An integrated GPU's backend gives
+the GPU's own memory there, without the pinning and mapping of host pages that its shared memory
+costs on every allocation, and the CPU reaches it through a host copy as it does a discrete GPU's.
+When that memory is full, the allocator falls back to `allocate()`.
+
 Writing a backend
 -----------------
 
@@ -109,6 +116,8 @@ public:
     cv::String deviceDescription(int device) const override;
     void* allocate(int device, size_t size) override;           // NULL when out of memory
     void deallocate(int device, void* handle) override;         // once the work using it is done
+    void* allocateDeviceOnly(int device, size_t size) override; // optional: memory only kernels use
+    void deallocateDeviceOnly(int device, void* handle) override;
     void copy(int device, cv::accel::CopyKind kind, cv::accel::DeviceRef dst, size_t dstStep,
               cv::accel::DeviceRef src, size_t srcStep, size_t widthBytes, size_t rows,
               cv::accel::Stream& stream) override;

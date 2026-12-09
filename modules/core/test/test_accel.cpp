@@ -198,39 +198,10 @@ public:
         return names[d];
     }
 
-    void* allocate(int d, size_t size) CV_OVERRIDE
-    {
-        std::lock_guard<std::mutex> lock(mem_);
-        Block* b = new Block();
-        b->device = d;
-        b->size = size;
-        b->storage.resize(size);
-        b->base = b->storage.data();
-        if (d == EMU_SHARED)
-            b->addr = (uintptr_t)b->base;   // the CPU and the device use the same address
-        else
-        {
-            b->addr = nextFake_;            // an address the CPU cannot use
-            nextFake_ += ((size >> 12) + 2) << 12;
-        }
-        blocks_[b->addr] = b;
-        live_[d]++;
-        return (void*)b->addr;
-    }
-
-    void deallocate(int d, void* handle) CV_OVERRIDE
-    {
-        std::lock_guard<std::mutex> lock(mem_);
-        std::map<uintptr_t, Block*>::iterator it = blocks_.find((uintptr_t)handle);
-        if (it == blocks_.end() || it->second->device != d)
-        {
-            violations_++;
-            return;
-        }
-        live_[d]--;
-        delete it->second;
-        blocks_.erase(it);
-    }
+    void* allocate(int d, size_t size) CV_OVERRIDE { return newBlock(d, size, false); }
+    void deallocate(int d, void* handle) CV_OVERRIDE { freeBlock(d, handle, false); }
+    void* allocateDeviceOnly(int d, size_t size) CV_OVERRIDE { return refuseDeviceOnly ? 0 : newBlock(d, size, true); }
+    void deallocateDeviceOnly(int d, void* handle) CV_OVERRIDE { freeBlock(d, handle, true); }
 
     void* hostAddress(int d, void* handle) CV_OVERRIDE
     {
@@ -289,6 +260,7 @@ public:
         delayUs = 0;
         throwNext = false;
         failNextAsync = false;
+        refuseDeviceOnly = false;
         violations_ = 0;
         resetCounters();
         clearErrors();
@@ -326,8 +298,10 @@ public:
     std::atomic<int> delayUs{0};               // each stream waits this long before every task
     std::atomic<bool> throwNext{false};        // the next operation throws
     std::atomic<bool> failNextAsync{false};    // the next operation fails on the device, later
+    std::atomic<bool> refuseDeviceOnly{false}; // allocateDeviceOnly() answers NULL, as a full carve-out does
     std::atomic<int> violations_{0};
     std::atomic<int> streamsCreated_{0};
+    std::atomic<int> deviceOnlyLive_{0};       // blocks from allocateDeviceOnly(), on every device
     std::atomic<uint64> h2d_{0}, d2h_{0}, d2d_{0};
     std::atomic<int> opsRun_[EMU_DEVICES];
     std::mutex mem_;    // held by every task while it touches device memory
@@ -335,13 +309,52 @@ public:
 private:
     struct Block
     {
-        Block() : device(0), addr(0), size(0), base(0) {}
+        Block() : device(0), addr(0), size(0), base(0), deviceOnly(false) {}
         int device;
         uintptr_t addr;
         size_t size;
         uchar* base;
+        bool deviceOnly;
         std::vector<uchar> storage;
     };
+
+    void* newBlock(int d, size_t size, bool deviceOnly)
+    {
+        std::lock_guard<std::mutex> lock(mem_);
+        Block* b = new Block();
+        b->device = d;
+        b->size = size;
+        b->deviceOnly = deviceOnly;
+        b->storage.resize(size);
+        b->base = b->storage.data();
+        if (d == EMU_SHARED && !deviceOnly)
+            b->addr = (uintptr_t)b->base;   // the CPU and the device use the same address
+        else
+        {
+            b->addr = nextFake_;            // an address the CPU cannot use
+            nextFake_ += ((size >> 12) + 2) << 12;
+        }
+        blocks_[b->addr] = b;
+        live_[d]++;
+        deviceOnlyLive_ += deviceOnly;
+        return (void*)b->addr;
+    }
+
+    //! a block freed on the wrong device or by the wrong deallocate is a violation
+    void freeBlock(int d, void* handle, bool deviceOnly)
+    {
+        std::lock_guard<std::mutex> lock(mem_);
+        std::map<uintptr_t, Block*>::iterator it = blocks_.find((uintptr_t)handle);
+        if (it == blocks_.end() || it->second->device != d || it->second->deviceOnly != deviceOnly)
+        {
+            violations_++;
+            return;
+        }
+        live_[d]--;
+        deviceOnlyLive_ -= deviceOnly;
+        delete it->second;
+        blocks_.erase(it);
+    }
 
     Block* find(uintptr_t addr, size_t len)
     {
@@ -658,6 +671,57 @@ TEST_F(Core_Accel, cpu_uses_memory_it_addresses_in_place)
     Mat expected;
     cv::flip(src, expected, 1);
     EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+}
+
+TEST_F(Core_Accel, device_only_memory_is_reached_through_a_host_copy)
+{
+    const accel::Device d = emuDevice(EMU_SHARED);
+    const Mat src = randomMat(Size(16, 8), CV_8UC3);
+    {
+        UMat in = src.upload(d), u;
+        u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+        EXPECT_EQ(1, emu().deviceOnlyLive_.load());
+        const UMatData* buffer = u.u;
+        in.copyTo(u);
+        EXPECT_EQ(buffer, u.u) << "a copy into it keeps the buffer";
+        cv::flip(u, u, 1);
+        Mat expected;
+        cv::flip(src, expected, 1);
+        emu().resetCounters();
+        {
+            Mat view = u.getMat(ACCESS_RW);
+            EXPECT_NE((uchar*)u.u->handle + u.offset, view.data) << "even on a device the CPU addresses";
+            EXPECT_EQ(0, cvtest::norm(expected, view, NORM_INF));
+            view.setTo(Scalar::all(7));
+        }
+        EXPECT_EQ(2 * src.total() * src.elemSize(), emu().transferred()) << "downloaded, then uploaded on unmap";
+        EXPECT_EQ(0, cvtest::norm(Mat(src.size(), src.type(), Scalar::all(7)), toHost(u), NORM_INF));
+    }
+    accel::synchronize(d);
+    EXPECT_EQ(0, emu().deviceOnlyLive_.load()) << "freed with deallocateDeviceOnly()";
+}
+
+TEST_F(Core_Accel, device_only_memory_falls_back_to_memory_the_cpu_addresses)
+{
+    const accel::Device d = emuDevice(EMU_SHARED);
+    const Mat src = randomMat(Size(16, 8), CV_8UC3);
+    const int before = emu().live(EMU_SHARED);
+    emu().refuseDeviceOnly = true;
+    {
+        UMat u;
+        u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+        EXPECT_EQ(0, emu().deviceOnlyLive_.load());
+        emu().resetCounters();
+        {
+            Mat view = u.getMat(ACCESS_WRITE);
+            EXPECT_EQ((uchar*)u.u->handle + u.offset, view.data) << "the fallback buffer is used in place";
+            src.copyTo(view);
+        }
+        EXPECT_EQ(0u, emu().transferred());
+        EXPECT_EQ(0, cvtest::norm(src, toHost(u), NORM_INF));
+    }
+    accel::synchronize(d);
+    EXPECT_EQ(before, emu().live(EMU_SHARED)) << "freed with deallocate(), not deallocateDeviceOnly()";
 }
 
 TEST_F(Core_Accel, in_place_calls_run_on_the_device)
@@ -1202,6 +1266,24 @@ TEST_P(Core_Accel_GPU, in_place)
         EXPECT_EQ(0, cvtest::norm(square.t(), toHost(v), NORM_INF)) << typeToString(types[t]);
         EXPECT_EQ(0, cvtest::norm(rect.t(), toHost(w), NORM_INF)) << typeToString(types[t]);
     }
+}
+
+TEST_P(Core_Accel_GPU, device_only_memory)
+{
+    const accel::Device d = gpuDevice(GetParam());
+    const Mat src = randomMat(Size(333, 117), CV_8UC3);
+    UMat u;
+    u.createOn(d, src.size(), src.type(), USAGE_ALLOCATE_DEVICE_MEMORY);
+    src.upload(d).copyTo(u);
+    cv::flip(u, u, -1);
+    EXPECT_TRUE(writtenByDevice(u));
+    Mat expected;
+    cv::flip(src, expected, -1);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF));
+    u.getMat(ACCESS_WRITE).setTo(Scalar::all(3));
+    cv::flip(u, u, 0);
+    EXPECT_TRUE(writtenByDevice(u));
+    EXPECT_EQ(0, cvtest::norm(Mat(src.size(), src.type(), Scalar::all(3)), toHost(u), NORM_INF));
 }
 
 TEST_P(Core_Accel_GPU, unsupported_element_size_falls_back)

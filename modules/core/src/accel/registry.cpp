@@ -23,6 +23,8 @@ bool CoreOps::flip(const UMat&, UMat&, int, Stream&) { return false; }
 bool CoreOps::transpose(const UMat&, UMat&, Stream&) { return false; }
 
 void* Backend::hostAddress(int, void*) { return 0; }
+void* Backend::allocateDeviceOnly(int device, size_t size) { return allocate(device, size); }
+void Backend::deallocateDeviceOnly(int device, void* handle) { deallocate(device, handle); }
 Ops* Backend::ops(const char*) { return 0; }
 
 struct Stream::Impl
