@@ -121,6 +121,60 @@ TEST(Test_ONNX_ORT_Wrapper, SSD_Inception_v2)
     runSSDDetectorORT("ssd_inception_v2_coco_2017_11_17.onnx");
 }
 
+#ifdef __APPLE__
+// CoreML execution provider: the GPU for the OpenCL targets, the Neural Engine for NPU.
+typedef testing::TestWithParam<int> Test_ONNX_ORT_Wrapper_CoreML;
+
+TEST_P(Test_ONNX_ORT_Wrapper_CoreML, convolution)
+{
+    const int target = GetParam();
+    const std::string basename = "convolution";
+    cv::Mat input = blobFromNPY(_tf("data/input_" + basename + ".npy"));
+    cv::Mat ref = blobFromNPY(_tf("data/output_" + basename + ".npy"));
+
+    cv::dnn::Net net = readNetFromONNX_ORT(_tf("models/" + basename + ".onnx"));
+    net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(target);
+    net.setInput(input);
+    cv::Mat out = net.forward();
+
+    const bool fp16 = target != cv::dnn::DNN_TARGET_OPENCL;
+    normAssert(ref, out, "ORT CoreML convolution", fp16 ? 4e-3 : 1e-5, fp16 ? 2e-2 : 1e-4);
+}
+
+TEST_P(Test_ONNX_ORT_Wrapper_CoreML, SSD_MobileNet_v1)
+{
+    applyTestTag(CV_TEST_TAG_MEMORY_512MB);
+    cv::Mat img = imread(findDataFile("dnn/street.png"));
+    ASSERT_FALSE(img.empty());
+    cv::Mat rgb;
+    cv::cvtColor(img, rgb, cv::COLOR_BGR2RGB);
+    cv::resize(rgb, rgb, cv::Size(300, 300));
+    int s[] = {1, 300, 300, 3};
+    cv::Mat blob(4, s, CV_8U, rgb.data);
+    const std::vector<std::string> names{
+        "detection_boxes:0", "detection_scores:0", "detection_classes:0", "num_detections:0"};
+
+    cv::dnn::Net ref = readNetFromONNX_ORT(_tf("models/ssd_mobilenet_v1_coco.onnx"));
+    ref.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+    ref.setInput(blob);
+    std::vector<cv::Mat> refOuts;
+    ref.forward(refOuts, names);
+
+    cv::dnn::Net net = readNetFromONNX_ORT(_tf("models/ssd_mobilenet_v1_coco.onnx"));
+    net.setPreferableTarget(GetParam());
+    net.setInput(blob);
+    std::vector<cv::Mat> outs;
+    net.forward(outs, names);
+    ASSERT_EQ(outs.size(), 4u);
+    ASSERT_EQ(refOuts[3].ptr<float>()[0], outs[3].ptr<float>()[0]);
+    normAssert(refOuts[1], outs[1], "scores", 1e-2, 5e-2);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_ORT_Wrapper_CoreML, testing::Values(
+    (int)cv::dnn::DNN_TARGET_OPENCL, (int)cv::dnn::DNN_TARGET_OPENCL_FP16, (int)cv::dnn::DNN_TARGET_NPU));
+#endif  // __APPLE__
+
 #else  // HAVE_ONNXRUNTIME
 
 TEST(Test_ONNX_ORT_Wrapper, DISABLED_NoONNXRuntime) {}
