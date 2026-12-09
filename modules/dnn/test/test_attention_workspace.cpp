@@ -95,11 +95,12 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspace, testing::Combine(
     testing::Bool(), testing::Bool(), testing::Bool()));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspaceShapes, testing::Bool());
 
-typedef testing::TestWithParam<tuple<Backend, Target> > Layer_AttentionTiledCUDA;
-TEST_P(Layer_AttentionTiledCUDA, MultiTileAccuracy)
+// The first parameter picks the model and its mask
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_AttentionTiledCUDA_MultiTile;
+TEST_P(Layer_AttentionTiledCUDA_MultiTile, Accuracy)
 {
-    const Backend backendId = get<0>(GetParam());
-    const Target targetId = get<1>(GetParam());
+    const Backend backendId = get<0>(get<1>(GetParam()));
+    const Target targetId = get<1>(get<1>(GetParam()));
     if (backendId != DNN_BACKEND_CUDA)
         throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
 
@@ -118,39 +119,41 @@ TEST_P(Layer_AttentionTiledCUDA, MultiTileAccuracy)
         {"attention_tiled_mask_Bx1xSxS", {B, 1, S, S}},
         {"attention_tiled_mask_BxHxSxS", {B, H, S, S}},
     };
-    for (const auto& c : cases)
+    const auto& c = cases[get<0>(GetParam())];
+    const std::string model = findDataFile("dnn/onnx/models/" + c.first + ".onnx");
+    Mat mask;
+    if (!c.second.empty())
     {
-        const std::string model = findDataFile("dnn/onnx/models/" + c.first + ".onnx");
-        Mat mask;
-        if (!c.second.empty())
-        {
-            mask.create(c.second, CV_32F);
-            theRNG().fill(mask, RNG::UNIFORM, -2.f, 0.f);
-        }
-
-        Net cpuNet = readNetFromONNX(model);
-        cpuNet.setPreferableBackend(DNN_BACKEND_OPENCV);
-        cpuNet.setPreferableTarget(DNN_TARGET_CPU);
-        cpuNet.setInput(X, "X");
-        if (!mask.empty())
-            cpuNet.setInput(mask, "M");
-        Mat ref = cpuNet.forward().clone();
-
-        Net cudaNet = readNetFromONNX(model);
-        cudaNet.setPreferableBackend(backendId);
-        cudaNet.setPreferableTarget(targetId);
-        cudaNet.setInput(X, "X");
-        if (!mask.empty())
-            cudaNet.setInput(mask, "M");
-        normAssert(ref, cudaNet.forward(), c.first.c_str(), l1, lInf);
+        mask.create(c.second, CV_32F);
+        theRNG().fill(mask, RNG::UNIFORM, -2.f, 0.f);
     }
-}
 
-// The query tiles index the mask by its own axis sizes, so each must be 1 or the matching size of [B, H, S, S]
-TEST_P(Layer_AttentionTiledCUDA, MaskNotBroadcastable)
+    Net cpuNet = readNetFromONNX(model);
+    cpuNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpuNet.setPreferableTarget(DNN_TARGET_CPU);
+    cpuNet.setInput(X, "X");
+    if (!mask.empty())
+        cpuNet.setInput(mask, "M");
+    Mat ref = cpuNet.forward().clone();
+
+    Net cudaNet = readNetFromONNX(model);
+    cudaNet.setPreferableBackend(backendId);
+    cudaNet.setPreferableTarget(targetId);
+    cudaNet.setInput(X, "X");
+    if (!mask.empty())
+        cudaNet.setInput(mask, "M");
+    normAssert(ref, cudaNet.forward(), c.first.c_str(), l1, lInf);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA_MultiTile, testing::Combine(
+    testing::Range(0, 5), dnnBackendsAndTargets()));
+
+// The query tiles index the mask by its own axis sizes, so each must be 1 or the matching size of [B, H, S, S].
+// The first parameter picks the mask axis that is too short
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_AttentionTiledCUDA_BadMask;
+TEST_P(Layer_AttentionTiledCUDA_BadMask, NotBroadcastable)
 {
-    const Backend backendId = get<0>(GetParam());
-    const Target targetId = get<1>(GetParam());
+    const Backend backendId = get<0>(get<1>(GetParam()));
+    const Target targetId = get<1>(get<1>(GetParam()));
     if (backendId != DNN_BACKEND_CUDA)
         throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
 
@@ -165,18 +168,19 @@ TEST_P(Layer_AttentionTiledCUDA, MaskNotBroadcastable)
         {"query", {1, 1, 2, S}},
         {"key", {1, 1, S, 2}},
     };
-    for (const auto& m : masks)
-    {
-        Net net = readNetFromONNX(model);
-        net.setPreferableBackend(backendId);
-        net.setPreferableTarget(targetId);
-        net.setInput(X, "X");
-        net.setInput(Mat(m.second, CV_32F, Scalar(0.f)), "M");
-        EXPECT_THROW(net.forward(), cv::Exception) << m.first << " axis";
-    }
+    const auto& m = masks[get<0>(GetParam())];
+    Net net = readNetFromONNX(model);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    net.setInput(X, "X");
+    net.setInput(Mat(m.second, CV_32F, Scalar(0.f)), "M");
+    EXPECT_THROW(net.forward(), cv::Exception) << m.first << " axis";
 }
+INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA_BadMask, testing::Combine(
+    testing::Range(0, 4), dnnBackendsAndTargets()));
 
 #ifdef HAVE_CUDA
+typedef testing::TestWithParam<tuple<Backend, Target> > Layer_AttentionTiledCUDA;
 // The device memory one forward() keeps must stay well below the dense [B*H, S, S] score buffer. Free memory is
 // read device-wide, so every trial uses a fresh Net and is dropped if free memory moved for another reason.
 TEST_P(Layer_AttentionTiledCUDA, SubquadraticWorkspace)
@@ -240,7 +244,7 @@ TEST_P(Layer_AttentionTiledCUDA, SubquadraticWorkspace)
     RecordProperty("median_mib", (int)(median / MiB));
     EXPECT_LT(median, (int64)B * H * S * S * (int64)sizeof(float) / 2) << "trials in MiB:" << trials;
 }
-#endif
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionTiledCUDA, dnnBackendsAndTargets());
+#endif
 
 }} // namespace
