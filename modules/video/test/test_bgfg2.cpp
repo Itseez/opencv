@@ -104,7 +104,7 @@ TEST(BackgroundSubtractorKNN, KnownForegroundMaskShadowsFalse)
     }
 }
 
-TEST(BackgroundSubtractorKNN, freezeModelZeroLearningRateAndGrayscaleBg)
+TEST(BackgroundSubtractorKNN, freezeModelZeroLearningRate)
 {
     Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(10, 400.0, false);
 
@@ -112,22 +112,33 @@ TEST(BackgroundSubtractorKNN, freezeModelZeroLearningRateAndGrayscaleBg)
     Mat fg(32, 32, CV_8UC1, Scalar(200));
     Mat fgmask;
 
-    // Train background on CV_8UC1
+    // Train background
     for (int i = 0; i < 10; i++)
         knn->apply(bg, fgmask);
 
-    // Freeze model with learningRate == 0.0 (previously caused log(1-0)=0 division by zero / UB)
-    for (int i = 0; i < 20; i++)
-        knn->apply(fg, fgmask, 0.0);
+    // Freeze model with zero and near-zero learning rates (0.0, 1e-17, 1e-10)
+    for (double lr : {0.0, 1e-17, 1e-10})
+    {
+        for (int i = 0; i < 10; i++)
+            knn->apply(fg, fgmask, lr);
+        EXPECT_EQ(32 * 32, countNonZero(fgmask));
+    }
+}
 
-    // Foreground should still be detected because the model was frozen
-    EXPECT_EQ(32 * 32, countNonZero(fgmask));
+TEST(BackgroundSubtractorKNN, grayscaleBackgroundImage)
+{
+    Ptr<BackgroundSubtractorKNN> knn = createBackgroundSubtractorKNN(10, 400.0, false);
 
-    // getBackgroundImage on CV_8UC1 (previously read 3 bytes via Vec3b(mean_m) past bgmodel)
+    Mat bg(32, 32, CV_8UC1, Scalar(50));
+    Mat fgmask;
+
+    for (int i = 0; i < 10; i++)
+        knn->apply(bg, fgmask);
+
     Mat bgImage;
     knn->getBackgroundImage(bgImage);
     EXPECT_EQ(CV_8UC1, bgImage.type());
-    EXPECT_EQ(50, bgImage.at<uchar>(31, 31));
+    EXPECT_EQ(0.0, cvtest::norm(bgImage, bg, NORM_INF));
 }
 
 TEST(BackgroundSubtractorKNN, shadowDetectionSkipsZeroSample)
@@ -148,7 +159,7 @@ TEST(BackgroundSubtractorKNN, shadowDetectionSkipsZeroSample)
 
     // Shadow of bright should be detected (127), not aborted at the zero sample (255)
     knn->apply(shadow, fgmask, 0.0);
-    EXPECT_EQ(127, fgmask.at<uchar>(0, 0));
+    EXPECT_EQ(0, countNonZero(fgmask != 127));
 }
 
 }} // namespace

@@ -649,6 +649,32 @@ public:
     bool m_updateModel;
 };
 
+static bool computeUpdateRates(double learningRate, int nN, int& nShortUpdate, int& nMidUpdate, int& nLongUpdate)
+{
+    if (learningRate <= 0.0)
+        return false;
+
+    const double log1mAlpha = std::log(1.0 - learningRate);
+    if (!(log1mAlpha < 0.0))
+        return false;
+
+    auto clampedDiv = [log1mAlpha](double num) -> int {
+        const double q = num / log1mAlpha;
+        return q >= (double)(INT_MAX - 2) ? INT_MAX - 2 : (int)q;
+    };
+
+    //approximate exponential learning curve
+    const int Kshort = clampedDiv(std::log(0.7)) + 1;
+    const int Kmid = std::max(0, clampedDiv(std::log(0.4)) - Kshort) + 1;
+    const int Klong = std::max(0, clampedDiv(std::log(0.1)) - Kshort - Kmid) + 1;
+
+    //refresh rates
+    nShortUpdate = (Kshort / nN) + 1;
+    nMidUpdate = (Kmid / nN) + 1;
+    nLongUpdate = (Klong / nN) + 1;
+    return true;
+}
+
 #ifdef HAVE_OPENCL
 bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate)
 {
@@ -666,23 +692,8 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
 
     UMat frame = _image.getUMat();
 
-    const bool updateModel = (learningRate > 0.0);
     int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
-    if (updateModel)
-    {
-        //recalculate update rates - in case alpha is changed
-        // calculate update parameters (using alpha)
-        int Kshort,Kmid,Klong;
-        //approximate exponential learning curve
-        Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-        Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-        Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
-
-        //refresh rates
-        nShortUpdate = (Kshort/nN)+1;
-        nMidUpdate = (Kmid/nN)+1;
-        nLongUpdate = (Klong/nN)+1;
-    }
+    const bool updateModel = computeUpdateRates(learningRate, nN, nShortUpdate, nMidUpdate, nLongUpdate);
 
     int idxArg = 0;
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::ReadOnly(frame));
@@ -812,23 +823,8 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
     learningRate = learningRate >= 0 && nframes > 1 ? learningRate : 1./std::min( 2*nframes, history );
     CV_Assert(learningRate >= 0);
 
-    const bool updateModel = (learningRate > 0.0);
     int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
-    if (updateModel)
-    {
-        //recalculate update rates - in case alpha is changed
-        // calculate update parameters (using alpha)
-        int Kshort,Kmid,Klong;
-        //approximate exponential learning curve
-        Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-        Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-        Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
-
-        //refresh rates
-        nShortUpdate = (Kshort/nN)+1;
-        nMidUpdate = (Kmid/nN)+1;
-        nLongUpdate = (Klong/nN)+1;
-    }
+    const bool updateModel = computeUpdateRates(learningRate, nN, nShortUpdate, nMidUpdate, nLongUpdate);
 
     parallel_for_(Range(0, image.rows),
                   KNNInvoker(image, fgmask,
