@@ -2864,6 +2864,92 @@ inline void muladd(const WT* buf, int width, WT beta, WT* sum) {
     }
 }
 
+template <int CN, typename T, typename WT>
+inline void hresize_pixel(const T* S, WT* D, int k0, int k1, const DecimateAlpha* xtab) {
+    WT s[CN];
+    for (int c = 0; c < CN; ++c)
+        s[c] = (WT)0;
+    for (int k = k0; k < k1; ++k) {
+        const int sxn = xtab[k].si;
+        const WT alpha = (WT)xtab[k].alpha;
+        for (int c = 0; c < CN; ++c)
+            s[c] += S[sxn + c]*alpha;
+    }
+    for (int c = 0; c < CN; ++c)
+        D[c] = s[c];
+}
+
+template <int CN, typename T, typename WT>
+inline void hresize(const T* S, WT* buf, int dx, int dst_width,
+                    const DecimateAlpha* xtab, const int* xtabofs) {
+    for (; dx < dst_width; ++dx)
+        hresize_pixel<CN>(S, buf + dx*CN, xtabofs[dx], xtabofs[dx + 1], xtab);
+}
+
+template <typename T, typename WT, int BLK = 4>
+inline void hresize_n(const T* __restrict S, WT* __restrict buf,
+                      int dst_width, int cn,
+                      const DecimateAlpha* xtab, const int* xtabofs) {
+    for (int dx = 0; dx < dst_width; ++dx) {
+        WT* D = buf + dx*cn;
+        const int k0 = xtabofs[dx], k1 = xtabofs[dx + 1];
+        int c = 0;
+        for (; c <= cn - BLK; c += BLK)
+            hresize_pixel<BLK>(S + c, D + c, k0, k1, xtab);
+        for (; c < cn; ++c)
+            hresize_pixel<1>(S + c, D + c, k0, k1, xtab);
+    }
+}
+
+template <typename T, typename WT>
+struct AreaHResize {
+    template <int CN>
+    static void run(const T* S, WT* buf, int dst_width,
+                    const DecimateAlpha* xtab, const int* xtabofs, int /*vec_width*/) {
+        hresize<CN>(S, buf, 0, dst_width, xtab, xtabofs);
+    }
+};
+
+#if CV_SIMD128
+template <>
+struct AreaHResize<uchar, float> {
+    template <int CN>
+    static void run(const uchar* S, float* buf, int dst_width,
+                    const DecimateAlpha* xtab, const int* xtabofs, int vec_width) {
+        int dx = 0;
+        if (CN == 3 || CN == 4) {
+            for (; dx < vec_width; ++dx) {
+                v_float32x4 acc = v_setzero_f32();
+                for (int k = xtabofs[dx], k1 = xtabofs[dx + 1]; k < k1; ++k) {
+                    const v_float32x4 v =
+                        v_cvt_f32(v_reinterpret_as_s32(v_load_expand_q(S + xtab[k].si)));
+                    acc = v_add(acc, v_mul(v, v_setall_f32(xtab[k].alpha)));
+                }
+                if (CN == 4)
+                    v_store(buf + dx*4, acc);
+                else {
+                    v_store_low(buf + dx*3, acc);
+                    buf[dx*3 + 2] = v_extract_n<2>(acc);
+                }
+            }
+        }
+        hresize<CN>(S, buf, dx, dst_width, xtab, xtabofs);
+    }
+};
+#endif
+
+template <typename T, typename WT>
+inline void hresize_dispatch(const T* S, WT* buf, int dst_width, int cn,
+                             const DecimateAlpha* xtab, const int* xtabofs, int vec_width) {
+    switch (cn) {
+    case 1: AreaHResize<T, WT>::template run<1>(S, buf, dst_width, xtab, xtabofs, vec_width); break;
+    case 2: AreaHResize<T, WT>::template run<2>(S, buf, dst_width, xtab, xtabofs, vec_width); break;
+    case 3: AreaHResize<T, WT>::template run<3>(S, buf, dst_width, xtab, xtabofs, vec_width); break;
+    case 4: AreaHResize<T, WT>::template run<4>(S, buf, dst_width, xtab, xtabofs, vec_width); break;
+    default: hresize_n(S, buf, dst_width, cn, xtab, xtabofs); break;
+    }
+}
+
 }  // namespace inter_area
 
 template<typename T, typename WT> class ResizeArea_Invoker :
@@ -2871,14 +2957,15 @@ template<typename T, typename WT> class ResizeArea_Invoker :
 {
 public:
     ResizeArea_Invoker( const Mat& _src, Mat& _dst,
-                        const DecimateAlpha* _xtab, int _xtab_size,
+                        const DecimateAlpha* _xtab, const int* _xtabofs, int _vec_width,
                         const DecimateAlpha* _ytab, int _ytab_size,
                         const int* _tabofs )
     {
         src = &_src;
         dst = &_dst;
         xtab0 = _xtab;
-        xtab_size0 = _xtab_size;
+        xtabofs0 = _xtabofs;
+        vec_width = _vec_width;
         ytab = _ytab;
         ytab_size = _ytab_size;
         tabofs = _tabofs;
@@ -2886,18 +2973,18 @@ public:
 
     virtual void operator() (const Range& range) const CV_OVERRIDE
     {
-        Size dsize = dst->size();
         int cn = dst->channels();
-        dsize.width *= cn;
-        AutoBuffer<WT> _buffer(dsize.width*2);
+        int dst_width = dst->cols;
+        int width = dst_width*cn;
+        AutoBuffer<WT> _buffer(width*2);
         const DecimateAlpha* xtab = xtab0;
-        int xtab_size = xtab_size0;
-        WT *buf = _buffer.data(), *sum = buf + dsize.width;
-        int j_start = tabofs[range.start], j_end = tabofs[range.end], j, k, dx, prev_dy = ytab[j_start].di;
+        const int* xtabofs = xtabofs0;
+        WT *buf = _buffer.data(), *sum = buf + width;
+        int j_start = tabofs[range.start], j_end = tabofs[range.end], j, dx, prev_dy = ytab[j_start].di;
 
         int prev_sy = -1;
 
-        for( dx = 0; dx < dsize.width; dx++ )
+        for( dx = 0; dx < width; dx++ )
             sum[dx] = (WT)0;
 
         for( j = j_start; j < j_end; j++ )
@@ -2910,98 +2997,44 @@ public:
             if( sy != prev_sy )
             {
                 prev_sy = sy;
-                const T* S = src->template ptr<T>(sy);
-                for( dx = 0; dx < dsize.width; dx++ )
-                    buf[dx] = (WT)0;
-
-                if( cn == 1 )
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        buf[dxn] += S[xtab[k].si]*alpha;
-                    }
-                else if( cn == 2 )
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                    }
-                else if( cn == 3 )
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        WT t2 = buf[dxn+2] + S[sxn+2]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1; buf[dxn+2] = t2;
-                    }
-                else if( cn == 4 )
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                        t0 = buf[dxn+2] + S[sxn+2]*alpha;
-                        t1 = buf[dxn+3] + S[sxn+3]*alpha;
-                        buf[dxn+2] = t0; buf[dxn+3] = t1;
-                    }
-                }
-                else
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        for( int c = 0; c < cn; c++ )
-                            buf[dxn + c] += S[sxn + c]*alpha;
-                    }
-                }
+                inter_area::hresize_dispatch(src->template ptr<T>(sy), buf,
+                                             dst_width, cn, xtab, xtabofs, vec_width);
             }
 
             if( dy != prev_dy )
             {
-                inter_area::saturate_store(sum, dsize.width, dst->template ptr<T>(prev_dy));
-                inter_area::mul(buf, dsize.width, beta, sum);
+                inter_area::saturate_store(sum, width, dst->template ptr<T>(prev_dy));
+                inter_area::mul(buf, width, beta, sum);
                 prev_dy = dy;
             }
             else
             {
-                inter_area::muladd(buf, dsize.width, beta, sum);
+                inter_area::muladd(buf, width, beta, sum);
             }
         }
 
-        inter_area::saturate_store(sum, dsize.width, dst->template ptr<T>(prev_dy));
+        inter_area::saturate_store(sum, width, dst->template ptr<T>(prev_dy));
     }
 
 private:
     const Mat* src;
     Mat* dst;
     const DecimateAlpha* xtab0;
+    const int* xtabofs0;
+    int vec_width;
     const DecimateAlpha* ytab;
-    int xtab_size0, ytab_size;
+    int ytab_size;
     const int* tabofs;
 };
 
 
 template <typename T, typename WT>
 static void resizeArea_( const Mat& src, Mat& dst,
-                         const DecimateAlpha* xtab, int xtab_size,
+                         const DecimateAlpha* xtab, const int* xtabofs, int vec_width,
                          const DecimateAlpha* ytab, int ytab_size,
                          const int* tabofs, const Range& range )
 {
-    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs);
+    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtabofs, vec_width, ytab, ytab_size, tabofs);
     invoker(range);
 }
 
@@ -3016,7 +3049,7 @@ typedef void (*ResizeAreaFastFunc)( const Mat& src, Mat& dst,
                                     int scale_x, int scale_y, const Range& range );
 
 typedef void (*ResizeAreaFunc)( const Mat& src, Mat& dst,
-                                const DecimateAlpha* xtab, int xtab_size,
+                                const DecimateAlpha* xtab, const int* xtabofs, int vec_width,
                                 const DecimateAlpha* ytab, int ytab_size,
                                 const int* yofs, const Range& range);
 
@@ -3686,20 +3719,48 @@ public:
             }
         }
         tabofs[dy] = ytab_size;
+
+        // Per destination column, the [start, end) range of its xtab entries.
+        xtabofs.allocate(dsize.width + 1);
+        int dx = 0;
+        for( int k = 0; k < xtab_size; k++ )
+        {
+            int col = xtab[k].di / cn;
+            while( dx <= col )
+                xtabofs[dx++] = k;
+        }
+        while( dx <= dsize.width )
+            xtabofs[dx++] = xtab_size;
+
+        // Columns below vec_width can load 4 source elements per tap without reading past the row.
+        vec_width = dsize.width;
+        if( cn == 3 || cn == 4 )
+        {
+            const int srcRowElems = ssize.width * cn;
+            for( int k = 0; k < xtab_size; k++ )
+            {
+                if( xtab[k].si + 4 > srcRowElems )
+                {
+                    vec_width = xtab[k].di / cn;
+                    break;
+                }
+            }
+        }
     }
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
     {
-        func(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, rows);
+        func(src, dst, xtab, xtabofs.data(), vec_width, ytab, ytab_size, tabofs, rows);
     }
 
 private:
     ResizeAreaFunc func;
     AutoBuffer<DecimateAlpha> buf;
     AutoBuffer<int> tabofsBuf;
+    AutoBuffer<int> xtabofs;
     DecimateAlpha *xtab, *ytab;
-    int xtab_size, ytab_size;
+    int xtab_size, ytab_size, vec_width;
     int* tabofs;
 };
 
