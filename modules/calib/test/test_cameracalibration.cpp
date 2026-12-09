@@ -2480,6 +2480,39 @@ TEST_P(Calib_CalibrateCameraWeighted, robustLossRejectsOutliers)
     EXPECT_TRUE(cv::checkRange(srobust));
 }
 
+TEST_P(Calib_CalibrateCameraWeighted, robustLossIgnoresZeroWeightAxis)
+{
+    std::vector<std::vector<cv::Point3f>> objectPoints;
+    std::vector<std::vector<cv::Point2f>> imagePoints;
+    makeWeightedCalibViews(objectPoints, imagePoints);
+
+    std::vector<std::vector<cv::Point2f>> weights(imagePoints.size());
+    for (size_t i = 0; i < imagePoints.size(); i++)
+    {
+        weights[i].assign(imagePoints[i].size(), cv::Point2f(1.f, 1.f));
+        for (size_t j = 0; j < imagePoints[i].size(); j += 7)
+        {
+            weights[i][j] = cv::Point2f(0.f, 1.f);
+            // shifts K only while these y residuals keep their full weight
+            imagePoints[i][j].y += 0.5f;
+        }
+    }
+    cv::CalibrationLossParams huber;
+    huber.lossType = cv::DIST_HUBER;
+
+    cv::Matx33d K0, K1;
+    cv::Mat s0, s1;
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, K0, s0, huber);
+    for (size_t i = 0; i < imagePoints.size(); i++)
+        for (size_t j = 0; j < imagePoints[i].size(); j += 7)
+            imagePoints[i][j].x += 25.f;
+    calibrateWeighted(objectPoints, imagePoints, GetParam(), weights, K1, s1, huber);
+
+    // the runs start from different guesses and the Bouguet solver stops at 1e-6 relative cost change
+    EXPECT_LE(cv::norm(K0, K1, NORM_INF), 1e-2);
+    EXPECT_LE(cv::norm(s0, s1, NORM_INF), 1e-5);
+}
+
 TEST_P(Calib_CalibrateCameraWeighted, badWeights)
 {
     std::vector<std::vector<cv::Point3f>> objectPoints;
