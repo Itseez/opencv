@@ -35,6 +35,7 @@ struct OpenVINOEngine
     // the OpenVINO device the model is compiled for: AUTO lets OpenVINO choose it, until
     // setPreferableTarget() fixes one
     std::string device = "AUTO";
+    bool gpuF32 = false;    // DNN_TARGET_OPENCL: ask the GPU for f32 instead of its default f16
     ov::CompiledModel compiledModel;
     ov::InferRequest request;
     bool compiled = false;
@@ -135,9 +136,10 @@ Net readNetFromONNX2_OpenVINO(const String& onnxFile)
 }
 
 // The OpenVINO device for a target set with setPreferableTarget(), or false if ENGINE_OPENVINO
-// does not map the target. No precision is passed to OpenVINO, so each device runs at its
-// default inference precision: f16 on the GPU (for both GPU targets), f32 on most CPUs, bf16 on
-// CPUs with AMX.
+// does not map the target. DNN_TARGET_OPENCL asks the GPU for f32 (some models, e.g. the
+// PP-OCRv3 text detector, give wrong results at f16); DNN_TARGET_OPENCL_FP16 keeps the GPU's
+// default f16. The other devices run at their default inference precision: f32 on most CPUs,
+// bf16 on CPUs with AMX.
 static bool openVINODevice(int target, std::string& device)
 {
     switch (target)
@@ -197,10 +199,11 @@ void Net::Impl::setOpenVINOTarget(int targetId)
     }
     preferableTarget = targetId;
     OpenVINOEngine& eng = *ov_engine;
-    // DNN_TARGET_OPENCL and DNN_TARGET_OPENCL_FP16 run the same way, so the compiled model is kept
-    if (eng.device == device)
+    const bool gpuF32 = targetId == DNN_TARGET_OPENCL;
+    if (eng.device == device && eng.gpuF32 == gpuF32)
         return;
     eng.device = device;
+    eng.gpuF32 = gpuF32;
 
     // The model stays read. Only the compiled model is dropped, so the next forward() compiles
     // it again for the new device without parsing the ONNX file again.
@@ -387,11 +390,13 @@ void Net::Impl::finalizeOpenVINO()
     if (eng.compiled)
         return;
 
-    // AUTO unless setPreferableTarget() fixed a device. No precision hint either: the device
-    // runs at OpenVINO's default inference precision.
+    // AUTO unless setPreferableTarget() fixed a device. Only DNN_TARGET_OPENCL sets a precision
+    // (f32 on the GPU); otherwise the device runs at OpenVINO's default inference precision.
     const std::string device = eng.device;
     ov::Core& core = getCore(device);
-    const ov::AnyMap properties = compileProperties(core, device);  // a bad setting throws here
+    ov::AnyMap properties = compileProperties(core, device);  // a bad setting throws here
+    if (device == "GPU" && eng.gpuF32)
+        properties.emplace(ov::hint::inference_precision.name(), ov::element::f32);
     if (!properties.empty())
     {
         std::string names;
@@ -483,6 +488,10 @@ static void assignOpenVINOOutputs(OutputArrayOfArrays outBlobs, const std::vecto
 
 void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<std::string>& outNames)
 {
+    // forward() flushes denormals to zero for the OpenCV layers. OpenVINO handles denormals
+    // itself, and its CPU shape inference can go wrong with the flags on (OWLv2 gets a
+    // Broadcast to -1), so the model is compiled and run with the default FP mode.
+    FPDenormalsIgnoreHintScope fp_denormals_scope(false);
     finalizeOpenVINO();
     OpenVINOEngine& eng = *ov_engine;
 

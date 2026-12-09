@@ -60,15 +60,15 @@ The model is compiled on the first `forward()`, or by `finalizeNet()`. Without a
 
 `setPreferableTarget()` fixes the device instead:
 
-| Target | OpenVINO device |
-|---|---|
-| none | AUTO |
-| `DNN_TARGET_CPU` | CPU |
-| `DNN_TARGET_OPENCL` | GPU |
-| `DNN_TARGET_OPENCL_FP16` | GPU |
-| `DNN_TARGET_NPU` | NPU |
+| Target | OpenVINO device | Inference precision |
+|---|---|---|
+| none | AUTO | each device's default |
+| `DNN_TARGET_CPU` | CPU | default |
+| `DNN_TARGET_OPENCL` | GPU | FP32 |
+| `DNN_TARGET_OPENCL_FP16` | GPU | default (FP16) |
+| `DNN_TARGET_NPU` | NPU | default |
 
-OpenCV does not set a precision: each device runs at OpenVINO's default inference precision, which is FP16 on the GPU (for both GPU targets) and FP32 on most CPUs (BF16 on CPUs with AMX). With AUTO, the first results can therefore come from the CPU in FP32 and later ones from a GPU in FP16. "GPU" is OpenVINO's first GPU, which is the Intel integrated GPU when there is one. Other targets, and devices that OpenVINO does not find (or a first GPU that is not an Intel GPU), fall back to `DNN_TARGET_CPU` with a warning. Changing the target after the model was compiled compiles it again on the next `forward()` for the new device, without reading the ONNX file again. The backend set with `setPreferableBackend()` is ignored. When OpenVINO is built as a DNN plugin (`DNN_PLUGIN_LIST=openvino`), `DNN_BACKEND_INFERENCE_ENGINE` is available but `ENGINE_OPENVINO` is not, and models fall back to `ENGINE_OPENCV` with a warning.
+`DNN_TARGET_OPENCL` asks the GPU for FP32, because some models give wrong results at FP16 (the PP-OCRv3 text detector finds only a few of the text lines). Every other target runs at OpenVINO's default inference precision, which is FP16 on the GPU and FP32 on most CPUs (BF16 on CPUs with AMX). With AUTO, the first results can therefore come from the CPU in FP32 and later ones from a GPU in FP16. "GPU" is OpenVINO's first GPU, which is the Intel integrated GPU when there is one. Other targets, and devices that OpenVINO does not find (or a first GPU that is not an Intel GPU), fall back to `DNN_TARGET_CPU` with a warning. Changing the target after the model was compiled compiles it again on the next `forward()` for the new device, without reading the ONNX file again. The backend set with `setPreferableBackend()` is ignored. When OpenVINO is built as a DNN plugin (`DNN_PLUGIN_LIST=openvino`), `DNN_BACKEND_INFERENCE_ENGINE` is available but `ENGINE_OPENVINO` is not, and models fall back to `ENGINE_OPENCV` with a warning.
 
 #### AUTO settings
 
