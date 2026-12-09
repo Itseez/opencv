@@ -2178,7 +2178,8 @@ undistorted image. See roi1, roi2 description in #stereoRectify .
 principal point should be at the image center or not. By default, the principal point is chosen to
 best fit a subset of the source image (determined by alpha) to the corrected image.
 @param ignoreCorners Optional flag that indicates whether to ignore the corners of the image when computing
-the new camera matrix. By default, the corners are included in the computation.
+the valid pixel region (alpha < 1 and validPixROI). Useful for strong barrel distortion, where the corners
+may fail to undistort. By default, the corners are included.
 @return new_camera_matrix Output new camera intrinsic matrix.
 
 The function computes and returns the optimal new camera intrinsic matrix based on the free scaling parameter.

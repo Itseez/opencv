@@ -1543,16 +1543,9 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
                 // have no influence on the two deformation rectangles that are calculated below
                 continue;
             }
-            if (ignoreCorners && (x == 0 || x == N - 1) && (y == 0 || y == N - 1))
-            {
-                // skip corners, because undistortPoints is likely to fail and return the same
-                // value
-                continue;
-            }
             pts[k++] = Point2d(x * stepX, y * stepY);
         }
     }
-    _pts = _pts.colRange(0, k);
 
     undistortPoints(_pts, _pts, _cameraMatrix, _distCoeffs, R, newCameraMatrix);
 
@@ -1568,16 +1561,19 @@ void cv::getUndistortRectangles(InputArray _cameraMatrix, InputArray _distCoeffs
             {
                 continue;
             }
-            if (ignoreCorners && (x == 0 || x == N - 1) && (y == 0 || y == N - 1))
-            {
-                continue;
-            }
 
             Point2d p = pts[k++];
             oX0 = MIN(oX0, p.x);
             oX1 = MAX(oX1, p.x);
             oY0 = MIN(oY0, p.y);
             oY1 = MAX(oY1, p.y);
+
+            // with a strong barrel distortion, corners may fail to undistort and
+            // come back unchanged, which would wrongly limit the inscribed rectangle
+            if (ignoreCorners && (x == 0 || x == N - 1) && (y == 0 || y == N - 1))
+            {
+                continue;
+            }
 
             if( x == 0 )
                 iX0 = MAX(iX0, p.x);
