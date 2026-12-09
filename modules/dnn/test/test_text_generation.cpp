@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -601,6 +602,33 @@ TEST(TextGenerationModel, SamplingSeedTopKTopPRepetitionPenalty)
     EXPECT_EQ(pen[0], 1);
     EXPECT_EQ(pen[1], 2);
     EXPECT_EQ(pen[2], 3);
+}
+
+TEST(TextGenerationModel, SamplingTinyPositiveTemperature)
+{
+    const int V = 3;
+    std::vector<float> table(V * V, 0.0f);
+    for (int r = 0; r < V; ++r)
+    {
+        table[r * V + 0] = 5.0f;
+        table[r * V + 1] = 6.0f;
+        table[r * V + 2] = 7.0f;
+    }
+    auto onnxBytes = buildTransitionLmOnnx(table, V);
+    Net net = readNetFromONNX(onnxBytes, ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+
+    TextGenerationModel model(net);
+    model.setMaxNewTokens(2).setSeed(7);
+
+    model.setTemperature(std::numeric_limits<float>::min());
+    EXPECT_EQ(model.generateTokens({0}), (std::vector<int>{2, 2}));
+
+    if (std::numeric_limits<float>::denorm_min() > 0.0f)
+    {
+        model.setTemperature(std::numeric_limits<float>::denorm_min());
+        EXPECT_EQ(model.generateTokens({0}), (std::vector<int>{2, 2}));
+    }
 }
 
 TEST(TextGenerationModel, CustomInputNameAndErrorValidation)

@@ -517,32 +517,32 @@ struct TextGenerationModel::Impl
             return static_cast<int>(std::distance(scores.begin(), it));
         }
 
-        const float invTemp = 1.0f / temperature;
         std::vector<std::pair<float, int>> candidates;
         candidates.reserve(vocabSize);
         for (int i = 0; i < vocabSize; ++i)
-            candidates.emplace_back(scores[i] * invTemp, i);
+            candidates.emplace_back(scores[i], i);
+
+        auto candGreater = [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
+            return a.first > b.first || (a.first == b.first && a.second < b.second);
+        };
 
         if (topK > 0 && topK < vocabSize)
         {
             std::nth_element(candidates.begin(), candidates.begin() + topK, candidates.end(),
-                             [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
-                                 return a.first > b.first;
-                             });
+                             candGreater);
             candidates.resize(static_cast<size_t>(topK));
         }
 
-        std::sort(candidates.begin(), candidates.end(),
-                  [](const std::pair<float, int>& a, const std::pair<float, int>& b) {
-                      return a.first > b.first;
-                  });
+        std::sort(candidates.begin(), candidates.end(), candGreater);
 
-        const float maxLogit = candidates.front().first;
+        const double maxScore = static_cast<double>(candidates.front().first);
+        const double temp = static_cast<double>(temperature);
         std::vector<double> probs(candidates.size());
         double sumExp = 0.0;
         for (size_t i = 0; i < candidates.size(); ++i)
         {
-            double p = std::exp(static_cast<double>(candidates[i].first - maxLogit));
+            const double diff = static_cast<double>(candidates[i].first) - maxScore;
+            double p = (diff == 0.0) ? 1.0 : std::exp(diff / temp);
             probs[i] = p;
             sumExp += p;
         }
