@@ -54,14 +54,15 @@ namespace cv
 
 template<int patternSize>
 static void FAST_t_stripe(const Mat& img, const int* pixel, int threshold,
-                          const uchar* shared_threshold_tab, bool nonmax_suppression,
+                          bool nonmax_suppression,
                           int iBeg, int iEnd, std::vector<KeyPoint>& keypoints)
 {
     const int K = patternSize/2, N = patternSize + K + 1;
     int i, j, k;
 
     uchar threshold_tab[512];
-    memcpy(threshold_tab, shared_threshold_tab, sizeof(threshold_tab));
+    for( i = -255; i <= 255; i++ )
+        threshold_tab[i+255] = (uchar)(i < -threshold ? 1 : i > threshold ? 2 : 0);
 
 #if CV_SIMD128
     const int quarterPatternSize = patternSize/4;
@@ -299,16 +300,10 @@ template<int patternSize>
 void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool nonmax_suppression)
 {
     Mat img = _img.getMat();
-    int i, pixel[25];
+    int pixel[25];
     makeOffsets(pixel, (int)img.step, patternSize);
 
     keypoints.clear();
-
-    threshold = std::min(std::max(threshold, 0), 255);
-
-    uchar threshold_tab[512];
-    for( i = -255; i <= 255; i++ )
-        threshold_tab[i+255] = (uchar)(i < -threshold ? 1 : i > threshold ? 2 : 0);
 
     const int iBeg = 4, iEnd = img.rows - 2;
     if (iEnd <= iBeg)
@@ -323,7 +318,7 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
 
     if (nstripes == 1)
     {
-        FAST_t_stripe<patternSize>(img, pixel, threshold, threshold_tab, nonmax_suppression,
+        FAST_t_stripe<patternSize>(img, pixel, threshold, nonmax_suppression,
                                    iBeg, iEnd, keypoints);
         return;
     }
@@ -336,7 +331,7 @@ void FAST_t(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bo
         {
             int b = iBeg + (int)(nrows * s / nstripes);
             int e = iBeg + (int)(nrows * (s + 1) / nstripes);
-            FAST_t_stripe<patternSize>(img, pixel, threshold, threshold_tab,
+            FAST_t_stripe<patternSize>(img, pixel, threshold,
                                        nonmax_suppression, b, e, parts[s]);
         }
     }, nstripes);
@@ -498,6 +493,8 @@ void FAST(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool
     }
 
     const size_t max_fast_features = std::max(_img.total()/100, size_t(1000)); // Simple heuristic that depends on resolution.
+
+    threshold = std::min(std::max(threshold, 0), 255);
 
     CV_OCL_RUN(_img.isUMat() && type == FastFeatureDetector::TYPE_9_16,
                ocl_FAST(_img, keypoints, threshold, nonmax_suppression, (int)max_fast_features));
