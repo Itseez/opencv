@@ -253,6 +253,9 @@ float computeSSDMeanNorm(const __global uchar *I0_ptr, const __global uchar *I1_
 
 __attribute__((reqd_work_group_size(8, 1, 1)))
 __kernel void dis_patch_inverse_search_fwd_1(__global const float2 *U_ptr,
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+                                             __global const float2 *init_U_ptr,
+#endif
                                              __global const uchar *I0_ptr, __global const uchar *I1_ptr,
                                              int w, int h, int ws, int hs,
                                              __global float2 *S_ptr)
@@ -269,10 +272,6 @@ __kernel void dis_patch_inverse_search_fwd_1(__global const float2 *U_ptr,
     float j_lower_limit = DIS_BORDER_SIZE - DIS_PATCH_SIZE + 1.0f;
     float j_upper_limit = DIS_BORDER_SIZE + w - 1.0f;
 
-    float2 prev_U = U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
-    S_ptr[is * ws] = prev_U;
-    j += DIS_PATCH_STRIDE;
-
 #ifdef CV_USE_SUBGROUPS
     int sid = get_sub_group_local_id();
 #define EXTRA_ARGS_computeSSDMeanNorm sid
@@ -281,6 +280,29 @@ __kernel void dis_patch_inverse_search_fwd_1(__global const float2 *U_ptr,
     int sid = get_local_id(0);
 #define EXTRA_ARGS_computeSSDMeanNorm sid, smem
 #endif
+
+    float2 prev_U = U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+    {
+        float2 init_U = init_U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
+        float i_I1, j_I1, w00, w01, w10, w11;
+
+        INIT_BILINEAR_WEIGHTS(prev_U.x, prev_U.y);
+        float min_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+
+        INIT_BILINEAR_WEIGHTS(init_U.x, init_U.y);
+        float init_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+
+        prev_U = (init_SSD < min_SSD) ? init_U : prev_U;
+    }
+#endif
+    S_ptr[is * ws] = prev_U;
+    j += DIS_PATCH_STRIDE;
+
     for (int js = 1; js < ws; js++, j += DIS_PATCH_STRIDE)
     {
         float2 U = U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
@@ -291,6 +313,19 @@ __kernel void dis_patch_inverse_search_fwd_1(__global const float2 *U_ptr,
         float min_SSD = computeSSDMeanNorm(
                 I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
                 w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+        float2 init_U = init_U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
+        INIT_BILINEAR_WEIGHTS(init_U.x, init_U.y);
+        float init_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+        if (init_SSD < min_SSD)
+        {
+            min_SSD = init_SSD;
+            U = init_U;
+        }
+#endif
 
         INIT_BILINEAR_WEIGHTS(prev_U.x, prev_U.y);
         float cur_SSD = computeSSDMeanNorm(
@@ -421,7 +456,11 @@ __kernel void dis_patch_inverse_search_fwd_2(__global const float2 *U_ptr,
 }
 
 __attribute__((reqd_work_group_size(8, 1, 1)))
-__kernel void dis_patch_inverse_search_bwd_1(__global const uchar *I0_ptr, __global const uchar *I1_ptr,
+__kernel void dis_patch_inverse_search_bwd_1(
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+                                             __global const float2 *init_U_ptr,
+#endif
+                                             __global const uchar *I0_ptr, __global const uchar *I1_ptr,
                                              int w, int h, int ws, int hs,
                                              __global float2 *S_ptr)
 {
@@ -430,7 +469,11 @@ __kernel void dis_patch_inverse_search_bwd_1(__global const uchar *I0_ptr, __glo
 
     is = (hs - 1 - is);
     int i = is * DIS_PATCH_STRIDE;
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+    int j = (ws - 1) * DIS_PATCH_STRIDE;
+#else
     int j = (ws - 2) * DIS_PATCH_STRIDE;
+#endif
     const int w_ext = w + 2 * DIS_BORDER_SIZE;
 
     const float i_lower_limit = DIS_BORDER_SIZE - DIS_PATCH_SIZE + 1.0f;
@@ -447,10 +490,31 @@ __kernel void dis_patch_inverse_search_bwd_1(__global const uchar *I0_ptr, __glo
 #define EXTRA_ARGS_computeSSDMeanNorm sid, smem
 #endif
 
+    float2 prev_U = S_ptr[is * ws + ws - 1];
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+    {
+        float2 init_U = init_U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
+        float i_I1, j_I1, w00, w01, w10, w11;
+
+        INIT_BILINEAR_WEIGHTS(prev_U.x, prev_U.y);
+        float min_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+
+        INIT_BILINEAR_WEIGHTS(init_U.x, init_U.y);
+        float init_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+
+        prev_U = (init_SSD < min_SSD) ? init_U : prev_U;
+        S_ptr[is * ws + ws - 1] = prev_U;
+        j -= DIS_PATCH_STRIDE;
+    }
+#endif
+
     for (int js = (ws - 2); js > -1; js--, j -= DIS_PATCH_STRIDE)
     {
         float2 U0 = S_ptr[is * ws + js];
-        float2 U1 = S_ptr[is * ws + js + 1];
 
         float i_I1, j_I1, w00, w01, w10, w11;
 
@@ -459,12 +523,26 @@ __kernel void dis_patch_inverse_search_bwd_1(__global const uchar *I0_ptr, __glo
                 I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
                 w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
 
-        INIT_BILINEAR_WEIGHTS(U1.x, U1.y);
+#ifdef DIS_USE_TEMPORAL_CANDIDATES
+        float2 init_U = init_U_ptr[(i + DIS_PATCH_SIZE_HALF) * w + j + DIS_PATCH_SIZE_HALF];
+        INIT_BILINEAR_WEIGHTS(init_U.x, init_U.y);
+        float init_SSD = computeSSDMeanNorm(
+                I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
+                w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
+        if (init_SSD < min_SSD)
+        {
+            min_SSD = init_SSD;
+            U0 = init_U;
+        }
+#endif
+
+        INIT_BILINEAR_WEIGHTS(prev_U.x, prev_U.y);
         float cur_SSD = computeSSDMeanNorm(
                 I0_ptr + i * w + j, I1_ptr + (int)i_I1 * w_ext + (int)j_I1,
                 w, w_ext, w00, w01, w10, w11, EXTRA_ARGS_computeSSDMeanNorm);
 
-        S_ptr[is * ws + js] = (cur_SSD < min_SSD) ? U1 : U0;
+        prev_U = (cur_SSD < min_SSD) ? prev_U : U0;
+        S_ptr[is * ws + js] = prev_U;
     }
 
 #undef EXTRA_ARGS_computeSSDMeanNorm
