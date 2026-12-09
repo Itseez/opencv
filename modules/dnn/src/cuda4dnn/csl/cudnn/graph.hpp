@@ -23,6 +23,8 @@
 
 namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cudnn {
 
+#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
+
     struct SDPAGraphParams {
         int64_t B = 0;
         int64_t H = 0;
@@ -36,8 +38,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         std::array<int64_t, 4> o_stride = {0, 0, 0, 1}; // for [B, H, S_q, D_v]
         float scale = 1.0f;
     };
-
-#if defined(HAVE_CUDNNJIT) || (defined(HAVE_CUDNN) && defined(CUDNN_VERSION) && (CUDNN_VERSION >= 90000))
 
     /** RAII wrapper for a cuDNN Graph-API backend descriptor */
     class BackendDescriptor {
@@ -380,20 +380,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
 
     namespace sdpa_detail {
 
-        inline int64_t tensorAlignment(const std::array<int64_t, 4>& dim,
-                                       const std::array<int64_t, 4>& stride,
-                                       int64_t elem_bytes) noexcept {
-            int64_t align = 16;
-            for (int i = 0; i < 4; ++i) {
-                if (dim[i] > 1 && stride[i] != 1) {
-                    const int64_t sb = stride[i] * elem_bytes;
-                    while (align > elem_bytes && (sb % align) != 0)
-                        align /= 2;
-                }
-            }
-            return align;
-        }
-
         inline cudnnBackendDescriptor_t addMatmulOp(std::vector<BackendDescriptor>& descs,
                                                     cudnnBackendDescriptor_t aDesc,
                                                     cudnnBackendDescriptor_t bDesc,
@@ -538,7 +524,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                 const std::array<int64_t, 4> scalarStride = {1, 1, 1, 1};
 
                 const cudnnDataType_t ioType = detail::get_data_type<T>();
-                const int64_t elemBytes = static_cast<int64_t>(sizeof(T));
 
                 auto addTensor = [&](int64_t uid, cudnnDataType_t dtype,
                                      const std::array<int64_t, 4>& dim,
@@ -551,17 +536,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                 };
 
                 cudnnBackendDescriptor_t qRaw = addTensor(
-                    kUidQ, ioType, qDim, p.q_stride,
-                    sdpa_detail::tensorAlignment(qDim, p.q_stride, elemBytes), false, false);
+                    kUidQ, ioType, qDim, p.q_stride, 16, false, false);
                 cudnnBackendDescriptor_t ktRaw = addTensor(
-                    kUidK, ioType, ktDim, ktStride,
-                    sdpa_detail::tensorAlignment(ktDim, ktStride, elemBytes), false, false);
+                    kUidK, ioType, ktDim, ktStride, 16, false, false);
                 cudnnBackendDescriptor_t vRaw = addTensor(
-                    kUidV, ioType, vDim, p.v_stride,
-                    sdpa_detail::tensorAlignment(vDim, p.v_stride, elemBytes), false, false);
+                    kUidV, ioType, vDim, p.v_stride, 16, false, false);
                 cudnnBackendDescriptor_t oRaw = addTensor(
-                    kUidO, ioType, oDim, p.o_stride,
-                    sdpa_detail::tensorAlignment(oDim, p.o_stride, elemBytes), false, false);
+                    kUidO, ioType, oDim, p.o_stride, 16, false, false);
 
                 std::vector<cudnnBackendDescriptor_t> ops;
                 ops.reserve(12);
@@ -668,26 +649,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         int64_t workspace_size = 0;
         float scaleVal = 1.0f;
         bool hasScale = false;
-    };
-
-#else
-
-    template <class T>
-    class SDPAGraph {
-    public:
-        SDPAGraph() = default;
-        SDPAGraph(const SDPAGraph&) = delete;
-        SDPAGraph(SDPAGraph&&) = delete;
-        SDPAGraph& operator=(const SDPAGraph&) = delete;
-        SDPAGraph& operator=(SDPAGraph&&) = delete;
-
-        bool valid() const noexcept { return false; }
-        std::size_t get_workspace_size() const noexcept { return 0; }
-        bool tryBuild(const Handle&, const SDPAGraphParams&) { return false; }
-        void execute(const Handle&, DevicePtr<const T>, DevicePtr<const T>, DevicePtr<const T>,
-                     DevicePtr<T>, void*) {
-            CV_Error(Error::StsNotImplemented, "cuDNN 9+ SDPA not available");
-        }
     };
 
 #endif /* HAVE_CUDNNJIT || (HAVE_CUDNN && CUDNN_VERSION >= 90000) */

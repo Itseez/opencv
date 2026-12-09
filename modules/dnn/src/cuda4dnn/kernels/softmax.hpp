@@ -16,11 +16,6 @@ void softmax(const csl::Stream& stream,
     csl::Span<T> output, csl::View<T> input,
     int axis_size, int outer_size, int inner_size, bool log_softmax);
 
-template <class T>
-void scatter_attention_ctx_tile(const csl::Stream& stream,
-    csl::Span<T> output, csl::View<T> ctx_tile,
-    int B, int N, int S_q, int q_start, int qlen, int dV);
-
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
 
 #endif /* OPENCV_DNN_SRC_CUDA4DNN_KERNELS_SOFTMAX_HPP */

@@ -7,6 +7,8 @@
 
 #include "array.hpp"
 #include "types.hpp"
+#include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "kernel_dispatcher.hpp"
@@ -19,7 +21,9 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 using namespace cv::dnn::cuda4dnn::csl;
@@ -307,5 +311,73 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void permute(const Stream&, TensorSpan<int32_t>, TensorView<int32_t>, std::vector<std::size_t>);
     template void permute(const Stream&, TensorSpan<int64_t>, TensorView<int64_t>, std::vector<std::size_t>);
     template void permute(const Stream&, TensorSpan<bool>, TensorView<bool>, std::vector<std::size_t>);
+
+    namespace attn_detail {
+
+        template <class T, int V>
+        __global__ void scatter_ctx_tile_kernel(
+            T* output, const T* ctx_tile,
+            int B, int N, int S_q, int q_start, int qlen,
+            int dV_v, int total_v, device::fast_divmod dV_dm)
+        {
+            using vec_t = device::vector_type<T, V>;
+            const int vc = blockIdx.x * blockDim.x + threadIdx.x;
+            if (vc >= total_v)
+                return;
+            int h = 0, d = 0;
+            dV_dm.divmod(vc, h, d);
+            const auto* src_v = reinterpret_cast<const vec_t*>(ctx_tile);
+            auto* dst_v = reinterpret_cast<vec_t*>(output);
+            for (int b = blockIdx.z; b < B; b += gridDim.z) {
+                const std::int64_t src_head = (static_cast<std::int64_t>(b) * N + h) * qlen * dV_v + d;
+                const std::int64_t dst_batch = static_cast<std::int64_t>(b) * S_q * total_v;
+                for (int qi = blockIdx.y; qi < qlen; qi += gridDim.y) {
+                    vec_t val;
+                    device::v_load(val, src_v + src_head + static_cast<std::int64_t>(qi) * dV_v);
+                    device::v_store(dst_v + dst_batch + static_cast<std::int64_t>(q_start + qi) * total_v + vc, val);
+                }
+            }
+        }
+
+        template <class T, int V>
+        void launch_scatter_ctx_tile(const Stream& stream, T* dst, const T* src,
+                                     int B, int N, int S_q, int q_start, int qlen, int dV)
+        {
+            constexpr unsigned int BLOCK = 256;
+            const int dV_v = dV / V;
+            const int total_v = N * dV_v;
+            const dim3 grid(static_cast<unsigned int>((static_cast<std::size_t>(total_v) + BLOCK - 1) / BLOCK),
+                            static_cast<unsigned int>(std::min(qlen, 65535)),
+                            static_cast<unsigned int>(std::min(B, 65535)));
+            auto policy = execution_policy(grid, dim3(BLOCK), stream);
+            auto kernel = scatter_ctx_tile_kernel<T, V>;
+            launch_kernel(kernel, policy, dst, src, B, N, S_q, q_start, qlen,
+                          dV_v, total_v, device::fast_divmod(dV_v));
+        }
+
+    } /* namespace attn_detail */
+
+    template <class T>
+    void scatter_attention_ctx_tile(const Stream& stream,
+        Span<T> output, View<T> ctx_tile,
+        int B, int N, int S_q, int q_start, int qlen, int dV)
+    {
+        if (B <= 0 || N <= 0 || qlen <= 0 || dV <= 0)
+            return;
+        constexpr std::size_t V16 = 16 / sizeof(T);
+        if ((dV % static_cast<int>(V16) == 0) &&
+            is_fully_aligned<T>(output, V16) && is_fully_aligned<T>(ctx_tile, V16)) {
+            attn_detail::launch_scatter_ctx_tile<T, static_cast<int>(V16)>(
+                stream, output.data().get(), ctx_tile.data().get(), B, N, S_q, q_start, qlen, dV);
+        } else {
+            attn_detail::launch_scatter_ctx_tile<T, 1>(
+                stream, output.data().get(), ctx_tile.data().get(), B, N, S_q, q_start, qlen, dV);
+        }
+    }
+
+#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
+    template void scatter_attention_ctx_tile(const Stream&, Span<__half>, View<__half>, int, int, int, int, int, int);
+#endif
+    template void scatter_attention_ctx_tile(const Stream&, Span<float>, View<float>, int, int, int, int, int, int);
 
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
