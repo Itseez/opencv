@@ -495,7 +495,11 @@ void fastGemmThin(int M, int N, int K, float alpha,
         for (int s = r.start; s < r.end; s++) {
             const float* b_strip = packed_B + (size_t)s * NR * K;
             float* c_strip = C + s * NR;
-            fast_gemm_thin_strip(M, K, alpha, A, lda0, lda1, b_strip, beta, c_strip, ldc);
+            for (int m0 = 0; m0 < M; m0 += FAST_GEMM_THIN_MAX_M) {
+                const int mb = std::min(FAST_GEMM_THIN_MAX_M, M - m0);
+                fast_gemm_thin_strip(mb, K, alpha, A + (size_t)m0 * lda0, lda0, lda1,
+                                     b_strip, beta, c_strip + (size_t)m0 * ldc, ldc);
+            }
         }
     };
     if (multi_thread && n_full_strips > 1) {

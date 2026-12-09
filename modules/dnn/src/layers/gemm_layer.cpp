@@ -599,7 +599,7 @@ public:
             }
 #endif
             CV_CheckGT(packed_B.size(), static_cast<size_t>(0), "DNN/Gemm: constant B is not pre-packed");
-            if (!thin_packed_B.empty()) {
+            if (!thin_packed_B.empty() && fastGemmThinEligible(rows, N, K)) {
                 fastGemmThin(rows, N, K, alpha, A.ptr<const float>(), na, 1,
                              thin_packed_B.data(), 1.f, Y.ptr<float>(), N, opt.multi_thread);
             } else {

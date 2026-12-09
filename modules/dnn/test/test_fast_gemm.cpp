@@ -362,4 +362,69 @@ TEST(DNN_FastGemm, FewRowsEmptyOutput)
     EXPECT_EQ(Y.total(), (size_t)0);
 }
 
+// Reusing a constant-B MatMul/Gemm layer when M grows past FAST_GEMM_THIN_MAX_M (12)
+// or batch grows past 1 must not reuse the thin stack-sized path out of bounds.
+TEST(DNN_FastGemm, DynamicRowGrowthPastThinLimit)
+{
+    const int K = 4, N = 16;
+    RNG& rng = theRNG();
+    Mat B(K, N, CV_32F);
+    rng.fill(B, RNG::UNIFORM, -1.f, 1.f);
+
+    for (const char* layerType : {"MatMul", "Gemm"})
+    {
+        LayerParams lp;
+        lp.type = layerType;
+        lp.name = std::string("dyn_") + layerType;
+        if (std::string(layerType) == "Gemm")
+            lp.set("constB", true);
+        lp.blobs.push_back(B);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInputsNames(std::vector<String>{"A"});
+
+        for (int M : {3, 12, 13, 20, 4})
+        {
+            Mat A(M, K, CV_32F);
+            rng.fill(A, RNG::UNIFORM, -1.f, 1.f);
+            net.setInput(A, "A");
+            Mat actual = net.forward();
+            Mat expected = referenceMatMul(A, B, false, 1.f);
+            EXPECT_LE(cv::norm(expected, actual, NORM_INF), 2e-5f * K)
+                << "layer=" << layerType << ", M=" << M;
+        }
+    }
+
+    // Batched MatMul after an initial single-batch thin finalize.
+    {
+        LayerParams lp;
+        lp.type = "MatMul";
+        lp.name = "dyn_matmul_batch";
+        lp.blobs.push_back(B);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInputsNames(std::vector<String>{"A"});
+
+        Mat A1(std::vector<int>{1, 3, K}, CV_32F);
+        rng.fill(A1, RNG::UNIFORM, -1.f, 1.f);
+        net.setInput(A1, "A");
+        Mat Y1 = net.forward();
+        EXPECT_LE(cv::norm(referenceMatMul(A1.reshape(1, 3), B, false, 1.f), Y1.reshape(1, 3), NORM_INF), 2e-5f * K);
+
+        Mat A2(std::vector<int>{3, 5, K}, CV_32F);
+        rng.fill(A2, RNG::UNIFORM, -1.f, 1.f);
+        net.setInput(A2, "A");
+        Mat Y2 = net.forward();
+        for (int b = 0; b < 3; ++b)
+        {
+            Mat aSlice = A2.reshape(1, 15).rowRange(b * 5, (b + 1) * 5);
+            Mat ySlice = Y2.reshape(1, 15).rowRange(b * 5, (b + 1) * 5);
+            EXPECT_LE(cv::norm(referenceMatMul(aSlice, B, false, 1.f), ySlice, NORM_INF), 2e-5f * K)
+                << "batch=" << b;
+        }
+    }
+}
+
 }} // namespace
