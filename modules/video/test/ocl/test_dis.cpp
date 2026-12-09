@@ -77,8 +77,51 @@ OCL_TEST_P(OCL_DenseOpticalFlow_DIS, Mat)
     }
 }
 
+OCL_TEST_P(OCL_DenseOpticalFlow_DIS, reused_output_umat)
+{
+    const int preset = (int)GetParam();
+    Mat base(240, 320, CV_8UC1);
+    theRNG().fill(base, RNG::UNIFORM, 0, 256);
+    GaussianBlur(base, base, Size(7, 7), 1.5);
+
+    std::vector<Mat> frames(4);
+    frames[0] = base;
+    for (int k = 1; k < 4; ++k)
+    {
+        Mat warp(Matx23d(1.0, 0.0, 3.0 * k, 0.0, 1.0, -2.0 * k));
+        warpAffine(base, frames[k], warp, base.size(), INTER_LINEAR, BORDER_REFLECT);
+    }
+
+    Ptr<DISOpticalFlow> cpuDis = DISOpticalFlow::create(preset);
+    Mat cpuFlow;
+    std::vector<Mat> cpuFlows(3);
+    OCL_OFF(
+        for (int k = 0; k < 3; ++k)
+        {
+            cpuDis->calc(frames[k], frames[k + 1], cpuFlow);
+            cpuFlows[k] = cpuFlow.clone();
+        }
+    );
+
+    Ptr<DISOpticalFlow> oclDis = DISOpticalFlow::create(preset);
+    UMat uFlow;
+    std::vector<UMat> uFrames(4);
+    OCL_ON(
+        for (int k = 0; k < 4; ++k)
+            frames[k].copyTo(uFrames[k]);
+        for (int k = 0; k < 3; ++k)
+        {
+            oclDis->calc(uFrames[k], uFrames[k + 1], uFlow);
+            ASSERT_EQ(cpuFlows[k].size(), uFlow.size());
+            EXPECT_MAT_SIMILAR(cpuFlows[k], uFlow, 6e-3);
+        }
+    );
+}
+
 OCL_INSTANTIATE_TEST_CASE_P(Video, OCL_DenseOpticalFlow_DIS,
                             DIS_TestPresets::all());
+
+struct DenseOpticalFlow_DIS_OCL : public ocl::TestUtils, public testing::Test {};
 
 OCL_TEST(DenseOpticalFlow_DIS, small_frame_preserves_finest_scale_and_patch_size)
 {
@@ -91,10 +134,12 @@ OCL_TEST(DenseOpticalFlow_DIS, small_frame_preserves_finest_scale_and_patch_size
     Mat small1 = frame1(Rect(80, 60, 64, 64)).clone();
     Mat small2 = frame2(Rect(80, 60, 64, 64)).clone();
     UMat uFrame1, uFrame2, uSmall1, uSmall2;
-    frame1.copyTo(uFrame1);
-    frame2.copyTo(uFrame2);
-    small1.copyTo(uSmall1);
-    small2.copyTo(uSmall2);
+    OCL_ON(
+        frame1.copyTo(uFrame1);
+        frame2.copyTo(uFrame2);
+        small1.copyTo(uSmall1);
+        small2.copyTo(uSmall2);
+    );
 
     // PRESET_ULTRAFAST (finest_scale = 2, patch_size = 8)
     Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_ULTRAFAST);
@@ -128,33 +173,34 @@ OCL_TEST(DenseOpticalFlow_DIS, small_frame_preserves_finest_scale_and_patch_size
     EXPECT_EQ(0.0, cvtest::norm(uLargeReused, uLargeFresh, NORM_INF));
 }
 
-OCL_TEST(DenseOpticalFlow_DIS, uses_initial_flow)
+OCL_TEST_F(DenseOpticalFlow_DIS_OCL, uses_initial_flow)
 {
-    Mat frame1(240, 320, CV_8UC1), frame2(240, 320, CV_8UC1);
-    theRNG().fill(frame1, RNG::UNIFORM, 0, 256);
-    GaussianBlur(frame1, frame1, Size(7, 7), 1.5);
+    Mat canvas(400, 480, CV_8UC1);
+    theRNG().fill(canvas, RNG::UNIFORM, 0, 256);
+    GaussianBlur(canvas, canvas, Size(7, 7), 1.5);
 
-    const double dx = 96.0, dy = 48.0;
-    Mat warp(Matx23d(1.0, 0.0, dx, 0.0, 1.0, dy));
-    warpAffine(frame1, frame2, warp, frame1.size(), INTER_LINEAR, BORDER_REPLICATE);
+    const int dx = 80, dy = 40;
+    Mat frame1 = canvas(Rect(100, 80, 320, 240)).clone();
+    Mat frame2 = canvas(Rect(100 - dx, 80 - dy, 320, 240)).clone();
 
-    Mat initFlow(frame1.size(), CV_32FC2, Scalar(0.8 * dx, 0.8 * dy));
-    UMat uFrame1, uFrame2, uFlowNone, uFlowInit, uFlowAfter;
-    frame1.copyTo(uFrame1);
-    frame2.copyTo(uFrame2);
-    initFlow.copyTo(uFlowInit);
-
-    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
-    OCL_ON(dis->calc(uFrame1, uFrame2, uFlowNone));
-    OCL_ON(dis->calc(uFrame1, uFrame2, uFlowInit));
-
+    Mat initFlow(frame1.size(), CV_32FC2, Scalar(0.9 * dx, 0.9 * dy));
     Mat cpuFlowInit = initFlow.clone();
     OCL_OFF(DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM)->calc(frame1, frame2, cpuFlowInit));
 
-    EXPECT_GT(cvtest::norm(uFlowInit, uFlowNone, NORM_INF), 20.0);
-    EXPECT_LE(cvtest::norm(uFlowInit.getMat(ACCESS_READ), cpuFlowInit, NORM_INF), 1e-4);
+    UMat uFrame1, uFrame2, uFlowNone, uFlowInit, uFlowAfter;
+    Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+    OCL_ON(
+        frame1.copyTo(uFrame1);
+        frame2.copyTo(uFrame2);
+        initFlow.copyTo(uFlowInit);
+        dis->calc(uFrame1, uFrame2, uFlowNone);
+        dis->calc(uFrame1, uFrame2, uFlowInit);
+    );
 
-    // Subsequent call without initial flow resumes the uninitialized OpenCL path
+    EXPECT_GT(cvtest::norm(uFlowInit, uFlowNone, NORM_INF), 20.0);
+    EXPECT_MAT_SIMILAR(cpuFlowInit, uFlowInit, 6e-3);
+
+    // Subsequent call without initial flow clears u_initial_U and matches the uninitialized OpenCL path
     OCL_ON(dis->calc(uFrame1, uFrame2, uFlowAfter));
     EXPECT_EQ(0.0, cvtest::norm(uFlowAfter, uFlowNone, NORM_INF));
 }

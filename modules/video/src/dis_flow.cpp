@@ -1117,7 +1117,7 @@ void DISOpticalFlowImpl::Densification_ParBody::operator()(const Range &range) c
 
 #ifdef HAVE_OPENCL
 bool DISOpticalFlowImpl::ocl_PatchInverseSearch(UMat &src_U,
-                                                UMat &I0, UMat &I1, UMat &I0x, UMat &I0y, int num_iter, int /*pyr_level*/)
+                                                UMat &I0, UMat &I1, UMat &I0x, UMat &I0y, int num_iter, int pyr_level)
 {
     CV_INSTRUMENT_REGION();
     CV_INSTRUMENT_REGION_OPENCL();
@@ -1125,6 +1125,7 @@ bool DISOpticalFlowImpl::ocl_PatchInverseSearch(UMat &src_U,
     size_t globalSize[] = {(size_t)ws, (size_t)hs};
     size_t localSize[]  = {16, 16};
     int num_inner_iter = (int)floor(grad_descent_iter / (float)num_iter);
+    const bool use_temporal_candidates = !u_initial_U.empty();
 
     String subgroups_build_options;
     if (ocl::Device::getDefault().isExtensionSupported("cl_khr_subgroups"))
@@ -1134,6 +1135,8 @@ bool DISOpticalFlowImpl::ocl_PatchInverseSearch(UMat &src_U,
                 "-DDIS_BORDER_SIZE=%d -DDIS_PATCH_SIZE=%d -DDIS_PATCH_STRIDE=%d",
                 border_size, patch_size, patch_stride
             ) + subgroups_build_options;
+    if (use_temporal_candidates)
+        build_options += " -DDIS_USE_TEMPORAL_CANDIDATES=1";
 
 #if 0 // OpenCL debug
 u_Sx = Scalar::all(0);
@@ -1149,13 +1152,27 @@ u_Sy = Scalar::all(0);
             size_t global_sz[] = {(size_t)hs * 8};
             size_t local_sz[]  = {8};
 
-            k1.args(
-                ocl::KernelArg::PtrReadOnly(src_U),
-                ocl::KernelArg::PtrReadOnly(I0),
-                ocl::KernelArg::PtrReadOnly(I1),
-                (int)w, (int)h, (int)ws, (int)hs,
-                ocl::KernelArg::PtrWriteOnly(u_S)
-            );
+            if (use_temporal_candidates)
+            {
+                k1.args(
+                    ocl::KernelArg::PtrReadOnly(src_U),
+                    ocl::KernelArg::PtrReadOnly(u_initial_U[pyr_level]),
+                    ocl::KernelArg::PtrReadOnly(I0),
+                    ocl::KernelArg::PtrReadOnly(I1),
+                    (int)w, (int)h, (int)ws, (int)hs,
+                    ocl::KernelArg::PtrWriteOnly(u_S)
+                );
+            }
+            else
+            {
+                k1.args(
+                    ocl::KernelArg::PtrReadOnly(src_U),
+                    ocl::KernelArg::PtrReadOnly(I0),
+                    ocl::KernelArg::PtrReadOnly(I1),
+                    (int)w, (int)h, (int)ws, (int)hs,
+                    ocl::KernelArg::PtrWriteOnly(u_S)
+                );
+            }
             if (!k1.run(1, global_sz, local_sz, false))
                 return false;
 
@@ -1185,12 +1202,25 @@ u_Sy = Scalar::all(0);
             size_t global_sz[] = {(size_t)hs * 8};
             size_t local_sz[]  = {8};
 
-            k3.args(
-                ocl::KernelArg::PtrReadOnly(I0),
-                ocl::KernelArg::PtrReadOnly(I1),
-                (int)w, (int)h, (int)ws, (int)hs,
-                ocl::KernelArg::PtrReadWrite(u_S)
-            );
+            if (use_temporal_candidates)
+            {
+                k3.args(
+                    ocl::KernelArg::PtrReadOnly(u_initial_U[pyr_level]),
+                    ocl::KernelArg::PtrReadOnly(I0),
+                    ocl::KernelArg::PtrReadOnly(I1),
+                    (int)w, (int)h, (int)ws, (int)hs,
+                    ocl::KernelArg::PtrReadWrite(u_S)
+                );
+            }
+            else
+            {
+                k3.args(
+                    ocl::KernelArg::PtrReadOnly(I0),
+                    ocl::KernelArg::PtrReadOnly(I1),
+                    (int)w, (int)h, (int)ws, (int)hs,
+                    ocl::KernelArg::PtrReadWrite(u_S)
+                );
+            }
             if (!k3.run(1, global_sz, local_sz, false))
                 return false;
 
@@ -1256,6 +1286,10 @@ void DISOpticalFlowImpl::ocl_prepareBuffers(UMat &I0, UMat &I1, InputArray flow,
     if (use_flow)
     {
         u_initial_U.resize(coarsest_scale + 1);
+    }
+    else
+    {
+        u_initial_U.clear();
     }
 
     int fraction = 1;
@@ -1476,15 +1510,16 @@ void DISOpticalFlowImpl::calc(InputArray I0, InputArray I1, InputOutputArray flo
     CV_Assert(I0.isContinuous());
     CV_Assert(I1.isContinuous());
 
-    const bool use_input_flow = flow.sameSize(I0) && flow.depth() == CV_32F && flow.channels() == 2;
-
     CV_OCL_RUN(flow.isUMat() &&
-               (patch_size == 8) && (use_spatial_propagation == true) && !use_input_flow,
+               (patch_size == 8) && (use_spatial_propagation == true),
                ocl_calc(I0, I1, flow));
 
     Mat I0Mat = I0.getMat();
     Mat I1Mat = I1.getMat();
-    if (!use_input_flow)
+    bool use_input_flow = false;
+    if (flow.sameSize(I0) && flow.depth() == CV_32F && flow.channels() == 2)
+        use_input_flow = true;
+    else
         flow.create(I1Mat.size(), CV_32FC2);
     Mat flowMat = flow.getMat();
 
