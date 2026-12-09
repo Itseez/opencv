@@ -751,8 +751,8 @@ int resizeArea2x2Row(const short* S, short* D, int w, int step, int cn)
 #endif
 }
 
-// The four floats of a cell are added as (a + b) + (c + d), a and b from the first row, at every
-// vector width, so the result does not depend on the dispatched width.
+// For 1 and 4 channels the four floats of a cell are added as (a + b) + (c + d), a and b from the
+// first row, at every vector width, so the result does not depend on the dispatched width.
 int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
 {
 #if CV_SIMD
@@ -796,6 +796,13 @@ int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
 #endif
         for ( ; dx <= w - 4; dx += 4, S0 += 8, S1 += 8, D += 4)
             v_store(D, v_mul(v_add(v_add(v_load(S0), v_load(S0 + 4)), v_add(v_load(S1), v_load(S1 + 4))), q));
+    }
+    else if (cn == 3)
+    {
+        // ((a + b) + c) + d added to zero, as the scalar loop of resizeAreaFast_Invoker does
+        const v_float32x4 z = v_setzero_f32();
+        for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
+            v_store(D, v_mul(v_add(z, v_add(v_add(v_add(v_load(S0), v_load(S0 + 3)), v_load(S1)), v_load(S1 + 3))), q));
     }
     vx_cleanup();
     return dx;

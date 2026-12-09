@@ -2175,7 +2175,7 @@ public:
     ResizeAreaFastVec_SIMD(int _cn, int _step) :
         cn(_cn), step(_step), fast_mode(true) {}
     ResizeAreaFastVec_SIMD(int scale_x, int scale_y, int _cn, int _step) :
-        cn(_cn), step(_step), fast_mode(scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 4)) {}
+        cn(_cn), step(_step), fast_mode(scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 3 || cn == 4)) {}
 
     int operator() (const T* S, T* D, int w) const
     {
@@ -2511,12 +2511,13 @@ inline void muladd(const WT* buf, int width, WT beta, WT* sum) {
 
 // Horizontal INTER_AREA taps, stored tap-major so that neighbouring dst elements load tap t
 // contiguously. Elements with fewer than ntaps taps repeat a valid index with zero weight.
+// With 128-bit SIMD, 3 and 4 channels instead keep the first-channel taps pixel by pixel in pidx,
+// pw and pcnt, and leave idx, w and cnt empty.
 struct AreaXPlan
 {
     int ntaps = 0, width = 0, vend = 0;
     std::vector<int> idx, cnt;
     std::vector<float> w;
-    // Pixel-major copy of the first-channel taps for the 3- and 4-channel path
     std::vector<int> pidx, pcnt;
     std::vector<float> pw;
 };
@@ -2524,6 +2525,40 @@ struct AreaXPlan
 static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth, int width, int cn,
                             AreaXPlan& p )
 {
+#if CV_SIMD128
+    if( cn == 3 || cn == 4 )
+    {
+        const int npix = width / cn;
+        p.pcnt.assign(npix, 0);
+        int* pcnt = p.pcnt.data();
+        for( int k = 0; k < xtab_size; k++ )
+            pcnt[xtab[k].di / cn]++;
+        int ntaps = 0;
+        for( int q = 0; q < npix; q++ )
+            ntaps = std::max(ntaps, pcnt[q]);
+
+        p.pidx.resize((size_t)npix*ntaps);
+        p.pw.resize((size_t)npix*ntaps);
+        int* pidx = p.pidx.data();
+        float* pw = p.pw.data();
+        for( int k = 0, t = 0; k < xtab_size; k++ )
+        {
+            t = k > 0 && xtab[k-1].di == xtab[k].di ? t + 1 : 0;
+            const size_t o = (size_t)(xtab[k].di / cn)*ntaps + t;
+            pidx[o] = xtab[k].si;
+            pw[o] = xtab[k].alpha;
+        }
+
+        // Pixels whose 4-float loads and stores stay inside the rows
+        int q = 0;
+        while( q*cn + 4 <= width && (pcnt[q] == 0 || pidx[(size_t)q*ntaps + pcnt[q] - 1] + 4 <= swidth) )
+            q++;
+        p.ntaps = ntaps;
+        p.width = width;
+        p.vend = q*cn;
+        return;
+    }
+#endif
     p.cnt.assign(width, 0);
     int* cnt = p.cnt.data();
     for( int k = 0; k < xtab_size; k++ )
@@ -2553,43 +2588,15 @@ static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth
         for( int c = 1; c < cn; c++ )
             cnt[e + c] = cnt[e];
 
-    // Pixels whose 4-float loads and stores stay inside the rows (3- and 4-channel path)
-    int e = 0;
-    if( cn == 3 || cn == 4 )
-        while( e + 4 <= width && (cnt[e] == 0 || idx[(size_t)(cnt[e] - 1)*width + e] + 4 <= swidth) )
-            e += cn;
-#if CV_SIMD128
-    if( cn == 3 || cn == 4 )
-    {
-        const int npix = e / cn;
-        p.pcnt.resize(npix);
-        p.pidx.resize((size_t)npix*ntaps);
-        p.pw.resize((size_t)npix*ntaps);
-        for( int q = 0; q < npix; q++ )
-        {
-            p.pcnt[q] = cnt[q*cn];
-            for( int t = 0; t < ntaps; t++ )
-            {
-                p.pidx[(size_t)q*ntaps + t] = idx[(size_t)t*width + q*cn];
-                p.pw[(size_t)q*ntaps + t] = w[(size_t)t*width + q*cn];
-            }
-        }
-    }
-#endif
+    CV_UNUSED(swidth);
     p.ntaps = ntaps;
     p.width = width;
-    p.vend = e;
 }
 
 static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
 {
     CV_UNUSED(cn);
     const int width = p.width;
-    const int* idx = p.idx.data();
-    const float* w = p.w.data();
-    const int* cnt = p.cnt.data();
-    int e = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
 #if CV_SIMD128
     if( cn == 3 || cn == 4 )
     {
@@ -2597,6 +2604,7 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
         const int* pcnt = p.pcnt.data();
         const int* pidx = p.pidx.data();
         const float* pw = p.pw.data();
+        int e = 0;
         for( ; e < vend; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
         {
             v_float32x4 acc = v_setzero_f32();
@@ -2604,23 +2612,34 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
                 acc = v_add(acc, v_mul(v_load(S + pidx[t]), v_setall_f32(pw[t])));
             v_store(D + e, acc);
         }
-    }
-    else
-#endif
-    {
-        const int L = VTraits<v_float32>::vlanes();
-        for( ; e <= width - L; e += L )
-        {
-            const v_int32 vcnt = vx_load(cnt + e);
-            v_float32 acc = vx_setzero_f32();
-            for( int t = 0; t < p.ntaps; t++ )
+        for( ; e < width; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
+            for( int c = 0; c < cn; c++ )
             {
-                const size_t o = (size_t)t*width + e;
-                const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), vcnt));
-                acc = v_select(m, v_add(acc, v_mul(vx_lut(S, idx + o), vx_load(w + o))), acc);
+                float acc = 0.f;
+                for( int t = 0; t < *pcnt; t++ )
+                    acc += S[pidx[t] + c]*pw[t];
+                D[e + c] = acc;
             }
-            v_store(D + e, acc);
+        return;
+    }
+#endif
+    const int* idx = p.idx.data();
+    const float* w = p.w.data();
+    const int* cnt = p.cnt.data();
+    int e = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    for( ; e <= width - L; e += L )
+    {
+        const v_int32 vcnt = vx_load(cnt + e);
+        v_float32 acc = vx_setzero_f32();
+        for( int t = 0; t < p.ntaps; t++ )
+        {
+            const size_t o = (size_t)t*width + e;
+            const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), vcnt));
+            acc = v_select(m, v_add(acc, v_mul(vx_lut(S, idx + o), vx_load(w + o))), acc);
         }
+        v_store(D + e, acc);
     }
 #endif
     for( ; e < width; e++ )
@@ -2640,17 +2659,23 @@ static const float* areaRowToFloat( const T* S, int n, float* buf )
     int x = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int L = VTraits<v_float32>::vlanes();
-    for( ; x <= n - L; x += L )
+    auto cvt = []( const T* s )
     {
-        v_float32 v;
         if constexpr (std::is_same<T, uchar>::value)
-            v = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(S + x)));
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(s)));
         else if constexpr (std::is_same<T, ushort>::value)
-            v = v_cvt_f32(v_reinterpret_as_s32(vx_load_expand(S + x)));
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand(s)));
         else
-            v = v_cvt_f32(vx_load_expand(S + x));
-        v_store(buf + x, v);
+            return v_cvt_f32(vx_load_expand(s));
+    };
+    // two vectors per iteration, so that the speed does not depend on where the loop is placed
+    for( ; x <= n - 2*L; x += 2*L )
+    {
+        v_store(buf + x, cvt(S + x));
+        v_store(buf + x + L, cvt(S + x + L));
     }
+    for( ; x <= n - L; x += L )
+        v_store(buf + x, cvt(S + x));
 #endif
     for( ; x < n; x++ )
         buf[x] = (float)S[x];
