@@ -136,6 +136,7 @@ private:
     static void row_fn(png_structp png_ptr, png_bytep new_row, png_uint_32 row_num, int pass);
     CV_NODISCARD_STD bool processing_start(void* frame_ptr, const Mat& img);
     CV_NODISCARD_STD bool processing_finish();
+    CV_NODISCARD_STD bool processData(png_bytep data, png_size_t length);
     void compose_frame(std::vector<png_bytep>& rows_dst, const std::vector<png_bytep>& rows_src, unsigned char bop, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Mat& img);
     /**
      * @brief Reads data from an I/O source into the provided buffer.
