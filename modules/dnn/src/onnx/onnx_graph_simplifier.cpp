@@ -288,11 +288,35 @@ static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int 
     {
         const Ptr<ImportNodeWrapper> node = net->getNode(node_id);
         int constant_id = Subgraph::getInputNodeId(net, node, input_id);
+        if (constant_id < 0)
+            return Mat();
         Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
+        if (constant_ptr->getType() != "Constant")
+            return Mat();
         opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-        opencv_onnx::TensorProto constant_proto = constant_node->attribute(0).t();
-        return getMatFromTensor(constant_proto, false, onnx_net->basePath);
+        for (int i = 0; i < constant_node->attribute_size(); ++i)
+        {
+            const opencv_onnx::AttributeProto& attr = constant_node->attribute(i);
+            if (attr.name() == "value")
+                return getMatFromTensor(attr.t(), false, onnx_net->basePath);
+            if (attr.name() == "value_float")
+                return Mat(1, 1, CV_32F, Scalar(attr.f()));
+        }
+        return Mat();
     }
+}
+
+// Reads a scalar constant operand of a binary node as float. `other_id` is the matched
+// producer of the non-constant operand, so commutative operands may come in either order.
+static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id, float& value)
+{
+    int input_id = Subgraph::getInputNodeId(net, net->getNode(node_id), 0) == other_id ? 1 : 0;
+    Mat m = extractConstant(net, node_id, input_id);
+    if (m.total() != 1)
+        return false;
+    m.convertTo(m, CV_32F);
+    value = m.at<float>(0);
+    return true;
 }
 
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
@@ -766,9 +790,9 @@ public:
     {
         int input = addNodeToMatch("");
         div = addNodeToMatch("Div", input, addNodeToMatch("") /* B=sqrt(2) */ );
-        int erf = addNodeToMatch("Erf", div);
+        erf = addNodeToMatch("Erf", div);
         add = addNodeToMatch("Add", erf, addNodeToMatch("") /* B=1 */ );
-        int mul = addNodeToMatch("Mul", input, add);
+        mul = addNodeToMatch("Mul", input, add);
         mul2 = addNodeToMatch("Mul", mul, addNodeToMatch("") /* B=0.5 */) ;
 
         setFusedNode("Gelu", input);
@@ -779,28 +803,26 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Div[B=sqrt(2)]
-            float divisor = extractConstant(net, matchedNodesIds[div], 1).at<float>(0);
-            if (std::fabs(divisor - M_SQRT2) >= std::numeric_limits<float>::epsilon())
+            float divisor, add_const, mul_const;
+            Mat div_mat = extractConstant(net, matchedNodesIds[div], 1);
+            if (div_mat.total() != 1)
+                return false;
+            div_mat.convertTo(div_mat, CV_32F);
+            divisor = div_mat.at<float>(0);
+            if (!extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul], mul_const))
                 return false;
 
-            // Check Add[B=1]
-            float add_const = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
-            if (std::fabs(add_const - 1.f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            // Check Mul[B=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul2], 1).at<float>(0);
-            if (std::fabs(mul_const - 0.5f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            return true;
+            // Check Div[B=sqrt(2)], Add[B=1], Mul[B=0.5]
+            return std::fabs(divisor - M_SQRT2) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(add_const - 1.f) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(mul_const - 0.5f) < std::numeric_limits<float>::epsilon();
         }
         return false;
     }
 
 private:
-    int div, add, mul2;
+    int div, erf, add, mul, mul2;
 };
 
 /*  Fusion for GeluApproximation.
@@ -823,13 +845,13 @@ public:
     {
         int input = addNodeToMatch("");
         int mul0 = addNodeToMatch("Mul", input, input);
-        int mul1 = addNodeToMatch("Mul", input, mul0);
+        mul1 = addNodeToMatch("Mul", input, mul0);
         mul2 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.044714998453855515 */, mul1);
-        int add0 = addNodeToMatch("Add", input, mul2);
+        add0 = addNodeToMatch("Add", input, mul2);
         mul3 = addNodeToMatch("Mul", addNodeToMatch("") /* A=sqrt(2/pie) */, add0);
-        int tanh = addNodeToMatch("Tanh", mul3);
-        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh);
-        int mul4 = addNodeToMatch("Mul", input, add1);
+        tanh0 = addNodeToMatch("Tanh", mul3);
+        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh0);
+        mul4 = addNodeToMatch("Mul", input, add1);
         mul5 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.5 */, mul4);
 
         setFusedNode("GeluApproximation", input);
@@ -840,33 +862,24 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Mul[A=0.044714998453855515]
-            float coef = extractConstant(net, matchedNodesIds[mul2], 0).at<float>(0);
-            if (coef - 0.044714998453855515 >= 1e-6)
+            float coef, sqrt_2_pie, add_const, mul_const;
+            if (!extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul1], coef) ||
+                !extractScalarOperand(net, matchedNodesIds[mul3], matchedNodesIds[add0], sqrt_2_pie) ||
+                !extractScalarOperand(net, matchedNodesIds[add1], matchedNodesIds[tanh0], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul5], matchedNodesIds[mul4], mul_const))
                 return false;
 
-            // Check Mul[A=sqrt(2/pie)]
-            float sqrt_2_pie = extractConstant(net, matchedNodesIds[mul3], 0).at<float>(0);
-            if (sqrt_2_pie - 0.7978845834732056 >= 1e-6)
-                return false;
-
-            // Check Add[A=1]
-            float add_const = extractConstant(net, matchedNodesIds[add1], 0).at<float>(0);
-            if (add_const - 1.f >= 1e-6)
-                return false;
-
-            // Check Mul[A=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul5], 0).at<float>(0);
-            if (mul_const - 0.5f >= 1e-6)
-                return false;
-
-            return true;
+            // Check Mul[A=0.044714998453855515], Mul[A=sqrt(2/pie)], Add[A=1], Mul[A=0.5]
+            return std::fabs(coef - 0.044714998453855515) < 1e-6 &&
+                   std::fabs(sqrt_2_pie - 0.7978845834732056) < 1e-6 &&
+                   std::fabs(add_const - 1.f) < 1e-6 &&
+                   std::fabs(mul_const - 0.5f) < 1e-6;
         }
         return false;
     }
 
 private:
-    int mul2, mul3, add1, mul5;
+    int mul1, mul2, add0, mul3, tanh0, add1, mul4, mul5;
 };
 
 /*  Fusion for LayerNormalization.

@@ -3871,6 +3871,9 @@ TEST_P(Test_ONNX_layers, Gelu)
 {
     testONNXModels("gelu");
     testONNXModels("gelu_approximation");
+    testONNXModels("gelu_value_float_swapped");
+    testONNXModels("gelu_approximation_swapped");
+    testONNXModels("gelu_approximation_not_gelu");
 }
 
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
