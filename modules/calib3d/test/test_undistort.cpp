@@ -2017,7 +2017,7 @@ TEST(Calib3d_getOptimalNewCameraMatrix, regression_27374)
     cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
     EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
 
-    // Case 2: Barrel distortion (k1 only)
+    // Case 2: Barrel distortion, corner fails
     distCoeffs = (cv::Mat_<double>(1, 4) << -0.1, 0, 0, 0);
 
     // Innermost pixels of ROI after undistortion are along center lines
@@ -2030,8 +2030,28 @@ TEST(Calib3d_getOptimalNewCameraMatrix, regression_27374)
 
     // getOptimalNewCameraMatrix() with alpha=0 should keep innermost pixels at roughly same position
     // this is achieved only if corner pixels are ignored
+    alpha = 0;
     newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
-                                                            false, true);
+                                                    false, true);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+
+    // Case 3: Barrel distortion, corner succeeds
+    distCoeffs = (cv::Mat_<double>(1, 4) << -0.05, 0, 0, 0);
+
+    // Outermost pixels of ROI after undistortion are corners
+    points = {
+        {0, 0}, {0, size.height - 1}, {size.width - 1, size.height - 1}, {size.width - 1, 0}
+    };
+
+    // getOptimalNewCameraMatrix() with alpha=1 should keep outermost pixels at roughly same position
+    alpha = 1;
+    newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                    false, false);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+    newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                    false, true);
     cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
     EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
 }
