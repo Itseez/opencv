@@ -2192,6 +2192,15 @@ void ONNXImporter2::parseResize2(LayerParams& layerParams, const opencv_onnx::No
         layerParams.set("zoom_factor_x", scales.at<float>(3));
         ninputs = 1;
     }
+    else if (scales.total() == 3)  // rank-3 NCW: 1-D resize of the W axis (Resize2 folds a unit H axis)
+    {
+        CV_CheckEQ(scales.type(), CV_32F, "Scales should have 32F type");
+        CV_CheckEQ(scales.at<float>(0), 1.f, "ONNX/Resize: scaling of the N axis is not supported");
+        CV_CheckEQ(scales.at<float>(1), 1.f, "ONNX/Resize: scaling of the C axis is not supported");
+        layerParams.set("zoom_factor_y", 1.f);
+        layerParams.set("zoom_factor_x", scales.at<float>(2));
+        ninputs = 1;
+    }
     else if (ninputs >= 4)  // opset-11 [x, roi, scales, sizes] or opset-13: input = [X, "", "", sizes]
     {
         Arg sizesArg = node_inputs[3];

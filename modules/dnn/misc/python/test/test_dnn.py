@@ -451,6 +451,26 @@ class dnn_test(NewOpenCVTests):
         out = net.forward()
         self.assertEqual(out.shape, (1, 2, 3, 4))
 
+    def test_resize_1d_scales(self):
+        # ONNX Resize of a rank-3 (N, C, W) tensor with constant scales [1, 1, 2],
+        # as exported by PyTorch for nn.Upsample(scale_factor=2, mode='linear') on 1-D data
+        model = (b'\x08\x07\x12\x00:~\n+\n\x01x\n\x00\n\x06scales\x12\x01y"\x06Resize*\x11\n\x04mode'
+                 b'"\x06linear\xa0\x01\x03\x12\x01g*\x1a\x08\x03\x10\x01B\x06scalesJ\x0c\x00\x00\x80?'
+                 b'\x00\x00\x80?\x00\x00\x00@Z\x17\n\x01x\x12\x12\n\x10\x08\x01\x12\x0c\n\x02\x08\x01'
+                 b'\n\x02\x08\x02\n\x02\x08\x05b\x17\n\x01y\x12\x12\n\x10\x08\x01\x12\x0c\n\x02\x08\x01'
+                 b'\n\x02\x08\x02\n\x02\x08\nB\x04\n\x00\x10\r')
+        net = cv.dnn.readNet('onnx', np.frombuffer(model, dtype=np.uint8))
+
+        inp = np.arange(10, dtype=np.float32).reshape(1, 2, 5)
+        net.setInput(inp)
+        out = net.forward()
+
+        # half_pixel linear interpolation: x_in = (x_out + 0.5) / 2 - 0.5, clamped at the borders
+        x_in = np.clip((np.arange(10) + 0.5) / 2 - 0.5, 0, 4)
+        ref = np.stack([np.interp(x_in, np.arange(5), row) for row in inp[0]])[np.newaxis].astype(np.float32)
+        self.assertEqual(out.shape, (1, 2, 10))
+        normAssert(self, out, ref)
+
     def test_bool_operator(self):
         n = self.find_dnn_file('dnn/onnx/models/and_op.onnx')
 
