@@ -194,4 +194,111 @@ TEST(Photo_DenoisingGrayscaleMulti16bitL1, regression)
     EXPECT_MAT_NEAR(result_16u, expected, 1);
 }
 
+class Photo_DenoisingSubmatrixROI : public testing::TestWithParam<int>
+{
+protected:
+    static const int template_window_size = 5;
+    static const int search_window_size = 11;
+
+    void SetUp() CV_OVERRIDE
+    {
+        type = GetParam();
+        const bool is_16u = (CV_MAT_DEPTH(type) == CV_16U);
+        norm_type = is_16u ? NORM_L1 : NORM_L2;
+        h_val = is_16u ? 4000.0f : 50.0f;
+        min_val = is_16u ? 10000.0 : 40.0;
+        max_val = is_16u ? 50000.0 : 200.0;
+        high_border_val = is_16u ? 65000.0 : 255.0;
+        roi_size = Size(29, 35);
+        roi_rect = Rect(11, 14, roi_size.width, roi_size.height);
+        parent_size = Size(roi_size.width + 11 + 19, roi_size.height + 14 + 17);
+    }
+
+    void makeFrame(Mat& isolated, Mat& parent_low, Mat& parent_high) const
+    {
+        isolated.create(roi_size, type);
+        theRNG().fill(isolated, RNG::UNIFORM, Scalar::all(min_val), Scalar::all(max_val));
+
+        parent_low.create(parent_size, type);
+        parent_low.setTo(Scalar::all(0));
+        parent_high.create(parent_size, type);
+        parent_high.setTo(Scalar::all(high_border_val));
+        isolated.copyTo(parent_low(roi_rect));
+        isolated.copyTo(parent_high(roi_rect));
+    }
+
+    void verifyIsolation(const Mat& isolated, const Mat& dst_isolated,
+                         const Mat& dst_low, const Mat& dst_high) const
+    {
+        ASSERT_EQ(isolated.size(), dst_isolated.size());
+        ASSERT_EQ(isolated.type(), dst_isolated.type());
+        ASSERT_GT(cvtest::norm(dst_isolated, isolated, NORM_L1), 0.0);
+        EXPECT_EQ(0.0, cvtest::norm(dst_low, dst_isolated, NORM_INF));
+        EXPECT_EQ(0.0, cvtest::norm(dst_high, dst_isolated, NORM_INF));
+    }
+
+    int type;
+    int norm_type;
+    float h_val;
+    double min_val;
+    double max_val;
+    double high_border_val;
+    Size roi_size;
+    Rect roi_rect;
+    Size parent_size;
+};
+
+TEST_P(Photo_DenoisingSubmatrixROI, single)
+{
+    Mat isolated, parent_low, parent_high;
+    makeFrame(isolated, parent_low, parent_high);
+
+    const std::vector<float> h(1, h_val);
+    Mat dst_isolated, dst_low, dst_high;
+
+    fastNlMeansDenoising(isolated, dst_isolated, h, template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoising(parent_low(roi_rect), dst_low, h, template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoising(parent_high(roi_rect), dst_high, h, template_window_size, search_window_size, norm_type);
+
+    verifyIsolation(isolated, dst_isolated, dst_low, dst_high);
+}
+
+TEST_P(Photo_DenoisingSubmatrixROI, multi)
+{
+    const int temporal_window_size = 3;
+    const size_t num_frames = static_cast<size_t>(temporal_window_size);
+    std::vector<Mat> isolated_frames(num_frames);
+    std::vector<Mat> parent_low_frames(num_frames);
+    std::vector<Mat> parent_high_frames(num_frames);
+    std::vector<Mat> low_rois(num_frames);
+    std::vector<Mat> high_rois(num_frames);
+
+    for (size_t i = 0; i < num_frames; ++i)
+    {
+        makeFrame(isolated_frames[i], parent_low_frames[i], parent_high_frames[i]);
+        low_rois[i] = parent_low_frames[i](roi_rect);
+        high_rois[i] = parent_high_frames[i](roi_rect);
+    }
+
+    const std::vector<float> h(1, h_val);
+    Mat dst_isolated, dst_low, dst_high;
+
+    fastNlMeansDenoisingMulti(isolated_frames, dst_isolated, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoisingMulti(low_rois, dst_low, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoisingMulti(high_rois, dst_high, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
+
+    verifyIsolation(isolated_frames[1], dst_isolated, dst_low, dst_high);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Photo_DenoisingSubmatrixROI, testing::Values(
+    CV_8UC1,
+    CV_8UC2,
+    CV_8UC3,
+    CV_8UC4,
+    CV_16UC1
+));
+
 }} // namespace
