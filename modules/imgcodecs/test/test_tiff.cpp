@@ -1357,7 +1357,8 @@ TEST(Imgcodecs_Tiff, read_junk) {
 // SamplesPerPixel = 4. ncn * tile_width0 * bpp is then exactly 2^32: evaluated in 32 bits
 // it wrapped to 0, so TiffDecoder::readData sized its tile buffer 0 bytes, passed the 1Gb
 // check, took AutoBuffer's inline array and mapped a tile Mat with a 2^29 byte row stride
-// over it. The row size is now computed in size_t, so the tile is rejected as too large.
+// over it. The row and tile sizes are now computed in uint64_t on every target, so the
+// tile is rejected as too large and imdecode returns an empty Mat.
 TEST(Imgcodecs_Tiff, decode_tile_size_overflow)
 {
     const uchar sample_data[174] = {
