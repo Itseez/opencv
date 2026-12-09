@@ -716,10 +716,12 @@ Mat& Mat::operator = (const Scalar& s)
     NAryMatIterator it(arrays, &dptr, 1);
     size_t elsize = it.size*elemSize();
     const int64* is = (const int64*)&s.val[0];
+    const bool isZero = (is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0);
+    if (!isZero)
+        CV_CheckLE(channels(), 4, "A non-zero cv::Scalar can only initialize matrices with at most 4 channels; use Vec<_Tp, cn> initializer or setTo(InputArray) instead");
 
     int fill_value = 0;
-    if ((is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0) ||
-        can_apply_memset(*this, s, fill_value))
+    if (isZero || can_apply_memset(*this, s, fill_value))
     {
         fillMatBytes(it, elsize, fill_value);
         return *this;
