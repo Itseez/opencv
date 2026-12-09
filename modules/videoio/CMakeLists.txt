@@ -289,9 +289,7 @@ ocv_target_link_libraries(${the_module} LINK_PRIVATE ${tgts})
 
 # copy FFmpeg dll to the output folder
 if(WIN32 AND HAVE_FFMPEG_WRAPPER)
-  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(FFMPEG_SUFFIX _64)
-  endif()
+  ocv_get_plugin_arch_suffix(FFMPEG_SUFFIX)
   set(ffmpeg_dir "${OpenCV_BINARY_DIR}/3rdparty/ffmpeg")
   set(ffmpeg_bare_name "opencv_videoio_ffmpeg${FFMPEG_SUFFIX}.dll")
   set(ffmpeg_bare_name_ver "opencv_videoio_ffmpeg${OPENCV_DLLVERSION}${FFMPEG_SUFFIX}.dll")

@@ -107,11 +107,8 @@ function(ocv_create_plugin module default_name dependency_target dependency_targ
   else()
     if(WIN32)
       ocv_update(OPENCV_PLUGIN_VERSION "${OpenCV_VERSION_MAJOR}${OpenCV_VERSION_MINOR}${OpenCV_VERSION_PATCH}")
-      if(CMAKE_CXX_SIZEOF_DATA_PTR EQUAL 8)
-        ocv_update(OPENCV_PLUGIN_ARCH "_64")
-      else()
-        ocv_update(OPENCV_PLUGIN_ARCH "")
-      endif()
+      ocv_get_plugin_arch_suffix(_plugin_arch)
+      ocv_update(OPENCV_PLUGIN_ARCH "${_plugin_arch}")
     else()
       # empty
     endif()
