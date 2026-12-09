@@ -3,6 +3,7 @@ package org.opencv.test.imgproc;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.opencv.core.Core;
 import org.opencv.core.CvType;
@@ -18,6 +19,7 @@ import org.opencv.core.RotatedRect;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.core.TermCriteria;
+import org.opencv.imgproc.CLAHE;
 import org.opencv.imgproc.Imgproc;
 import org.opencv.geometry.Geometry;
 import org.opencv.test.OpenCVTestCase;
@@ -1936,5 +1938,44 @@ public class ImgprocTest extends OpenCVTestCase {
             }
         };
         assertMatEqual(truth, dst, EPS);
+    }
+
+    private static void allocateAndInvokeAlgorithm(Mat src, Mat out) {
+        CLAHE clahe = Imgproc.createCLAHE();
+        clahe.apply(src, out);
+        Imgproc.createCLAHE().clear();
+    }
+
+    public void testAlgorithmUnderGcPressure() throws InterruptedException {
+        Mat src = new Mat(64, 64, CvType.CV_8UC1, new Scalar(128));
+        Mat out = new Mat();
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!stop.get()) {
+                    System.gc();
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        });
+        gcThread.setDaemon(true);
+        gcThread.start();
+        try {
+            for (int i = 0; i < 1000; i++) {
+                allocateAndInvokeAlgorithm(src, out);
+            }
+        } finally {
+            stop.set(true);
+            gcThread.interrupt();
+            gcThread.join(1000);
+            src.release();
+            out.release();
+        }
     }
 }

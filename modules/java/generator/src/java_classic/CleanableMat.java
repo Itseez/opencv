@@ -1,8 +1,5 @@
 package org.opencv.core;
 
-import java.lang.ref.Reference;
-import java.lang.reflect.Method;
-
 public abstract class CleanableMat {
 
     protected CleanableMat(long obj) {
@@ -18,25 +15,13 @@ public abstract class CleanableMat {
         super.finalize();
     }
 
-    private static final Method REACHABILITY_FENCE_METHOD = findReachabilityFenceMethod();
+    // Volatile sink prevents JIT/ART from shortening ref's live range across a native call
+    // on Java 8 / Android without reflection or per-call allocation overhead.
     private static volatile Object reachabilitySink;
 
-    private static Method findReachabilityFenceMethod() {
-        try {
-            return Reference.class.getMethod("reachabilityFence", Object.class);
-        } catch (NoSuchMethodException e) {
-            return null;
-        }
-    }
-
-    protected static void reachabilityFence(Object ref) {
-        if (REACHABILITY_FENCE_METHOD != null) {
-            try {
-                REACHABILITY_FENCE_METHOD.invoke(null, ref);
-                return;
-            } catch (ReflectiveOperationException e) {
-                // Fall through to volatile sink.
-            }
+    public static void reachabilityFence(Object ref) {
+        if (ref == null) {
+            return;
         }
         reachabilitySink = ref;
         if (reachabilitySink == ref) {

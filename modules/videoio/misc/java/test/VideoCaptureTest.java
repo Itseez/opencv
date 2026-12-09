@@ -1,6 +1,7 @@
 package org.opencv.test.videoio;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.io.File;
 import java.io.RandomAccessFile;
 import java.io.IOException;
@@ -11,6 +12,7 @@ import org.opencv.core.Size;
 import org.opencv.core.MatOfInt;
 import org.opencv.videoio.Videoio;
 import org.opencv.videoio.VideoCapture;
+import org.opencv.videoio.VideoWriter;
 import org.opencv.videoio.IStreamReader;
 
 import org.opencv.test.OpenCVTestCase;
@@ -153,5 +155,41 @@ public class VideoCaptureTest extends OpenCVTestCase {
         assertTrue(capture.read(frame));
         assertEquals(frame.rows(), 576);
         assertEquals(frame.cols(), 768);
+    }
+
+    private static void allocateAndReleaseVideoObjects() {
+        VideoCapture cap = new VideoCapture();
+        cap.release();
+        VideoWriter writer = new VideoWriter();
+        writer.release();
+    }
+
+    public void testReleaseUnderGcPressure() throws InterruptedException {
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!stop.get()) {
+                    System.gc();
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        });
+        gcThread.setDaemon(true);
+        gcThread.start();
+        try {
+            for (int i = 0; i < 2000; i++) {
+                allocateAndReleaseVideoObjects();
+            }
+        } finally {
+            stop.set(true);
+            gcThread.interrupt();
+            gcThread.join(1000);
+        }
     }
 }
