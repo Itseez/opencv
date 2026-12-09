@@ -157,22 +157,28 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
     Only the dtype is generic, because the shape of the output may differ from
     the input one, e.g. (H, W, 1) input is returned as (H, W). Overloads with
     UMat arguments and arguments that are not listed (e.g. `dst`) are kept
-    unchanged. This can't be derived from the function signature, so it should
+    unchanged. The original MatLike overload comes first and is kept for
+    cv2.Mat inputs only, so that only one overload accepts NumPy arrays. This
+    can't be derived from the function signature, so it should
     be applied to functions with the same input and output dtype only.
     """
     def _make_dtype_preserving(root_node: NamespaceNode,
                                function_symbol_name: SymbolName) -> None:
         function = find_function_node(root_node, function_symbol_name)
         dtype_node = TypeVarTypeNode("NumPyScalarT")
+        cv_mat_node = ASTNodeTypeNode("Mat", module_name="cv2.mat_wrapper")
+        found_arg_names = set()
         idx = 0
         while idx < len(function.overloads):
             overload = function.overloads[idx]
             idx += 1
+            arg_indices = [_find_argument_index(overload.arguments, name)
+                           for name in arg_names]
+            found_arg_names.update(name for name, i in zip(arg_names, arg_indices)
+                                   if i is not None)
             if overload.return_type is None \
                     or not _is_matlike(overload.return_type.type_node):
                 continue
-            arg_indices = [_find_argument_index(overload.arguments, name)
-                           for name in arg_names]
             if None in arg_indices:
                 continue
             refined_indices = []
@@ -189,13 +195,26 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                         overload.arguments[i].name, array_node,
                         overload.arguments[i].default_value
                     )
-                # Insert the generic overload before the original MatLike one.
-                # The original one stays as a fallback for inputs whose dtype is
-                # not always kept (e.g. int64) and for cv2.Mat inputs.
-                function.overloads.insert(idx - 1, FunctionNode.Overload(
+                # Put the generic NumPy overload after the original MatLike one
+                # and restrict the original one to cv2.Mat inputs. cv2.Mat is a
+                # subclass of numpy.ndarray, so the cv2.Mat overload has to come
+                # first to be matched for cv2.Mat inputs.
+                for i in refined_indices:
+                    overload.arguments[i] = FunctionNode.Arg(
+                        overload.arguments[i].name, cv_mat_node,
+                        overload.arguments[i].default_value
+                    )
+                function.overloads.insert(idx, FunctionNode.Overload(
                     arguments, FunctionNode.RetType(array_node)
                 ))
                 idx += 1
+
+        for name in arg_names:
+            if name not in found_arg_names:
+                raise RuntimeError(
+                    f"Failed to find argument with name: '{name}'"
+                    f" in '{function_symbol_name.name}' overloads"
+                )
 
     return _make_dtype_preserving
 

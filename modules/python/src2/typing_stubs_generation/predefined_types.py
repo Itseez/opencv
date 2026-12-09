@@ -43,14 +43,9 @@ _PREDEFINED_TYPES = (
     ),
     # Links dtypes of the input and the output arrays for functions that
     # preserve the type of the input array, see `api_refinement.py`.
-    # Only dtypes that the Python Mat converter always keeps are listed.
-    # int64 is not one of them: arrays with values that fit in int32 are
-    # converted to CV_32S, so the result can be int32.
     TypeVarTypeNode(
         "NumPyScalarT",
-        constraints=("numpy.uint8", "numpy.int8", "numpy.uint16", "numpy.int16",
-                     "numpy.int32", "numpy.float16", "numpy.float32",
-                     "numpy.float64")
+        bound="numpy.generic"
     ),
     ConditionalAliasTypeNode.numpy_array_("NumPyArrayFloat32", dtype="numpy.float32"),
     ConditionalAliasTypeNode.numpy_array_("NumPyArrayFloat64", dtype="numpy.float64"),
