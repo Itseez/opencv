@@ -749,8 +749,30 @@ void DftPlan::fillTables(T* dst, size_t ntw, bool need_rtw, bool need_dct, bool 
 // instead of streaming the whole array through the cache once per stage.
 enum { DFT_CHUNK_BYTES = 1 << 15 };
 
-// See dxt.hpp for the contract (in particular where `vl` and `vl128` must come from).
-void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool with_workspace)
+static void runDft(const OcvDftOptions& c, const void* src, size_t sstep, void* dst, size_t dstep,
+                   bool complex_io);
+
+static size_t dftAddBytes(size_t a, size_t b)
+{
+    CV_Assert(a <= std::numeric_limits<size_t>::max() - b);
+    return a + b;
+}
+
+static size_t dftMulBytes(size_t a, size_t b)
+{
+    CV_Assert(b == 0 || a <= std::numeric_limits<size_t>::max()/b);
+    return a*b;
+}
+
+static size_t dftAlignBytes(size_t bytes)
+{
+    CV_Assert(bytes <= std::numeric_limits<size_t>::max() - 63);
+    return alignSize(bytes, 64);
+}
+
+// Compute the layout without allocating; the owner lays out both plans in one block.
+int DftPlan::prepare(int _kind, int _n, int _depth, int _vl, int _vl128,
+                     bool allow_bluestein, Layout& layout)
 {
     DftPlan& p = *this;
     CV_Assert(_n >= 1 && _vl >= 1 && _vl128 >= 1 && _vl128 <= _vl);
@@ -766,9 +788,32 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
     p.real_input = kind == DFT_KIND_R2C && (n & 1) != 0;
     p.need_tmp = kind == DFT_KIND_C2R || kind == DFT_KIND_DCT || kind == DFT_KIND_IDCT;
     p.pingpong = false;
+    p.convolution = 0;
+    p.chirp = 0;
+    p.workspace = 0;
 
     int radices[DFT_MAX_STAGES], nst = 0;
     int r0 = dftFactorize(nc, radices, nst);
+    int convolution_size = 0;
+    if (allow_bluestein && nst > 0 && radices[nst - 1] >= 257 && nc <= ((1 << 28) - 1)/2)
+    {
+        int m = getOptimalDFTSize(2*nc - 1);
+        if (m > 0 && m < (1 << 28))
+        {
+            int levels = 0;
+            for (int v = m - 1; v > 0; v >>= 1)
+                ++levels;
+            // The odd-radix stage costs O(nc*r), even with the new linear tables.
+            // Compare that work with the padded smooth FFTs, not the table size.
+            // Conservative provisional crossover; tune against the perf cases.
+            if ((int64)nc*radices[nst - 1] >= 12*(int64)m*levels)
+            {
+                convolution_size = m;
+                r0 = 1;
+                nst = 0;
+            }
+        }
+    }
     p.first_radix = r0;
     p.nstages = nst;
 
@@ -812,7 +857,7 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
         }
         L *= r;
     }
-    CV_Assert(L == nc);
+    CV_Assert(convolution_size != 0 || L == nc);
 
     // the static tables cover the stage twiddles of nc = 2^k <= 1024 (stages of radix 4 and 8,
     // r*L <= 1024), the permutation of 4 <= nc = 2^k <= 1024 and W_n^k of the even real kinds
@@ -828,43 +873,23 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
     // workspace layout (from the 64-byte aligned base): pair0 (re, im), optional pair1 (re, im) or
     // the interleaved temp, radix-odd scratch (a[h], b[h] complex per lane).
     size_t pad = ((size_t)nc*esz & 4095) == 0 ? 64 : 0;   // see im_ofs
-    p.im_ofs = (size_t)nc*esz + pad;
-    size_t pair_bytes = alignSize(2*(size_t)nc*esz + 2*pad, 64);
+    p.im_ofs = dftAddBytes(dftMulBytes(nc, esz), pad);
+    size_t pair_bytes = dftAlignBytes(dftMulBytes(2, p.im_ofs));
     bool two_pairs = p.pingpong || p.need_tmp;
     p.pair1_ofs = two_pairs ? pair_bytes : 0;
-    p.scratch_ofs = pair_bytes*(two_pairs ? 2 : 1);
-    size_t scratch_bytes = 4*(size_t)max_h*std::max(vl, 1)*esz;
-    p.ws_bytes = p.scratch_ofs + scratch_bytes + 64;
+    p.scratch_ofs = dftMulBytes(pair_bytes, two_pairs ? 2 : 1);
+    size_t scratch_bytes = dftMulBytes(dftMulBytes(4, max_h), dftMulBytes(std::max(vl, 1), esz));
+    p.ws_bytes = dftAddBytes(dftAddBytes(p.scratch_ofs, scratch_bytes), 64);
 
-    // ONE allocation for the generated tables, the permutation and (optionally) the owner's
-    // workspace (see the note in dxt.hpp)
-    size_t nitab = static_pow2 ? 0 : r0 == 1 ? 2*(size_t)nc : (size_t)nc/r0;
-    size_t itab_ofs = ntw*esz;
-    size_t ws_ofs = alignSize(itab_ofs + nitab*sizeof(int), 64);
-    size_t total_bytes = ws_ofs + (with_workspace ? p.ws_bytes : 0);
-    p.buf.allocate(total_bytes/sizeof(double) + 1);
-    uchar* base = (uchar*)p.buf.data();
-    p.workspace = with_workspace ? base + ws_ofs : 0;
-
-    // digit-reversal permutation (see dftBuildPermutation)
-    int seq[DFT_MAX_STAGES + 1], nseq = 0;
-    if (r0 > 1) seq[nseq++] = r0;
-    for (int s = 0; s < nst; s++) seq[nseq++] = radices[s];
-    if (static_pow2)
-        p.itab = depth == CV_32F ? getDftStaticTables<float>().gtab[dftLog2(nc)]
-                                 : getDftStaticTables<double>().gtab[dftLog2(nc)];
-    else
-    {
-        int* itab_ = (int*)(base + itab_ofs);
-        dftBuildPermutation(nc, seq, nseq, p.real_input, itab_);
-        p.itab = itab_;
-    }
-
-    // twiddle tables
-    if (depth == CV_32F)
-        fillTables<float>((float*)base, ntw, need_rtw, dct_kind, static_stages, static_rtw);
-    else
-        fillTables<double>((double*)base, ntw, need_rtw, dct_kind, static_stages, static_rtw);
+    size_t nitab = convolution_size || static_pow2 ? 0 : r0 == 1 ? 2*(size_t)nc : (size_t)nc/r0;
+    layout.ntw = ntw;
+    layout.itab_ofs = dftMulBytes(ntw, esz);
+    layout.ws_ofs = dftAlignBytes(dftAddBytes(layout.itab_ofs, dftMulBytes(nitab, sizeof(int))));
+    layout.static_pow2 = static_pow2;
+    layout.need_rtw = need_rtw;
+    layout.dct_kind = dct_kind;
+    layout.static_stages = static_stages;
+    layout.static_rtw = static_rtw;
 
     // the last radix-4/8 stage of C2C / even C2R can write the interleaved scaled output directly
     p.fused_last = nst > 0 && (radices[nst - 1] == 4 || radices[nst - 1] == 8) &&
@@ -883,6 +908,154 @@ void DftPlan::build(int _kind, int _n, int _depth, int _vl, int _vl128, bool wit
                 p.nchunk_stages = m;
         }
     }
+    return convolution_size;
+}
+
+void DftPlan::initTables(uchar* base, const Layout& layout)
+{
+    int seq[DFT_MAX_STAGES + 1], nseq = 0;
+    if (first_radix > 1) seq[nseq++] = first_radix;
+    for (int s = 0; s < nstages; s++) seq[nseq++] = stages[s].radix;
+    if (convolution)
+        itab = 0;
+    else if (layout.static_pow2)
+        itab = depth == CV_32F ? getDftStaticTables<float>().gtab[dftLog2(nc)]
+                               : getDftStaticTables<double>().gtab[dftLog2(nc)];
+    else
+    {
+        int* itab_ = (int*)(base + layout.itab_ofs);
+        dftBuildPermutation(nc, seq, nseq, real_input, itab_);
+        itab = itab_;
+    }
+    if (depth == CV_32F)
+        fillTables<float>((float*)base, layout.ntw, layout.need_rtw, layout.dct_kind, layout.static_stages, layout.static_rtw);
+    else
+        fillTables<double>((double*)base, layout.ntw, layout.need_rtw, layout.dct_kind, layout.static_stages, layout.static_rtw);
+}
+
+template<typename T>
+static void initBluestein(const DftPlan& p, Complex<T>* w, uchar* workspace)
+{
+    const int m = p.convolution->n;
+    Complex<T>* spectrum = w + p.nc;
+    std::fill(spectrum, spectrum + m, Complex<T>(0, 0));
+    for (int j = 0; j < p.nc; j++)
+    {
+        double angle = CV_PI*(double)(((int64)j*j) % (2*(int64)p.nc))/p.nc;
+        w[j] = Complex<T>((T)std::cos(angle), (T)-std::sin(angle));
+        spectrum[j] = Complex<T>(w[j].re, -w[j].im);
+        if (j != 0)
+            spectrum[m - j] = spectrum[j];
+    }
+    OcvDftOptions c;
+    c.n = m;
+    c.scale = 1./m;
+    c.plan = p.convolution;
+    c.kernels = &getDFTKernels(p.depth);
+    c.workspace = workspace;
+    runDft(c, spectrum, 1, spectrum, 1, false);
+}
+
+// See dxt.hpp for the contract (in particular where vl and vl128 must come from).
+void DftPlanOwner::build(int kind, int n, int depth, int vl, int vl128, bool with_workspace)
+{
+    Layout outer_layout, inner_layout;
+    int m = prepare(kind, n, depth, vl, vl128, true, outer_layout);
+    size_t inner_ofs = outer_layout.ws_ofs, chirp_ofs = 0, ws_ofs = inner_ofs;
+    size_t esz = depth == CV_32F ? sizeof(float) : sizeof(double);
+    if (m)
+    {
+        inner.prepare(DFT_KIND_C2C, m, depth, vl, vl128, false, inner_layout);
+        convolution = &inner;
+        chirp_ofs = dftAddBytes(inner_ofs, inner_layout.ws_ofs);
+        size_t chirp_bytes = dftMulBytes(dftAddBytes(nc, m), 2*esz);
+        ws_ofs = dftAlignBytes(dftAddBytes(chirp_ofs, chirp_bytes));
+        size_t buffer_bytes = dftMulBytes(m, 2*esz);
+        ws_bytes = dftAddBytes(dftAddBytes(dftAddBytes(scratch_ofs, buffer_bytes), inner.ws_bytes), 64);
+    }
+    size_t reserve = with_workspace ? ws_bytes : m ? inner.ws_bytes : 0;
+    size_t total = dftAddBytes(ws_ofs, reserve);
+    buf.allocate(dftAddBytes(total/sizeof(double), 1));
+    uchar* base = (uchar*)buf.data();
+    workspace = with_workspace ? base + ws_ofs : 0;
+    initTables(base, outer_layout);
+    if (m)
+    {
+        inner.initTables(base + inner_ofs, inner_layout);
+        chirp = base + chirp_ofs;
+        // During construction the reserved workspace is idle. Reuse it to
+        // transform the fixed kernel without allocating another buffer.
+        if (depth == CV_32F)
+            initBluestein(*this, (Complex<float>*)(base + chirp_ofs), base + ws_ofs);
+        else
+            initBluestein(*this, (Complex<double>*)(base + chirp_ofs), base + ws_ofs);
+    }
+}
+
+template<typename T>
+static void runBluestein(const OcvDftOptions& c, const void* src, size_t sstep,
+                         void* re, void* im, void* scratch, bool conjugate)
+{
+    const DftPlan& p = *c.plan;
+    const DftPlan& conv = *p.convolution;
+    const Complex<T>* w = (const Complex<T>*)p.chirp;
+    const Complex<T>* spectrum = w + p.nc;
+    Complex<T>* buffer = (Complex<T>*)scratch;
+    const T* input = (const T*)src;
+    T max_input = 0;
+    for (int j = 0; j < p.nc; j++)
+    {
+        T ar = input[(p.real_input ? j : 2*j)*sstep];
+        T ai = p.real_input ? (T)0 : input[(2*j + 1)*sstep];
+        max_input = std::max(max_input, std::max(std::abs(ar), std::abs(ai)));
+    }
+    int exponent = 0;
+    if (max_input > 0 && max_input < std::numeric_limits<T>::infinity() &&
+        (max_input < std::numeric_limits<T>::min()*conv.n ||
+         max_input > std::numeric_limits<T>::max()/conv.n/4))
+        std::frexp(max_input, &exponent);
+
+    for (int j = 0; j < p.nc; j++)
+    {
+        T ar = input[(p.real_input ? j : 2*j)*sstep];
+        T ai = p.real_input ? (T)0 : input[(2*j + 1)*sstep];
+        if (exponent != 0)
+        {
+            ar = std::ldexp(ar, -exponent);
+            ai = std::ldexp(ai, -exponent);
+        }
+        if (conjugate)
+            ai = -ai;
+        buffer[j] = Complex<T>(ar*w[j].re - ai*w[j].im, ar*w[j].im + ai*w[j].re);
+    }
+    std::fill(buffer + p.nc, buffer + conv.n, Complex<T>(0, 0));
+    OcvDftOptions inner;
+    inner.n = conv.n;
+    inner.scale = 1;
+    inner.plan = &conv;
+    inner.kernels = c.kernels;
+    inner.workspace = (uchar*)(buffer + conv.n);
+    runDft(inner, buffer, 1, buffer, 1, false);
+    for (int j = 0; j < conv.n; j++)
+    {
+        T ar = buffer[j].re, ai = buffer[j].im;
+        buffer[j] = Complex<T>(ar*spectrum[j].re - ai*spectrum[j].im,
+                               ar*spectrum[j].im + ai*spectrum[j].re);
+    }
+    inner.isInverse = true;
+    runDft(inner, buffer, 1, buffer, 1, false);
+    T* dst_re = (T*)re;
+    T* dst_im = (T*)im;
+    for (int j = 0; j < p.nc; j++)
+    {
+        T ar = buffer[j].re, ai = buffer[j].im;
+        T vr = ar*w[j].re - ai*w[j].im;
+        T vi = ar*w[j].im + ai*w[j].re;
+        dst_re[j] = exponent == 0 ? vr : std::ldexp(vr, exponent);
+        dst_im[j] = exponent == 0 ? vi : std::ldexp(vi, exponent);
+    }
+    if (p.real_input)
+        dst_im[0] = 0;
 }
 
 // one stage over [i0, i0 + len) elements of the arrays (len a multiple of radix*span)
@@ -936,10 +1109,20 @@ static void runDft(const OcvDftOptions& c, const void* src, size_t sstep, void* 
         conj = c.isInverse;
     CV_DbgAssert(astep == 1 || p.first_radix == 1);
 
-    DftPreprocFunc pre = p.first_radix == 1 ? k.preprocRadix0 : p.first_radix == 2 ? k.preprocRadix2 :
-                         p.first_radix == 3 ? k.preprocRadix3 : p.first_radix == 4 ? k.preprocRadix4 :
-                         p.first_radix == 5 ? k.preprocRadix5 : k.preprocRadix8;
-    pre(p, asrc, astep, re0, im0, conj);
+    if (p.convolution)
+    {
+        if (p.depth == CV_32F)
+            runBluestein<float>(c, asrc, astep, re0, im0, scratch, conj);
+        else
+            runBluestein<double>(c, asrc, astep, re0, im0, scratch, conj);
+    }
+    else
+    {
+        DftPreprocFunc pre = p.first_radix == 1 ? k.preprocRadix0 : p.first_radix == 2 ? k.preprocRadix2 :
+                             p.first_radix == 3 ? k.preprocRadix3 : p.first_radix == 4 ? k.preprocRadix4 :
+                             p.first_radix == 5 ? k.preprocRadix5 : k.preprocRadix8;
+        pre(p, asrc, astep, re0, im0, conj);
+    }
 
     uchar *sre = re0, *sim = im0, *dre = re1, *dim = im1;
     int nstages = p.nstages - (p.fused_last ? 1 : 0);
@@ -2344,7 +2527,7 @@ public:
     OcvDftOptions opt;
     // the plan (with the workspace inside its block) is built once in init() and reused by
     // every apply() (zero allocations per transform)
-    DftPlan plan;
+    DftPlanOwner plan;
 #ifdef USE_IPP_DFT
     AutoBuffer<uchar> ippbuf;
     AutoBuffer<uchar> ippworkbuf;
@@ -3966,7 +4149,7 @@ public:
     OcvDftOptions opt;
     DCTFunc dct_func;
     // per-stage plan (+ workspace inside), (re)built once per stage length, never per row
-    DftPlan plan;
+    DftPlanOwner plan;
     bool isRowTransform;
     bool isInverse;
     bool isContinuous;
