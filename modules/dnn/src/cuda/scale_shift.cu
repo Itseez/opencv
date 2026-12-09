@@ -28,14 +28,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
         template <bool HasWeights, bool HasBias, class T>
-        __device__ __forceinline__ T apply_scale_shift(T val, const T* w, const T* b)
+        __device__ __forceinline__ T apply_scale_shift(T val, T w, T b)
         {
             static_assert(HasWeights || HasBias, "apply_scale_shift requires weights or bias");
             if (HasWeights && HasBias)
-                return val * (*w) + (*b);
+                return val * w + b;
             if (HasWeights)
-                return val * (*w);
-            return val + (*b);
+                return val * w;
+            return val + b;
         }
 
         template <class T, std::size_t N, bool HasWeights, bool HasBias>
@@ -58,8 +58,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                 const T bval = HasBias ? bias[param_idx] : T{};
 #pragma unroll
                 for (int j = 0; j < static_cast<int>(N); j++)
-                    vec.data[j] = apply_scale_shift<HasWeights, HasBias>(
-                        vec.data[j], HasWeights ? &wval : nullptr, HasBias ? &bval : nullptr);
+                    vec.data[j] = apply_scale_shift<HasWeights, HasBias>(vec.data[j], wval, bval);
                 v_store(output_vPtr[i], vec);
             }
         }
@@ -107,7 +106,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 #pragma unroll
                 for (int j = 0; j < static_cast<int>(N); ++j)
                     vec.data[j] = apply_scale_shift<HasWeights, HasBias>(
-                        vec.data[j], HasWeights ? &wv.data[j] : nullptr, HasBias ? &bv.data[j] : nullptr);
+                        vec.data[j], HasWeights ? wv.data[j] : T{}, HasBias ? bv.data[j] : T{});
                 v_store(out_v[idx], vec);
             }
         }
