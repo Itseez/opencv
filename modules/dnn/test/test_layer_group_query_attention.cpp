@@ -307,18 +307,7 @@ TEST(AttentionOnnxAiLayer, Guard_AcceptsShortMaskAndMasksPaddedKV)
     for (int b = 0; b < B; ++b)
     {
         const int vlen = (int)nonpad.at<int64_t>(b);
-        LayerParams lp;
-        lp.type = "AttentionOnnxAi";
-        lp.name = "ref";
-        lp.set("q_num_heads", nh);
-        lp.set("kv_num_heads", nh);
-        lp.set("has_attn_mask", 1);
-        lp.set("has_past", 0);
-        Net rnet;
-        int rid = rnet.addLayerToPrev(lp.name, lp.type, lp);
-        for (int i = 0; i < 4; ++i)
-            rnet.connect(0, i, rid, i);
-        rnet.setInputsNames(std::vector<String>{"query", "key", "value", "attn_mask"});
+        Net rnet = makeMaskedAttentionNet();
         rnet.setInput(Q.rowRange(b, b + 1).clone(), "query");
         rnet.setInput(K(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "key");
         rnet.setInput(V(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "value");
@@ -344,18 +333,7 @@ TEST(AttentionOnnxAiLayer, Guard_AcceptsShortMaskAndMasksPaddedKV)
     for (int i = 0; i < Sq; ++i)
         for (int j = 0; j < causalLen && j <= i + causalLen - Sq; ++j)
             brMask.ptr<float>(0, 0, i)[j] = 0.f;
-    LayerParams clp;
-    clp.type = "AttentionOnnxAi";
-    clp.name = "ref_causal";
-    clp.set("q_num_heads", nh);
-    clp.set("kv_num_heads", nh);
-    clp.set("has_attn_mask", 1);
-    clp.set("has_past", 0);
-    Net crnet;
-    int crid = crnet.addLayerToPrev(clp.name, clp.type, clp);
-    for (int i = 0; i < 4; ++i)
-        crnet.connect(0, i, crid, i);
-    crnet.setInputsNames(std::vector<String>{"query", "key", "value", "attn_mask"});
+    Net crnet = makeMaskedAttentionNet();
     crnet.setInput(Q.rowRange(1, 2).clone(), "query");
     crnet.setInput(K(std::vector<Range>{Range(1, 2), Range::all(), Range(0, causalLen), Range::all()}).clone(), "key");
     crnet.setInput(V(std::vector<Range>{Range(1, 2), Range::all(), Range(0, causalLen), Range::all()}).clone(), "value");
@@ -367,15 +345,21 @@ TEST(AttentionOnnxAiLayer, Guard_AcceptsShortMaskAndMasksPaddedKV)
 TEST(AttentionOnnxAiLayer, Guard_AcceptsBoolShortMaskWithNonpadKvSeqlen)
 {
     const int B = 2, nh = 2, Sq = 2, Skv = 5, maskKv = 3, D = 4;
-    Mat Q(std::vector<int>{B, nh, Sq, D}, CV_32F, Scalar(0.25f));
-    Mat K(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(0.5f));
-    Mat V(std::vector<int>{B, nh, Skv, D}, CV_32F, Scalar(1.0f));
+    Mat Q(std::vector<int>{B, nh, Sq, D}, CV_32F);
+    Mat K(std::vector<int>{B, nh, Skv, D}, CV_32F);
+    Mat V(std::vector<int>{B, nh, Skv, D}, CV_32F);
+    theRNG().fill(Q, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(K, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(V, RNG::UNIFORM, -1.f, 1.f);
     K(std::vector<Range>{Range(0, 1), Range::all(), Range(2, Skv), Range::all()}).setTo(Scalar(1e4f));
     V(std::vector<Range>{Range(0, 1), Range::all(), Range(2, Skv), Range::all()}).setTo(Scalar(99.f));
     K(std::vector<Range>{Range(1, 2), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(1e4f));
     V(std::vector<Range>{Range(1, 2), Range::all(), Range(3, Skv), Range::all()}).setTo(Scalar(99.f));
 
     Mat boolMask(std::vector<int>{B, 1, Sq, maskKv}, CV_Bool, Scalar(1));
+    // Mask one valid key per batch so dropped columns or ignored false entries fail comparison.
+    boolMask.ptr<uchar>(0, 0, 0)[1] = 0;
+    boolMask.ptr<uchar>(1, 0, 1)[2] = 0;
     Mat nonpad(std::vector<int>{B}, CV_64S);
     nonpad.ptr<int64_t>()[0] = 2;
     nonpad.ptr<int64_t>()[1] = 3;
@@ -386,9 +370,19 @@ TEST(AttentionOnnxAiLayer, Guard_AcceptsBoolShortMaskWithNonpadKvSeqlen)
     net.setInput(V, "value");
     net.setInput(boolMask, "attn_mask");
     net.setInput(nonpad, "nonpad_kv_seqlen");
-    Mat out = net.forward();
-    normAssert(Mat(std::vector<int>{1, nh, Sq, D}, CV_32F, Scalar(1.0f)), out.rowRange(0, 1), "bool_padded", 1e-5, 1e-5);
-    normAssert(Mat(std::vector<int>{1, nh, Sq, D}, CV_32F, Scalar(1.0f)), out.rowRange(1, 2), "bool_short_exact_nonpad", 1e-5, 1e-5);
+    Mat out = net.forward().clone();
+
+    for (int b = 0; b < B; ++b)
+    {
+        const int vlen = (int)nonpad.at<int64_t>(b);
+        Net rnet = makeMaskedAttentionNet();
+        rnet.setInput(Q.rowRange(b, b + 1).clone(), "query");
+        rnet.setInput(K(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "key");
+        rnet.setInput(V(std::vector<Range>{Range(b, b + 1), Range::all(), Range(0, vlen), Range::all()}).clone(), "value");
+        rnet.setInput(boolMask(std::vector<Range>{Range(b, b + 1), Range::all(), Range::all(), Range(0, vlen)}).clone(), "attn_mask");
+        Mat refOut = rnet.forward();
+        normAssert(refOut, out.rowRange(b, b + 1), format("bool_batch_%d", b).c_str(), 1e-5, 1e-5);
+    }
 }
 
 struct NonpadGuardCase {
