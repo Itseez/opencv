@@ -145,8 +145,10 @@ class DISOpticalFlowImpl CV_FINAL : public DISOpticalFlow
     void prepareBuffers(Mat &I0, Mat &I1, Mat &flow, bool use_flow);
     void precomputeStructureTensor(Mat &dst_I0xx, Mat &dst_I0yy, Mat &dst_I0xy, Mat &dst_I0x, Mat &dst_I0y, Mat &I0x,
                                    Mat &I0y);
+    int computeMaxPossibleScale(int cols, int rows) const;
     int autoSelectCoarsestScale(int img_width);
-    void autoSelectPatchSizeAndScales(int img_width);
+    void autoSelectPatchSizeAndScales(int img_width, int img_height);
+    void selectScales(const Size &img_size);
 
     struct PatchInverseSearch_ParBody : public ParallelLoopBody
     {
@@ -450,41 +452,75 @@ void DISOpticalFlowImpl::precomputeStructureTensor(Mat &dst_I0xx, Mat &dst_I0yy,
     }
 }
 
+int DISOpticalFlowImpl::computeMaxPossibleScale(int cols, int rows) const
+{
+    const int min_side = std::min(cols, rows);
+    if (min_side < patch_size)
+        return -1;
+    const int max_side = std::max(cols, rows);
+    return min((int)(log(max_side / (4.0 * patch_size)) / log(2.0) + 0.5), /* Original code search for maximal movement of width/4 */
+               (int)std::floor(log2((double)min_side / patch_size)));      /* Deepest pyramid level greater or equal than patch */
+}
+
 int DISOpticalFlowImpl::autoSelectCoarsestScale(int img_width)
 {
     const int fratio = 5;
     return std::max(0, (int)std::floor(log2((2.0f*(float)img_width) / ((float)fratio * (float)patch_size))));
 }
 
-void DISOpticalFlowImpl::autoSelectPatchSizeAndScales(int img_width)
+void DISOpticalFlowImpl::autoSelectPatchSizeAndScales(int img_width, int img_height)
 {
+    const int min_side = std::min(img_width, img_height);
+    int delta;
     switch (finest_scale)
     {
     case 1:
         patch_size = 8;
-        coarsest_scale = autoSelectCoarsestScale(img_width);
-        finest_scale = std::max(coarsest_scale-2, 0);
+        delta = 2;
         break;
 
     case 3:
-        patch_size = 12;
-        coarsest_scale = autoSelectCoarsestScale(img_width);
-        finest_scale = std::max(coarsest_scale-4, 0);
+        patch_size = (min_side >= 12) ? 12 : 8;
+        delta = 4;
         break;
 
     case 4:
-        patch_size = 12;
-        coarsest_scale = autoSelectCoarsestScale(img_width);
-        finest_scale = std::max(coarsest_scale-5, 0);
+        patch_size = (min_side >= 12) ? 12 : 8;
+        delta = 5;
         break;
 
     // default case, fall-through.
     case 2:
     default:
         patch_size = 8;
-        coarsest_scale = autoSelectCoarsestScale(img_width);
-        finest_scale = std::max(coarsest_scale-2, 0);
+        delta = 2;
         break;
+    }
+
+    if (min_side < patch_size)
+        CV_Error(cv::Error::StsBadSize, "The input image must have width and height >= patch_size and max(width, height) >= 12");
+
+    const int max_scale_by_patch = (int)std::floor(log2((double)min_side / patch_size));
+    coarsest_scale = std::min(autoSelectCoarsestScale(img_width), max_scale_by_patch);
+    finest_scale = std::max(coarsest_scale - delta, 0);
+}
+
+void DISOpticalFlowImpl::selectScales(const Size &img_size)
+{
+    int max_possible_scale = computeMaxPossibleScale(img_size.width, img_size.height);
+
+    if (user_coarsest_scale != -1)
+        coarsest_scale = min(user_coarsest_scale, max_possible_scale);
+    else
+        coarsest_scale = max_possible_scale;
+    if (coarsest_scale < 0)
+        CV_Error(cv::Error::StsBadSize, "The input image must have width and height >= patch_size and max(width, height) >= 12");
+
+    if (coarsest_scale < finest_scale)
+    {
+        // choose the finest level based on coarsest level.
+        // Refs: https://github.com/tikroeger/OF_DIS/blob/2c9f2a674f3128d3a41c10e41cc9f3a35bb1b523/run_dense.cpp#L239
+        autoSelectPatchSizeAndScales(img_size.width, img_size.height);
     }
 }
 
@@ -1379,24 +1415,7 @@ bool DISOpticalFlowImpl::ocl_calc(InputArray I0, InputArray I1, InputOutputArray
     if (flow.sameSize(I0) && flow.depth() == CV_32F && flow.channels() == 2)
         use_input_flow = true;
 
-    int max_possible_scale = min((int)(log(max(I0Mat.cols, I0Mat.rows) / (4.0 * patch_size)) / log(2.0) + 0.5), /* Original code search for maximal movement of width/4 */
-                                 (int)(log(min(I0Mat.cols, I0Mat.rows) / patch_size) / log(2.0)));              /* Deepest pyramid level greater or equal than patch*/
-
-    if (user_coarsest_scale != -1)
-        coarsest_scale = min(user_coarsest_scale, max_possible_scale);
-    else
-        coarsest_scale = max_possible_scale;
-
-    if (coarsest_scale<0)
-        CV_Error(cv::Error::StsBadSize, "The input image must have either width or height >= 12");
-
-    if (coarsest_scale<finest_scale)
-    {
-        // choose the finest level based on coarsest level.
-        // Refs: https://github.com/tikroeger/OF_DIS/blob/2c9f2a674f3128d3a41c10e41cc9f3a35bb1b523/run_dense.cpp#L239
-        int original_img_width = I0.size().width;
-        autoSelectPatchSizeAndScales(original_img_width);
-    }
+    selectScales(I0Mat.size());
 
     ocl_prepareBuffers(I0Mat, I1Mat, flow, use_input_flow);
     u_U[coarsest_scale].setTo(0.0f);
@@ -1467,23 +1486,7 @@ void DISOpticalFlowImpl::calc(InputArray I0, InputArray I1, InputOutputArray flo
         flow.create(I1Mat.size(), CV_32FC2);
     Mat flowMat = flow.getMat();
 
-    int max_possible_scale = min((int)(log(max(I0Mat.cols, I0Mat.rows) / (4.0 * patch_size)) / log(2.0) + 0.5), /* Original code search for maximal movement of width/4 */
-                                 (int)(log(min(I0Mat.cols, I0Mat.rows) / patch_size) / log(2.0)));              /* Deepest pyramid level greater or equal than patch*/
-
-    if (user_coarsest_scale != -1)
-        coarsest_scale = min(user_coarsest_scale, max_possible_scale);
-    else
-        coarsest_scale = max_possible_scale;
-    if (coarsest_scale<0)
-        CV_Error(cv::Error::StsBadSize, "The input image must have either width or height >= 12");
-
-    if (coarsest_scale<finest_scale)
-    {
-        // choose the finest level based on coarsest level.
-        // Refs: https://github.com/tikroeger/OF_DIS/blob/2c9f2a674f3128d3a41c10e41cc9f3a35bb1b523/run_dense.cpp#L239
-        int original_img_width = I0.size().width;
-        autoSelectPatchSizeAndScales(original_img_width);
-    }
+    selectScales(I0Mat.size());
 
     int num_stripes = getNumThreads();
 
