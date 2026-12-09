@@ -204,4 +204,123 @@ TEST(Features2d_AFFINE_FEATURE, mask)
     }
 }
 
+static Mat makeTexturedFeatureImage(Size sz)
+{
+    Mat img(sz, CV_8UC1);
+    theRNG().fill(img, RNG::UNIFORM, 20, 235);
+    GaussianBlur(img, img, Size(5, 5), 1.2);
+    for (int y = 16; y < sz.height - 16; y += 24)
+    {
+        for (int x = 16; x < sz.width - 16; x += 24)
+        {
+            circle(img, Point(x, y), 6, Scalar(((x + y) % 48 == 0) ? 240 : 15), -1);
+            rectangle(img, Point(x - 3, y - 3), Point(x + 3, y + 3), Scalar(180), 1);
+        }
+    }
+    return img;
+}
+
+TEST(Features2d_AFFINE_FEATURE, compute_preserves_reordered_keypoints)
+{
+    Mat gray = makeTexturedFeatureImage(Size(160, 160));
+    Ptr<AffineFeature> ext = AffineFeature::create(SIFT::create(), 2, 0);
+
+    std::vector<KeyPoint> refKps;
+    ext->detect(gray, refKps);
+    ASSERT_GT(refKps.size(), 10u);
+
+    Mat refDesc;
+    ext->compute(gray, refKps, refDesc);
+    ASSERT_EQ((int)refKps.size(), refDesc.rows);
+
+    // Reverse keypoints so class_id values are no longer grouped in ascending view order
+    std::vector<KeyPoint> revKps(refKps.rbegin(), refKps.rend());
+    Mat revDesc;
+    ext->compute(gray, revKps, revDesc);
+
+    ASSERT_EQ(refKps.size(), revKps.size());
+    ASSERT_EQ(refDesc.rows, revDesc.rows);
+    for (size_t i = 0; i < revKps.size(); ++i)
+    {
+        size_t refIdx = refKps.size() - 1 - i;
+        EXPECT_EQ(0.0, cv::norm(revDesc.row((int)i), refDesc.row((int)refIdx), NORM_INF))
+            << "Mismatch at reordered index " << i;
+    }
+}
+
+TEST(Features2d_AFFINE_FEATURE, compute_default_class_id_and_border_filtering)
+{
+    Mat gray = makeTexturedFeatureImage(Size(160, 160));
+    Ptr<ORB> orb = ORB::create();
+    Ptr<AffineFeature> ext = AffineFeature::create(orb, 2, 0);
+
+    // Manual keypoints have default class_id == -1; include border keypoints that ORB drops
+    std::vector<KeyPoint> kps = {
+        KeyPoint(Point2f(2.f, 2.f), 31.f),
+        KeyPoint(Point2f(80.f, 80.f), 31.f),
+        KeyPoint(Point2f(157.f, 157.f), 31.f),
+        KeyPoint(Point2f(64.f, 96.f), 31.f)
+    };
+    const size_t initialCount = kps.size();
+
+    Mat desc;
+    ASSERT_NO_THROW(ext->compute(gray, kps, desc));
+    EXPECT_LT(kps.size(), initialCount);
+    EXPECT_GT(kps.size(), 0u);
+    EXPECT_EQ((int)kps.size(), desc.rows);
+    EXPECT_EQ(ext->descriptorSize(), desc.cols);
+
+    // Interior-only manual keypoints (class_id == -1) should match direct ORB compute on view 0
+    std::vector<KeyPoint> interiorA = {
+        KeyPoint(Point2f(80.f, 80.f), 31.f),
+        KeyPoint(Point2f(64.f, 96.f), 31.f)
+    };
+    std::vector<KeyPoint> interiorB = interiorA;
+    Mat descAffine, descOrb;
+    ext->compute(gray, interiorA, descAffine);
+    orb->compute(gray, interiorB, descOrb);
+    ASSERT_EQ(descOrb.rows, descAffine.rows);
+    EXPECT_EQ(0.0, cv::norm(descAffine, descOrb, NORM_INF));
+}
+
+TEST(Features2d_AFFINE_FEATURE, compute_syncs_when_sift_duplicates_orientations)
+{
+    // Symmetric cross creates multiple dominant orientations when angle == -1
+    Mat gray(128, 128, CV_8UC1, Scalar::all(20));
+    line(gray, Point(32, 64), Point(96, 64), Scalar(230), 4);
+    line(gray, Point(64, 32), Point(64, 96), Scalar(230), 4);
+    GaussianBlur(gray, gray, Size(5, 5), 1.5);
+
+    Ptr<AffineFeature> ext = AffineFeature::create(SIFT::create(), 2, 0);
+    std::vector<KeyPoint> kps = {
+        KeyPoint(Point2f(64.f, 64.f), 16.f, -1.f),
+        KeyPoint(Point2f(48.f, 64.f), 12.f, -1.f)
+    };
+    const size_t initialCount = kps.size();
+
+    Mat desc;
+    ASSERT_NO_THROW(ext->compute(gray, kps, desc));
+    EXPECT_GE(kps.size(), initialCount);
+    EXPECT_EQ((int)kps.size(), desc.rows);
+    EXPECT_EQ(ext->descriptorSize(), desc.cols);
+}
+
+TEST(Features2d_AFFINE_FEATURE, compute_empty_and_invalid_class_id)
+{
+    Mat gray = makeTexturedFeatureImage(Size(96, 96));
+    Ptr<AffineFeature> ext = AffineFeature::create(ORB::create(), 2, 0);
+
+    std::vector<KeyPoint> emptyKps;
+    Mat emptyDesc;
+    ASSERT_NO_THROW(ext->compute(gray, emptyKps, emptyDesc));
+    EXPECT_EQ(0, emptyDesc.rows);
+
+    std::vector<KeyPoint> badNeg = { KeyPoint(Point2f(48.f, 48.f), 31.f, 0.f, 0.f, 0, -2) };
+    Mat badDesc;
+    EXPECT_THROW(ext->compute(gray, badNeg, badDesc), cv::Exception);
+
+    std::vector<KeyPoint> badOob = { KeyPoint(Point2f(48.f, 48.f), 31.f, 0.f, 0.f, 0, 999) };
+    EXPECT_THROW(ext->compute(gray, badOob, badDesc), cv::Exception);
+}
+
 }} // namespace
