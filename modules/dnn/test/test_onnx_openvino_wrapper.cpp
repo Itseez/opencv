@@ -7,7 +7,7 @@
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
 
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
 #include <openvino/runtime/core.hpp>
 #endif
 
@@ -15,7 +15,7 @@
 
 namespace opencv_test { namespace {
 
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
 
 static std::string _tf(const std::string& filename, bool required = true)
 {
@@ -461,7 +461,7 @@ TEST(Test_ONNX_OpenVINO_Wrapper, SSD_Inception_v2)
     runSSDDetectorOpenVINO("ssd_inception_v2_coco_2017_11_17.onnx");
 }
 
-#else  // OPENCV_DNN_OPENVINO
+#else  // OPENCV_DNN_OPENVINO_ENGINE
 
 TEST(Test_ONNX_OpenVINO_Wrapper, DISABLED_NoOpenVINO) {}
 

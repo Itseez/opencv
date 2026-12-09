@@ -27,7 +27,7 @@ static std::vector<std::string> perfEngines()
 #ifdef HAVE_ONNXRUNTIME
     engines.push_back("ORT");
 #endif
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     engines.push_back("OpenVINO");
 #endif
     return engines;

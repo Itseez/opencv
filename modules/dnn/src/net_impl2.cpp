@@ -581,7 +581,7 @@ void Net::Impl::widenHalfConstants()
 
 void Net::Impl::prepareForInference()
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
     {
         prepared = true;  // OpenVINO optimizes the model itself
@@ -801,7 +801,7 @@ void Net::Impl::restoreFusedSnapshot()
 
 void Net::Impl::finalize()
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
         return;  // the main graph is a placeholder, see finalizeOpenVINO()
 #endif
@@ -927,7 +927,7 @@ void Net::Impl::allocateLayerOutputs(
 
 void Net::Impl::forwardMainGraph(InputArrayOfArrays inputs, OutputArrayOfArrays outputs)
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
     {
         forwardOpenVINO(outputs, std::vector<std::string>());
@@ -1021,7 +1021,7 @@ static void assignSingleOutput(OutputArrayOfArrays outputBlobs, const Mat& resul
 
 void Net::Impl::forwardWithSingleOutput(const std::string& outname, OutputArrayOfArrays outputBlobs)
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
     {
         forwardOpenVINO(outputBlobs, std::vector<std::string>(1, outname));
@@ -1124,7 +1124,7 @@ void Net::Impl::forwardWithSingleOutput(const std::string& outname, OutputArrayO
 
 void Net::Impl::forwardWithMultipleOutputs(OutputArrayOfArrays outblobs, const std::vector<std::string>& outnames)
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
     {
         forwardOpenVINO(outblobs, outnames);
@@ -1427,7 +1427,7 @@ void Net::Impl::traceArg(std::ostream& strm_, const char* prefix, size_t i, Arg 
 
 void Net::Impl::setMainGraphInput(InputArray m, const std::string& inpname)
 {
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (ov_engine)
     {
         setOpenVINOInput(m.getMat(), inpname);

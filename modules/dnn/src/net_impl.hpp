@@ -359,10 +359,10 @@ struct Net::Impl : public detail::NetImplBase
 #endif
 
     // ENGINE_OPENVINO: set only for a model read with that engine, which then runs whole in
-    // OpenVINO. Declared whatever OPENCV_DNN_OPENVINO says: the OpenVINO DNN plugin is compiled with
-    // it while opencv_dnn may not be, and both must agree on the layout of Net::Impl.
+    // OpenVINO. Declared in every build, so that the layout of Net::Impl does not depend on
+    // OPENCV_DNN_OPENVINO_ENGINE.
     std::shared_ptr<OpenVINOEngine> ov_engine;
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     // Without a target the model is compiled for OpenVINO's AUTO device. A target fixes the
     // device instead: DNN_TARGET_CPU, _OPENCL, _OPENCL_FP16 and _NPU map to the OpenVINO CPU, GPU
     // and NPU devices. Other targets, and devices that are not available, fall back to the CPU
@@ -629,7 +629,7 @@ Net readNetFromONNX2(const std::vector<uchar>&);
 #ifdef HAVE_ONNXRUNTIME
 Net readNetFromONNX2_ORT(const String& onnxFile);
 #endif
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
 Net readNetFromONNX2_OpenVINO(const String& onnxFile);
 #endif
 

@@ -135,7 +135,7 @@ void Net::finalizeNet()
 {
     CV_TRACE_FUNCTION();
     CV_Assert(impl);
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     if (impl->ov_engine)
     {
         impl->finalizeOpenVINO();

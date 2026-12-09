@@ -679,7 +679,7 @@ static std::vector<EngineType> forwardOutputsEngines()
 #ifdef HAVE_ONNXRUNTIME
     engines.push_back(ENGINE_ORT);
 #endif
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
     engines.push_back(ENGINE_OPENVINO);
 #endif
     return engines;

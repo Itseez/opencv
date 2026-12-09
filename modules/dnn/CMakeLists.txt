@@ -567,6 +567,7 @@ if(TARGET ocv.3rdparty.openvino AND OPENCV_DNN_OPENVINO)
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/misc/plugin/openvino" "${CMAKE_CURRENT_BINARY_DIR}/dnn_plugin_openvino")
   elseif(NOT OPENCV_DNN_BUILTIN_BACKEND)
     list(APPEND dnn_runtime_libs ocv.3rdparty.openvino)
+    set(dnn_openvino_engine ON)  # ENGINE_OPENVINO needs OpenVINO linked into opencv_dnn itself
   endif()
 endif()
 
@@ -605,6 +606,15 @@ ocv_add_perf_tests(${dnn_runtime_libs}
     FILES Src ${perf_srcs}
     FILES Include ${perf_hdrs}
 )
+
+# not on ocv.3rdparty.openvino: the OpenVINO plugin and opencv_test_dnn link it as well
+if(dnn_openvino_engine)
+  foreach(tgt ${the_module} opencv_test_dnn opencv_perf_dnn)
+    if(TARGET ${tgt})
+      ocv_target_compile_definitions(${tgt} PRIVATE OPENCV_DNN_OPENVINO_ENGINE)
+    endif()
+  endforeach()
+endif()
 
 if(DNN_ENABLE_PLUGINS)
   ocv_target_compile_definitions(${the_module} PRIVATE ENABLE_PLUGINS)

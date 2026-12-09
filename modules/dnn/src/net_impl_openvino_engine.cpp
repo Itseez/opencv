@@ -12,7 +12,7 @@
 
 #include "net_impl.hpp"
 
-#ifdef OPENCV_DNN_OPENVINO
+#ifdef OPENCV_DNN_OPENVINO_ENGINE
 
 #include <algorithm>
 #include <cctype>
@@ -566,4 +566,4 @@ void Net::Impl::forwardOpenVINO(OutputArrayOfArrays outBlobs, const std::vector<
 CV__DNN_INLINE_NS_END
 }}  // namespace cv::dnn
 
-#endif  // OPENCV_DNN_OPENVINO
+#endif  // OPENCV_DNN_OPENVINO_ENGINE
