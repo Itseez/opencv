@@ -574,11 +574,13 @@ class NDArrayTypeNode(TypeNode):
     def __init__(self, ctype_name: str,
                  shape: Optional[Tuple[int, ...]] = None,
                  dtype: Union[str, TypeVarTypeNode, None] = None,
-                 use_numpy_generics: bool = True) -> None:
+                 use_numpy_generics: bool = True,
+                 use_ndarray_alias: bool = False) -> None:
         super().__init__(ctype_name)
         self.shape = shape
         self.dtype = dtype
         self._use_numpy_generics = use_numpy_generics
+        self._use_ndarray_alias = use_ndarray_alias
 
     @property
     def typename(self) -> str:
@@ -590,6 +592,8 @@ class NDArrayTypeNode(TypeNode):
                 dtype = self.dtype.full_typename
             else:
                 dtype = self.dtype
+            if self._use_ndarray_alias:
+                return f"numpy.typing.NDArray[{dtype}]"
             return f"numpy.ndarray[_typing.Any, numpy.dtype[{dtype}]]"
         return "numpy.ndarray"
 
@@ -597,6 +601,8 @@ class NDArrayTypeNode(TypeNode):
     def required_usage_imports(self) -> Generator[str, None, None]:
         yield "import numpy"
         # if self.shape is None:
+        if self._use_ndarray_alias:
+            yield "import numpy.typing"
         yield "import typing as _typing"
         if isinstance(self.dtype, TypeNode):
             yield from self.dtype.required_usage_imports

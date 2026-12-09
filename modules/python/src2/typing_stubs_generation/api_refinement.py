@@ -157,9 +157,16 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
     Only the dtype is generic, because the shape of the output may differ from
     the input one, e.g. (H, W, 1) input is returned as (H, W). Overloads with
     UMat arguments and arguments that are not listed (e.g. `dst`) are kept
-    unchanged. The original MatLike overload comes first and is kept for
-    cv2.Mat inputs only, so that only one overload accepts NumPy arrays. This
-    can't be derived from the function signature, so it should
+    unchanged. The overloads are generated in this order:
+    1. the original MatLike overload, restricted to cv2.Mat inputs,
+    2. the generic NumPy overload for the dtypes in NumPyScalarT,
+    3. a NumPy overload for other integer dtypes (e.g. int64), which returns
+       the broad type, because the Python Mat converter can change them,
+    4. a fallback with the original MatLike inputs, returning the broad type.
+    cv2.Mat is a subclass of numpy.ndarray, so the cv2.Mat overload comes
+    first. The NumPy arrays are written as numpy.typing.NDArray[...]; with the
+    numpy.ndarray[..., numpy.dtype[...]] spelling mypy returns Any for chained
+    calls. This can't be derived from the function signature, so it should
     be applied to functions with the same input and output dtype only.
     """
     def _make_dtype_preserving(root_node: NamespaceNode,
@@ -167,6 +174,11 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
         function = find_function_node(root_node, function_symbol_name)
         dtype_node = TypeVarTypeNode("NumPyScalarT")
         cv_mat_node = ASTNodeTypeNode("Mat", module_name="cv2.mat_wrapper")
+        # Integer dtypes that the Python Mat converter does not always keep.
+        other_dtype_array_node = NDArrayTypeNode(
+            "Mat", dtype="numpy.int64 | numpy.uint32 | numpy.uint64",
+            use_ndarray_alias=True
+        )
         found_arg_names = set()
         idx = 0
         while idx < len(function.overloads):
@@ -188,7 +200,10 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                     break
                 refined_indices.append(i)
             else:
-                array_node = NDArrayTypeNode("Mat", dtype=dtype_node)
+                array_node = NDArrayTypeNode("Mat", dtype=dtype_node,
+                                             use_ndarray_alias=True)
+                original_types = {i: overload.arguments[i].type_node
+                                  for i in refined_indices}
                 arguments = list(overload.arguments)
                 for i in refined_indices:
                     arguments[i] = FunctionNode.Arg(
@@ -206,6 +221,34 @@ def make_dtype_preserving(*arg_names: str) -> Callable[[NamespaceNode, SymbolNam
                     )
                 function.overloads.insert(idx, FunctionNode.Overload(
                     arguments, FunctionNode.RetType(array_node)
+                ))
+                idx += 1
+
+                # Arrays with other integer dtypes (e.g. int64) get the broad
+                # return type, because the converter can change their dtype.
+                # These dtypes are disjoint from the NumPyScalarT constraints,
+                # so this overload does not overlap the generic one.
+                other_arguments = list(overload.arguments)
+                for i in refined_indices:
+                    other_arguments[i] = FunctionNode.Arg(
+                        overload.arguments[i].name, other_dtype_array_node,
+                        overload.arguments[i].default_value
+                    )
+                function.overloads.insert(idx, FunctionNode.Overload(
+                    other_arguments, overload.return_type
+                ))
+                idx += 1
+
+                # Last fallback with MatLike inputs (e.g. results of functions
+                # that are not refined), returning the broad type.
+                fallback_arguments = list(overload.arguments)
+                for i in refined_indices:
+                    fallback_arguments[i] = FunctionNode.Arg(
+                        overload.arguments[i].name, original_types[i],
+                        overload.arguments[i].default_value
+                    )
+                function.overloads.insert(idx, FunctionNode.Overload(
+                    fallback_arguments, overload.return_type
                 ))
                 idx += 1
 
