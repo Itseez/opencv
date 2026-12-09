@@ -53,12 +53,12 @@ def replace_template_parameters_with_placeholders(string: str) \
                 template_start_index = i + 1
         elif c == ">":
             template_instantiations_count -= 1
-            assert template_instantiations_count >= 0, \
-                "Provided string is ill-formed. There are more '>' than '<'."
+            if template_instantiations_count < 0:
+                raise ValueError("Provided string is ill-formed. There are more '>' than '<'.")
             if template_instantiations_count == 0:
                 template_brackets_indices.append((template_start_index, i))
-    assert template_instantiations_count == 0, \
-        "Provided string is ill-formed. There are more '<' than '>'."
+    if template_instantiations_count != 0:
+        raise ValueError("Provided string is ill-formed. There are more '<' than '>'.")
     template_args: List[str] = []
     # Reversed loop is required to preserve template start/end indices
     for i, j in reversed(template_brackets_indices):
