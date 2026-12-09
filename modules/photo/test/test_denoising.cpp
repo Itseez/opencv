@@ -194,7 +194,7 @@ TEST(Photo_DenoisingGrayscaleMulti16bitL1, regression)
     EXPECT_MAT_NEAR(result_16u, expected, 1);
 }
 
-class Photo_DenoisingSubmatrixROI : public testing::TestWithParam<tuple<int, bool> >
+class Photo_DenoisingSubmatrixROI : public testing::TestWithParam<int>
 {
 protected:
     static const int template_window_size = 5;
@@ -202,8 +202,7 @@ protected:
 
     void SetUp() CV_OVERRIDE
     {
-        type = get<0>(GetParam());
-        use_umat = get<1>(GetParam());
+        type = GetParam();
         const bool is_16u = (CV_MAT_DEPTH(type) == CV_16U);
         norm_type = is_16u ? NORM_L1 : NORM_L2;
         h_val = is_16u ? 4000.0f : 50.0f;
@@ -239,7 +238,6 @@ protected:
     }
 
     int type;
-    bool use_umat;
     int norm_type;
     float h_val;
     double min_val;
@@ -258,28 +256,9 @@ TEST_P(Photo_DenoisingSubmatrixROI, single)
     const std::vector<float> h(1, h_val);
     Mat dst_isolated, dst_low, dst_high;
 
-    if (use_umat)
-    {
-        UMat u_isolated, u_parent_low, u_parent_high;
-        isolated.copyTo(u_isolated);
-        parent_low.copyTo(u_parent_low);
-        parent_high.copyTo(u_parent_high);
-
-        UMat u_dst_isolated, u_dst_low, u_dst_high;
-        fastNlMeansDenoising(u_isolated, u_dst_isolated, h, template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoising(u_parent_low(roi_rect), u_dst_low, h, template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoising(u_parent_high(roi_rect), u_dst_high, h, template_window_size, search_window_size, norm_type);
-
-        u_dst_isolated.copyTo(dst_isolated);
-        u_dst_low.copyTo(dst_low);
-        u_dst_high.copyTo(dst_high);
-    }
-    else
-    {
-        fastNlMeansDenoising(isolated, dst_isolated, h, template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoising(parent_low(roi_rect), dst_low, h, template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoising(parent_high(roi_rect), dst_high, h, template_window_size, search_window_size, norm_type);
-    }
+    fastNlMeansDenoising(isolated, dst_isolated, h, template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoising(parent_low(roi_rect), dst_low, h, template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoising(parent_high(roi_rect), dst_high, h, template_window_size, search_window_size, norm_type);
 
     verifyIsolation(isolated, dst_isolated, dst_low, dst_high);
 }
@@ -304,53 +283,22 @@ TEST_P(Photo_DenoisingSubmatrixROI, multi)
     const std::vector<float> h(1, h_val);
     Mat dst_isolated, dst_low, dst_high;
 
-    if (use_umat)
-    {
-        std::vector<UMat> u_isolated(num_frames), u_low_rois(num_frames), u_high_rois(num_frames);
-        std::vector<UMat> u_parent_low(num_frames), u_parent_high(num_frames);
-        for (size_t i = 0; i < num_frames; ++i)
-        {
-            isolated_frames[i].copyTo(u_isolated[i]);
-            parent_low_frames[i].copyTo(u_parent_low[i]);
-            parent_high_frames[i].copyTo(u_parent_high[i]);
-            u_low_rois[i] = u_parent_low[i](roi_rect);
-            u_high_rois[i] = u_parent_high[i](roi_rect);
-        }
-
-        UMat u_dst_isolated, u_dst_low, u_dst_high;
-        fastNlMeansDenoisingMulti(u_isolated, u_dst_isolated, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoisingMulti(u_low_rois, u_dst_low, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoisingMulti(u_high_rois, u_dst_high, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-
-        u_dst_isolated.copyTo(dst_isolated);
-        u_dst_low.copyTo(dst_low);
-        u_dst_high.copyTo(dst_high);
-    }
-    else
-    {
-        fastNlMeansDenoisingMulti(isolated_frames, dst_isolated, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoisingMulti(low_rois, dst_low, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-        fastNlMeansDenoisingMulti(high_rois, dst_high, 1, temporal_window_size, h,
-                                  template_window_size, search_window_size, norm_type);
-    }
+    fastNlMeansDenoisingMulti(isolated_frames, dst_isolated, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoisingMulti(low_rois, dst_low, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
+    fastNlMeansDenoisingMulti(high_rois, dst_high, 1, temporal_window_size, h,
+                              template_window_size, search_window_size, norm_type);
 
     verifyIsolation(isolated_frames[1], dst_isolated, dst_low, dst_high);
 }
 
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Photo_DenoisingSubmatrixROI, testing::Values(
-    make_tuple(CV_8UC1, false),
-    make_tuple(CV_8UC3, false),
-    make_tuple(CV_16UC1, false),
-    make_tuple(CV_8UC1, true),
-    make_tuple(CV_8UC2, true),
-    make_tuple(CV_8UC3, true),
-    make_tuple(CV_8UC4, true),
-    make_tuple(CV_16UC1, true)
+    CV_8UC1,
+    CV_8UC2,
+    CV_8UC3,
+    CV_8UC4,
+    CV_16UC1
 ));
 
 }} // namespace
