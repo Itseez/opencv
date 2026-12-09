@@ -10,6 +10,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  patch:
+    name: PR whitespace and patch size
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check whitespace and patch bundles
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_OWNER: ${{ github.event.pull_request.head.repo.owner.login }}
+          PR_BRANCH: ${{ github.head_ref }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: bash .github/scripts/check-pr-patches.sh
+
+  lint:
+    name: Python linters
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Pylint and Flake8
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pylint flake8
+      - name: Configure lint targets
+        id: configure
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/opencv-lint" \
+            -DBUILD_LIST=core -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF \
+            -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_JAVA=OFF \
+            -DBUILD_opencv_apps=OFF -DWITH_IPP=OFF \
+            -DOPENCV_DOWNLOAD_PATH="$RUNNER_TEMP/opencv-lint/downloads" \
+            -DPYTHON_DEFAULT_EXECUTABLE=/usr/bin/python3 \
+            -DENABLE_PYLINT=ON -DENABLE_FLAKE8=ON
+      - name: Pylint
+        run: cmake --build "$RUNNER_TEMP/opencv-lint" --target check_pylint
+      - name: Flake8
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
+        run: cmake --build "$RUNNER_TEMP/opencv-lint" --target check_flake8
+
   classify:
     runs-on: ubuntu-24.04
     permissions:
