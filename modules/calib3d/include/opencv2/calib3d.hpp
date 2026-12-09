@@ -539,7 +539,7 @@ This latter conversion can be useful when using a rendering software to mimic a 
     estimate it unless @ref fisheye::CALIB_FIX_SKEW is set, or, for @ref fisheye::stereoCalibrate only,
     @ref fisheye::CALIB_FIX_INTRINSIC (its default), and store it in the camera matrix as
     \f$K_{0,1} = f_x \alpha\f$. When the skew is held fixed and the calibration starts from supplied camera
-    matrices (@ref fisheye::CALIB_USE_INTRINSIC_GUESS, or @ref fisheye::stereoCalibrate), it keeps the
+    matrices (@ref fisheye::CALIB_USE_INTRINSIC_GUESS, or @ref fisheye::CALIB_FIX_INTRINSIC for @ref fisheye::stereoCalibrate), it keeps the
     supplied value \f$K_{0,1}/f_x\f$. @ref fisheye::projectPoints and @ref fisheye::distortPoints take
     \f$\alpha\f$ as a separate argument (default 0). @ref fisheye::undistortPoints,
     @ref fisheye::initUndistortRectifyMap and @ref fisheye::undistortImage ignore the source
