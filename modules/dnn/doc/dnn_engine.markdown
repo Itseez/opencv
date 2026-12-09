@@ -47,8 +47,14 @@ ORT execution providers are supported, including CUDA for NVIDIA hardware. This 
 `ENGINE_OPENVINO` must be enabled at compile time, with OpenVINO linked into the dnn module:
 
 ```bash
+# An installed OpenVINO
 cmake -DWITH_OPENVINO=ON -DOpenVINO_DIR=<openvino>/runtime/cmake ..
+
+# Download the official OpenVINO runtime package (Linux x64 and arm64, Windows x64, macOS arm64)
+cmake -DWITH_OPENVINO=ON -DDOWNLOAD_OPENVINO=ON ..
 ```
+
+`DOWNLOAD_OPENVINO` fetches the package of `OPENVINO_DOWNLOAD_VERSION` into the download cache, checks it against the SHA-256 published next to it, and installs its runtime libraries (core, device plugins, ONNX and IR frontends, TBB) next to the OpenCV libraries.
 
 The model is compiled on the first `forward()`, or by `finalizeNet()`. Without a target it is compiled for OpenVINO's `AUTO` device, and OpenVINO chooses the device. With its default settings, AUTO leaves out the NPU and GPUs that are not Intel GPUs, prefers a discrete Intel GPU, then an integrated one, then the CPU, and runs the first inferences on the CPU while the model is still compiling for the GPU.
 
