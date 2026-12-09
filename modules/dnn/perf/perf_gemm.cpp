@@ -505,6 +505,14 @@ PERF_TEST_P_(Gemm_Activations, chain)
         Mat res = net.forward();
     }
 
+    Net ref = readNetFromONNX(findDataFile("dnn/onnx/models/gemm_activation_chain.onnx", true), ENGINE_OPENCV);
+    ref.setInput(X);
+    Mat expected = ref.forward();
+    Mat res = net.forward();
+    ASSERT_TRUE(cv::checkRange(res));
+    double tol = get<1>(get<1>(GetParam())) == DNN_TARGET_CUDA_FP16 ? 1e-2 : 1e-3;
+    EXPECT_LE(cv::norm(res, expected, NORM_INF), tol * std::max(1.0, cv::norm(expected, NORM_INF)));
+
     SANITY_CHECK_NOTHING();
 }
 
