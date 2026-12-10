@@ -335,6 +335,11 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
     CV_Assert(!_src.empty());
     CV_Assert(ksize.width > 0 && ksize.height > 0);
 
+    CV_ACCEL_RUN(_src.isUMat(),
+                 accel::run(&accel::ImgprocOps::boxFilter, "imgproc", _src, _dst, _src.size(),
+                            CV_MAKETYPE(ddepth < 0 ? _src.depth() : ddepth, _src.channels()), ksize, anchor, normalize,
+                            borderType))
+
     CV_OCL_RUN(_dst.isUMat() &&
                (borderType == BORDER_REPLICATE || borderType == BORDER_CONSTANT ||
                 borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101),
