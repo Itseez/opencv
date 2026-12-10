@@ -782,28 +782,19 @@ int fit_quad(const DetectorParameters &_params, const Mat im, zarray_t *cluster,
             // centers are at integer coordinates, so no +0.5 offset is added.
             double x = p->x * .5;
             double y = p->y * .5;
-            double W = 0;
-            int nW = 0;
+            int ix = cvFloor(x), iy = cvFloor(y);
+            double W = 1;
 
-            // p->x (p->y) is odd when the point lies between two pixels: average
-            // the gradient weight over the pixels on both sides of the boundary
-            // so the weight does not favour one side.
-            for (int iy = p->y >> 1; iy <= (p->y + 1) >> 1; iy++) {
-                for (int ix = p->x >> 1; ix <= (p->x + 1) >> 1; ix++) {
-                    if (ix > 0 && ix+1 < im.cols && iy > 0 && iy+1 < im.rows) {
-                        int grad_x = im.data[iy * im.cols + ix + 1] -
-                                im.data[iy * im.cols + ix - 1];
+            if (ix > 0 && ix+1 < im.cols && iy > 0 && iy+1 < im.rows) {
+                int grad_x = im.data[iy * im.cols + ix + 1] -
+                        im.data[iy * im.cols + ix - 1];
 
-                        int grad_y = im.data[(iy+1) * im.cols + ix] -
-                                im.data[(iy-1) * im.cols + ix];
+                int grad_y = im.data[(iy+1) * im.cols + ix] -
+                        im.data[(iy-1) * im.cols + ix];
 
-                        // XXX Tunable. How to shape the gradient magnitude?
-                        W += sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
-                        nW++;
-                    }
-                }
+                // XXX Tunable. How to shape the gradient magnitude?
+                W = sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
             }
-            W = nW > 0 ? W / nW : 1;
 
             double fx = x, fy = y;
             lfps[i].Mx  += W * fx;
