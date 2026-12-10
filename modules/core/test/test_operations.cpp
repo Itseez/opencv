@@ -1525,7 +1525,7 @@ struct sort_accuracy : public ::testing::TestWithParam<sort_accuracy_params>
 
     void generateData()
     {
-        cv::RNG rng(cvtest::TS::ptr()->get_rng());
+        cv::RNG& rng = cvtest::TS::ptr()->get_rng();
         src.create(sz, depth);
         double lo = 0, hi = 256;
         if (depth == CV_8S || depth == CV_16U || depth == CV_16S)
