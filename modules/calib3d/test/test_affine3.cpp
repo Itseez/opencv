@@ -122,7 +122,8 @@ template<typename T> static void checkAffine3RvecBands(double tolerance)
     {
         SCOPED_TRACE(cv::format("rvec=(%.17g, %.17g, %.17g)", r0[0], r0[1], r0[2]));
         cv::Matx<T, 3, 3> R, reconstructed;
-        cv::Rodrigues(r0, R);
+        const cv::Vec<T, 3> input(r0);
+        cv::Rodrigues(input, R);
         const cv::Vec<T, 3> actual = cv::Affine3<T>(R).rvec();
         cv::Vec<T, 3> expected;
         cv::Rodrigues(R, expected);
