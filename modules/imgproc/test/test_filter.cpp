@@ -1706,57 +1706,97 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
-TEST(Imgproc_SqrBoxFilter, border_isolated_roi)
+static Mat calcSqrBoxFilterRef(const Mat& parent, const Rect& roi, Size ksize,
+                               Point anchor, bool normalize, int border, bool isolated)
 {
-    const Size parentSize(32, 32);
-    const Rect roi(8, 8, 16, 16);
-    const int types[] = { CV_8UC1, CV_32FC3 };
-    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+    const int cn = parent.channels();
+    const int baseBorder = border & ~BORDER_ISOLATED;
+    if (anchor.x < 0)
+        anchor.x = ksize.width / 2;
+    if (anchor.y < 0)
+        anchor.y = ksize.height / 2;
 
-    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); ++t)
+    const Size wsz = isolated ? roi.size() : parent.size();
+    const Point ofs = isolated ? Point(0, 0) : roi.tl();
+    const Mat src = isolated ? parent(roi) : parent;
+
+    if (baseBorder != BORDER_CONSTANT && normalize)
     {
-        const int type = types[t];
-        Mat isolated(roi.size(), type);
-        theRNG().fill(isolated, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
-
-        Mat parentLow(parentSize, type, Scalar::all(0));
-        Mat parentHigh(parentSize, type, Scalar::all(200));
-        isolated.copyTo(parentLow(roi));
-        isolated.copyTo(parentHigh(roi));
-
-        for (size_t b = 0; b < sizeof(borders) / sizeof(borders[0]); ++b)
-        {
-            const int borderIso = borders[b] | BORDER_ISOLATED;
-            Mat dstIso, dstLow, dstHigh;
-            ASSERT_NO_THROW(sqrBoxFilter(isolated, dstIso, -1, Size(5, 5), Point(-1, -1), true, borderIso));
-            ASSERT_NO_THROW(sqrBoxFilter(parentLow(roi), dstLow, -1, Size(5, 5), Point(-1, -1), true, borderIso));
-            ASSERT_NO_THROW(sqrBoxFilter(parentHigh(roi), dstHigh, -1, Size(5, 5), Point(-1, -1), true, borderIso));
-
-            EXPECT_LE(cvtest::norm(dstIso, dstLow, NORM_INF), 1e-5);
-            EXPECT_LE(cvtest::norm(dstIso, dstHigh, NORM_INF), 1e-5);
-        }
-
-        // Without BORDER_ISOLATED, parent context around the ROI still contributes.
-        Mat dstNonIsoLow, dstNonIsoHigh;
-        sqrBoxFilter(parentLow(roi), dstNonIsoLow, -1, Size(5, 5), Point(-1, -1), true, BORDER_REFLECT_101);
-        sqrBoxFilter(parentHigh(roi), dstNonIsoHigh, -1, Size(5, 5), Point(-1, -1), true, BORDER_REFLECT_101);
-        EXPECT_GT(cvtest::norm(dstNonIsoLow, dstNonIsoHigh, NORM_INF), 1.0);
+        if (wsz.height == 1)
+            ksize.height = 1;
+        if (wsz.width == 1)
+            ksize.width = 1;
     }
 
-    // 1-row ROI with BORDER_ISOLATED matches standalone 1-row image
-    {
-        Mat rowIso(1, 16, CV_32FC1);
-        theRNG().fill(rowIso, RNG::UNIFORM, Scalar::all(1), Scalar::all(50));
-        Mat parent(10, 24, CV_32FC1, Scalar::all(250));
-        const Rect rowRoi(4, 5, 16, 1);
-        rowIso.copyTo(parent(rowRoi));
+    Mat src64;
+    src.convertTo(src64, CV_64F);
+    Mat expected(roi.size(), CV_MAKETYPE(CV_64F, cn));
+    const double scale = normalize ? 1.0 / (ksize.width * ksize.height) : 1.0;
 
-        Mat dstStandalone, dstRoi;
-        ASSERT_NO_THROW(sqrBoxFilter(rowIso, dstStandalone, -1, Size(5, 5), Point(-1, -1), true, BORDER_DEFAULT | BORDER_ISOLATED));
-        ASSERT_NO_THROW(sqrBoxFilter(parent(rowRoi), dstRoi, -1, Size(5, 5), Point(-1, -1), true, BORDER_DEFAULT | BORDER_ISOLATED));
-        EXPECT_LE(cvtest::norm(dstStandalone, dstRoi, NORM_INF), 1e-5);
+    for (int y = 0; y < roi.height; ++y)
+    for (int x = 0; x < roi.width; ++x)
+    for (int c = 0; c < cn; ++c)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < ksize.height; ++i)
+        {
+            const int py = borderInterpolate(ofs.y + y - anchor.y + i, wsz.height, baseBorder);
+            if (py < 0)
+                continue;
+            const double* row = src64.ptr<double>(py);
+            for (int j = 0; j < ksize.width; ++j)
+            {
+                const int px = borderInterpolate(ofs.x + x - anchor.x + j, wsz.width, baseBorder);
+                if (px >= 0)
+                {
+                    const double v = row[px * cn + c];
+                    sum += v * v;
+                }
+            }
+        }
+        expected.ptr<double>(y)[x * cn + c] = sum * scale;
+    }
+    return expected;
+}
+
+typedef testing::TestWithParam<tuple<int, int, bool> > Imgproc_SqrBoxFilter_BorderIsolated;
+
+TEST_P(Imgproc_SqrBoxFilter_BorderIsolated, accuracy)
+{
+    const int type = get<0>(GetParam());
+    const int baseBorder = get<1>(GetParam());
+    const bool isolated = get<2>(GetParam());
+    const int border = isolated ? (baseBorder | BORDER_ISOLATED) : baseBorder;
+    const double tol = CV_MAT_DEPTH(type) < CV_32F ? 1e-2 : 1e-5;
+    const Size ksize(5, 5);
+    const Point anchor(-1, -1);
+
+    Mat parent(32, 32, type);
+    RNG(42).fill(parent, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
+
+    const Rect rois[] = {
+        Rect(8, 8, 16, 16),
+        Rect(4, 5, 16, 1), // 1-row ROI: tests wsz.height == 1 clamp only when isolated
+        Rect(5, 4, 1, 16), // 1-col ROI: tests wsz.width == 1 clamp only when isolated
+    };
+
+    for (const Rect& roi : rois)
+    {
+        SCOPED_TRACE(testing::Message() << "roi=" << roi << " isolated=" << isolated);
+        Mat dst;
+        ASSERT_NO_THROW(sqrBoxFilter(parent(roi), dst, -1, ksize, anchor, true, border));
+
+        Mat dst64;
+        dst.convertTo(dst64, CV_64F);
+        Mat expected = calcSqrBoxFilterRef(parent, roi, ksize, anchor, true, baseBorder, isolated);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
     }
 }
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_SqrBoxFilter_BorderIsolated, testing::Combine(
+    testing::Values(CV_8UC1, CV_32FC3),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101),
+    testing::Bool()));
 
 
 }} // namespace
