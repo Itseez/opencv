@@ -91,7 +91,8 @@ in-place using OpenCV functions. See cv::Mat::Mat() for more details.
 The FFmpeg library
 ------------------
 
-OpenCV can use the FFmpeg library (http://ffmpeg.org/) as backend to record, convert and stream audio and video.
+OpenCV can use the FFmpeg library (http://ffmpeg.org/) as backend to read and write video.
+The FFmpeg backend does not support audio; see @ref videoio for the backends that can read audio.
 FFmpeg is a complete, cross-reference solution. If you enable FFmpeg while configuring OpenCV then
 CMake will download and install the binaries in `OPENCV_SOURCE_CODE/3rdparty/ffmpeg/`. To use
 FFmpeg at runtime, you must deploy the FFmpeg binaries with your application.

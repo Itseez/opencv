@@ -61,7 +61,8 @@
   parameters are passed.
 
   Audio is enabled with open parameters: cv::CAP_PROP_AUDIO_STREAM selects the audio stream
-  (default -1, i.e. disabled), cv::CAP_PROP_VIDEO_STREAM = -1 reads audio only, and
+  (default -1, i.e. disabled; the GStreamer backend supports only stream 0 and fails to open
+  for any other stream), cv::CAP_PROP_VIDEO_STREAM = -1 reads audio only, and
   cv::CAP_PROP_AUDIO_DATA_DEPTH and cv::CAP_PROP_AUDIO_SAMPLES_PER_SECOND choose the sample format
   and rate. After each cv::VideoCapture::grab(), the samples of audio channel `i` are fetched with
   cv::VideoCapture::retrieve() using index `CAP_PROP_AUDIO_BASE_INDEX + i`:
