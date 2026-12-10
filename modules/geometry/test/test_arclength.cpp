@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include <limits>
 
 namespace opencv_test { namespace {
 
@@ -101,6 +102,25 @@ TEST(Geometry_EmptyContour, area_and_length)
     vector<Point2d> emptyd;
     EXPECT_THROW(cv::contourArea(emptyd), cv::Exception);
     EXPECT_THROW(cv::arcLength(emptyd, true), cv::Exception);
+}
+
+TEST(Geometry_ArcLength, large_float_coordinates)
+{
+    const float large = 1e20f;
+    const std::vector<Point2f> segment{Point2f(0, 0), Point2f(large, 0)};
+    EXPECT_DOUBLE_EQ(static_cast<double>(large), cv::arcLength(segment, false));
+
+    const float max = std::numeric_limits<float>::max();
+    const std::vector<Point2f> extreme{Point2f(-max, 0), Point2f(max, 0)};
+    EXPECT_DOUBLE_EQ(2.0 * max, cv::arcLength(extreme, false));
+    EXPECT_DOUBLE_EQ(4.0 * max, cv::arcLength(extreme, true));
+}
+
+TEST(Geometry_ArcLength, large_integer_coordinates)
+{
+    const int max = std::numeric_limits<int>::max();
+    const std::vector<Point> segment{Point(max - 1, 0), Point(max, 0)};
+    EXPECT_DOUBLE_EQ(1.0, cv::arcLength(segment, false));
 }
 
 INSTANTIATE_TEST_CASE_P(
