@@ -3874,6 +3874,9 @@ TEST_P(Test_ONNX_layers, Gelu)
     testONNXModels("gelu_value_float_swapped");
     testONNXModels("gelu_approximation_swapped");
     testONNXModels("gelu_approximation_not_gelu");
+    // A [1,1,1] constant broadcasts [2,3] to [1,2,3], so these must not be fused.
+    testONNXModels("gelu_rank3_constant");
+    testONNXModels("gelu_approximation_rank3_constant");
 }
 
 // Graphs shaped like a fusable subgraph but with a different constant must not be fused.

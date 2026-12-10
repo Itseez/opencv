@@ -300,10 +300,22 @@ static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int 
             if (attr.name() == "value")
                 return getMatFromTensor(attr.t(), false, onnx_net->basePath);
             if (attr.name() == "value_float")
-                return Mat(1, 1, CV_32F, Scalar(attr.f()));
+                return Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));  // a scalar, rank 0
         }
         return Mat();
     }
+}
+
+// Reads a one-element constant of rank 0 or 1 as float. A one-element tensor of higher
+// rank, e.g. [1,1,1], broadcasts the other operand to that rank, so a fused layer that
+// keeps the input shape would be wrong; such constants are rejected.
+static bool extractScalar(Mat m, float& value)
+{
+    if (m.total() != 1 || m.dims > 1)
+        return false;
+    m.convertTo(m, CV_32F);
+    value = m.at<float>(0);
+    return true;
 }
 
 // Reads a scalar constant operand of a binary node as float. `other_id` is the matched
@@ -311,12 +323,7 @@ static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int 
 static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id, float& value)
 {
     int input_id = Subgraph::getInputNodeId(net, net->getNode(node_id), 0) == other_id ? 1 : 0;
-    Mat m = extractConstant(net, node_id, input_id);
-    if (m.total() != 1)
-        return false;
-    m.convertTo(m, CV_32F);
-    value = m.at<float>(0);
-    return true;
+    return extractScalar(extractConstant(net, node_id, input_id), value);
 }
 
 // True if input `input_id` of node `node_id` is a scalar constant equal to `expected`.
@@ -814,12 +821,8 @@ public:
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
             float divisor, add_const, mul_const;
-            Mat div_mat = extractConstant(net, matchedNodesIds[div], 1);
-            if (div_mat.total() != 1)
-                return false;
-            div_mat.convertTo(div_mat, CV_32F);
-            divisor = div_mat.at<float>(0);
-            if (!extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
+            if (!extractScalar(extractConstant(net, matchedNodesIds[div], 1), divisor) ||
+                !extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
                 !extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul], mul_const))
                 return false;
 
