@@ -250,14 +250,14 @@ void getConvPoolPaddings(const std::vector<int>& inp, const std::vector<size_t>&
     {
         CV_Assert_N(kernel.size() == strides.size(), kernel.size() == inp.size(), kernel.size() == dilations.size());
         for (int i = 0; i < pads_begin.size(); i++) {
-            // A dilated kernel covers dilation * (kernel - 1) + 1 input values.
-            const size_t ksize = dilations[i] * (kernel[i] - 1) + 1;
-            // There are test cases with stride > kernel.
-            if (strides[i] <= ksize)
-            {
-                int pad = (ksize - 1 - (inp[i] - 1 + strides[i]) % strides[i]) / 2;
-                pads_begin[i] = pads_end[i] = pad;
-            }
+            // A dilated kernel covers dilation * (kernel - 1) + 1 input values. The total padding is what
+            // the SAME output size ceil(inp / stride) needs, which can be nonzero for a stride larger than
+            // the dilated kernel too.
+            const int ksize = (int)(dilations[i] * (kernel[i] - 1) + 1);
+            const int stride = (int)strides[i];
+            const int out = (inp[i] + stride - 1) / stride;
+            const int pad = std::max((out - 1) * stride + ksize - inp[i], 0) / 2;
+            pads_begin[i] = pads_end[i] = pad;
         }
     }
 }
