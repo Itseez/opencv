@@ -658,15 +658,18 @@ static bool computeUpdateRates(double learningRate, int nN, int& nShortUpdate, i
     if (!(log1mAlpha < 0.0))
         return false;
 
-    auto clampedDiv = [log1mAlpha](double num) -> int {
-        const double q = num / log1mAlpha;
-        return q >= (double)(INT_MAX - 2) ? INT_MAX - 2 : (int)q;
+    auto clampK = [](double k) -> int {
+        return k >= (double)(INT_MAX - 2) ? INT_MAX - 2 : (int)k;
     };
 
     //approximate exponential learning curve
-    const int Kshort = clampedDiv(std::log(0.7)) + 1;
-    const int Kmid = std::max(0, clampedDiv(std::log(0.4)) - Kshort) + 1;
-    const int Klong = std::max(0, clampedDiv(std::log(0.1)) - Kshort - Kmid) + 1;
+    const double dShort = std::log(0.7) / log1mAlpha + 1.0;
+    const double dMid = std::max(0.0, std::log(0.4) / log1mAlpha - dShort) + 1.0;
+    const double dLong = std::max(0.0, std::log(0.1) / log1mAlpha - dShort - dMid) + 1.0;
+
+    const int Kshort = clampK(dShort);
+    const int Kmid = clampK(dMid);
+    const int Klong = clampK(dLong);
 
     //refresh rates
     nShortUpdate = (Kshort / nN) + 1;
