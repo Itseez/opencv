@@ -8032,58 +8032,93 @@ Ptr<AgastFeatureDetector> AgastFeatureDetector::create( int threshold, bool nonm
     return makePtr<AgastFeatureDetector_Impl>(threshold, nonmaxSuppression, type);
 }
 
+namespace {
+
+typedef void (*AgastDetectFn)(InputArray, std::vector<KeyPoint>&, int);
+
+template<AgastFeatureDetector::DetectorType type>
+static void agastDetectAndScore(InputArray _img, std::vector<KeyPoint>& kpts, int threshold,
+                                AgastDetectFn detect, int ring)
+{
+    Mat img = _img.getMat();
+    const int nscan = img.rows - 2 * ring;
+    const int nthreads = getNumThreads();
+
+    const int kMinBandRows = 16;
+    const int64 kMinPixels = 128 * 128;
+    int nbands = 1;
+    if(nthreads > 1 && nscan >= 2 * kMinBandRows && (int64)nscan * img.cols >= kMinPixels)
+        nbands = std::min(nscan / kMinBandRows, nthreads * 4);
+
+    if(nbands > 1 && !img.isContinuous())
+        img = img.clone();
+
+    int pixel[16];
+    makeAgastOffsets(pixel, (int)img.step, type);
+
+    auto score = [&](std::vector<KeyPoint>& kp)
+    {
+        for(size_t i = 0; i < kp.size(); i++)
+            kp[i].response = (float)agast_cornerScore<type>
+                (img.ptr<uchar>((int)kp[i].pt.y) + (int)kp[i].pt.x, pixel, threshold);
+    };
+
+    if(nbands < 2)
+    {
+        detect(img, kpts, threshold);
+        score(kpts);
+        return;
+    }
+
+    std::vector<std::vector<KeyPoint> > bandKpts(nbands);
+    parallel_for_(Range(0, nbands), [&](const Range& range)
+    {
+        for(int b = range.start; b < range.end; b++)
+        {
+            const int r0 = ring + (int)((int64)nscan * b / nbands);
+            const int r1 = ring + (int)((int64)nscan * (b + 1) / nbands);
+            const int base = r0 - ring;
+            std::vector<KeyPoint>& kp = bandKpts[b];
+            detect(img.rowRange(base, r1 + ring), kp, threshold);
+            for(size_t i = 0; i < kp.size(); i++)
+                kp[i].pt.y += (float)base;
+            score(kp);
+        }
+    }, nbands);
+
+    size_t total = 0;
+    for(int b = 0; b < nbands; b++)
+        total += bandKpts[b].size();
+    kpts.clear();
+    kpts.reserve(total);
+    for(int b = 0; b < nbands; b++)
+        kpts.insert(kpts.end(), bandKpts[b].begin(), bandKpts[b].end());
+}
+
+} // anonymous namespace
+
 void AGAST(InputArray _img, std::vector<KeyPoint>& keypoints, int threshold, bool nonmax_suppression, AgastFeatureDetector::DetectorType type)
 {
     CV_INSTRUMENT_REGION();
 
     std::vector<KeyPoint> kpts;
 
-    // detect
     switch(type) {
       case AgastFeatureDetector::AGAST_5_8:
-        AGAST_5_8(_img, kpts, threshold);
+        agastDetectAndScore<AgastFeatureDetector::AGAST_5_8>(_img, kpts, threshold, AGAST_5_8, 1);
         break;
       case AgastFeatureDetector::AGAST_7_12d:
-        AGAST_7_12d(_img, kpts, threshold);
+        agastDetectAndScore<AgastFeatureDetector::AGAST_7_12d>(_img, kpts, threshold, AGAST_7_12d, 3);
         break;
       case AgastFeatureDetector::AGAST_7_12s:
-        AGAST_7_12s(_img, kpts, threshold);
+        agastDetectAndScore<AgastFeatureDetector::AGAST_7_12s>(_img, kpts, threshold, AGAST_7_12s, 2);
         break;
       case AgastFeatureDetector::OAST_9_16:
-        OAST_9_16(_img, kpts, threshold);
+        agastDetectAndScore<AgastFeatureDetector::OAST_9_16>(_img, kpts, threshold, OAST_9_16, 3);
         break;
       default:
         CV_Error_(Error::StsBadArg,
                   ("Unknown AgastFeatureDetector detector type: %d", static_cast<int>(type)));
-    }
-
-    cv::Mat img = _img.getMat();
-
-    // score
-    int pixel_[16];
-    makeAgastOffsets(pixel_, (int)img.step, type);
-
-    std::vector<KeyPoint>::iterator kpt;
-    for(kpt = kpts.begin(); kpt != kpts.end(); ++kpt)
-    {
-        switch(type) {
-          case AgastFeatureDetector::AGAST_5_8:
-            kpt->response = (float)agast_cornerScore<AgastFeatureDetector::AGAST_5_8>
-                (&img.at<uchar>((int)kpt->pt.y, (int)kpt->pt.x), pixel_, threshold);
-            break;
-          case AgastFeatureDetector::AGAST_7_12d:
-            kpt->response = (float)agast_cornerScore<AgastFeatureDetector::AGAST_7_12d>
-                (&img.at<uchar>((int)kpt->pt.y, (int)kpt->pt.x), pixel_, threshold);
-            break;
-          case AgastFeatureDetector::AGAST_7_12s:
-            kpt->response = (float)agast_cornerScore<AgastFeatureDetector::AGAST_7_12s>
-                (&img.at<uchar>((int)kpt->pt.y, (int)kpt->pt.x), pixel_, threshold);
-            break;
-          case AgastFeatureDetector::OAST_9_16:
-            kpt->response = (float)agast_cornerScore<AgastFeatureDetector::OAST_9_16>
-                (&img.at<uchar>((int)kpt->pt.y, (int)kpt->pt.x), pixel_, threshold);
-            break;
-        }
     }
 
     // suppression
