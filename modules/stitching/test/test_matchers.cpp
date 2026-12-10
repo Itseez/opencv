@@ -220,7 +220,6 @@ TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
     ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features2.descriptors.type());
 
     detail::BestOf2NearestMatcher matcher(false, 0.3f, 6, 6);
-    cv::setRNGSeed(12345);
     const auto initialRngState = cv::theRNG().state;
 
     detail::MatchesInfo expected;

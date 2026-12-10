@@ -90,7 +90,6 @@ PERF_TEST_P( match, bestOf2Nearest, TEST_DETECTORS)
 
     while(next())
     {
-        cvflann::seed_random(42);//for predictive FlannBasedMatcher
         startTimer();
         (*matcher)(features1, features2, pairwise_matches);
         stopTimer();
@@ -147,7 +146,6 @@ PERF_TEST_P( matchVector, bestOf2NearestVectorFeatures, testing::Combine(
     declare.time(200);
     while(next())
     {
-        cvflann::seed_random(42);//for predictive FlannBasedMatcher
         startTimer();
         (*matcher)(features, pairwise_matches);
         stopTimer();
@@ -204,7 +202,6 @@ PERF_TEST_P( match, affineBestOf2Nearest, TEST_DETECTORS)
 
     while(next())
     {
-        cvflann::seed_random(42);//for predictive FlannBasedMatcher
         startTimer();
         (*matcher)(features1, features2, pairwise_matches);
         stopTimer();
@@ -267,7 +264,6 @@ PERF_TEST_P( matchVector, affineBestOf2NearestVectorFeatures, testing::Combine(
     declare.time(200);
     while(next())
     {
-        cvflann::seed_random(42);//for predictive FlannBasedMatcher
         startTimer();
         (*matcher)(features, pairwise_matches);
         stopTimer();
