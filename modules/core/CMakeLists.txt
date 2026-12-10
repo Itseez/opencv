@@ -102,11 +102,19 @@ ocv_source_group("Include" DIRBASE "${CMAKE_CURRENT_LIST_DIR}/include" FILES ${c
 
 source_group("Src" FILES "${OPENCV_MODULE_opencv_core_BINARY_DIR}/version_string.inc")
 
-ocv_glob_module_sources(SOURCES "${OPENCV_MODULE_opencv_core_BINARY_DIR}/version_string.inc"
+set(extra_core_sources "${OPENCV_MODULE_opencv_core_BINARY_DIR}/version_string.inc")
+if(HAVE_HIP AND NOT HAVE_ACCEL_HIP_JIT)
+  # the HIP backend of the non-CPU HAL: the kernels are HIP, a translation unit per family; backend_hip.cpp is plain C++
+  file(GLOB accel_hip_sources "${CMAKE_CURRENT_LIST_DIR}/src/hip/*.hip")
+  list(APPEND extra_core_sources ${accel_hip_sources})
+endif()
+
+ocv_glob_module_sources(SOURCES ${extra_core_sources}
                         HEADERS ${core_parallel_hdrs} ${module_opencl_hdrs} ${lib_cuda_hdrs} ${lib_cuda_hdrs_detail})
 
 if(HAVE_ACCEL_CUDA_JIT)
   list(FILTER OPENCV_MODULE_${the_module}_SOURCES EXCLUDE REGEX "/src/cuda/accel_[^/]*\\.cu$")
+  set(OPENCV_MODULE_${the_module}_SOURCES "${OPENCV_MODULE_${the_module}_SOURCES}" CACHE INTERNAL "List of source files for ${the_module}")
 endif()
 
 ocv_module_include_directories(${the_module} ${ZLIB_INCLUDE_DIRS} ${OPENCL_INCLUDE_DIRS})
@@ -210,40 +218,37 @@ ocv_target_link_libraries(${the_module} PRIVATE
 )
 
 if(HAVE_HIP)
-  # the HIP backend of the non-CPU HAL: the kernels are HIP, a translation unit per family; backend_hip.cpp is plain C++
-  if(NOT HAVE_ACCEL_HIP_JIT)
-    file(GLOB accel_hip_sources "${CMAKE_CURRENT_LIST_DIR}/src/hip/*.hip")
-    target_sources(${the_module} PRIVATE ${accel_hip_sources})
-  endif()
   # the precompiled header would force-include precomp.hpp, and with it CUDA's runtime headers
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/accel/backend_hip.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/accel/jit_hip.cpp"
     PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
   ocv_target_link_libraries(${the_module} PRIVATE hip::host)
   # with the HIP language enabled, CMake treats ROCm's lib directory as implicit and leaves it out of RUNPATH
-  set_property(TARGET ${the_module} APPEND PROPERTY BUILD_RPATH "${hip_LIB_INSTALL_DIR}")
+  if(TARGET ${the_module} AND hip_LIB_INSTALL_DIR)
+    set_property(TARGET ${the_module} APPEND PROPERTY BUILD_RPATH "${hip_LIB_INSTALL_DIR}")
+  endif()
 endif()
 
 if(HAVE_ACCEL_CUDA_JIT)
-  target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_CUDA_JIT=1)
+  ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_CUDA_JIT=1)
   if(OPENCV_NVRTC_INCLUDE_DIR)
-    target_include_directories(${the_module} PRIVATE "${OPENCV_NVRTC_INCLUDE_DIR}")
-    target_compile_definitions(${the_module} PRIVATE HAVE_ACCEL_CUDA_RTC=1)
+    ocv_target_include_directories(${the_module} "${OPENCV_NVRTC_INCLUDE_DIR}")
+    ocv_target_compile_definitions(${the_module} PRIVATE HAVE_ACCEL_CUDA_RTC=1)
   endif()
   if(OPENCV_NVRTC_LIBRARY AND NOT WIN32)
-    target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_CUDA_RTC_PATH="${OPENCV_NVRTC_LIBRARY}")
+    ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_CUDA_RTC_PATH="${OPENCV_NVRTC_LIBRARY}")
   endif()
 endif()
 if(HAVE_HIP AND HAVE_ACCEL_HIP_JIT)
-  target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_JIT=1)
+  ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_JIT=1)
   if(OPENCV_HIPRTC_INCLUDE_DIR)
-    target_include_directories(${the_module} PRIVATE "${OPENCV_HIPRTC_INCLUDE_DIR}")
-    target_compile_definitions(${the_module} PRIVATE HAVE_ACCEL_HIP_RTC=1)
+    ocv_target_include_directories(${the_module} "${OPENCV_HIPRTC_INCLUDE_DIR}")
+    ocv_target_compile_definitions(${the_module} PRIVATE HAVE_ACCEL_HIP_RTC=1)
   endif()
   if(WIN32 AND OPENCV_HIPRTC_DLL)
-    target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_RTC_PATH="${OPENCV_HIPRTC_DLL}")
+    ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_RTC_PATH="${OPENCV_HIPRTC_DLL}")
   elseif(OPENCV_HIPRTC_LIBRARY AND NOT WIN32)
-    target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_RTC_PATH="${OPENCV_HIPRTC_LIBRARY}")
+    ocv_target_compile_definitions(${the_module} PRIVATE OPENCV_ACCEL_HIP_RTC_PATH="${OPENCV_HIPRTC_LIBRARY}")
   endif()
 endif()
 if(HAVE_ACCEL_CUDA_JIT OR (HAVE_HIP AND HAVE_ACCEL_HIP_JIT))
@@ -289,7 +294,7 @@ if(HAVE_ACCEL_CUDA_JIT OR (HAVE_HIP AND HAVE_ACCEL_HIP_JIT))
                                "${_accel_lists}    default: break;\n    }\n}\n}}}}}\n")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/accel_jit_sources.hpp" CONTENT "${_accel_embedded}")
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/accel_jit_kernels.hpp" CONTENT "${_accel_kernels}")
-  target_link_libraries(${the_module} PRIVATE ${CMAKE_DL_LIBS})
+  ocv_target_link_libraries(${the_module} PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 if(OPENCV_DISABLE_THREAD_SUPPORT)
