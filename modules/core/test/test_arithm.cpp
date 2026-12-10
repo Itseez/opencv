@@ -5840,4 +5840,79 @@ TEST(Core_ScaleAdd, bool_reports_its_own_name)
     EXPECT_EQ(std::string::npos, msg.find("addWeighted")) << msg;
 }
 
+TEST(Core_ExpLog, regression_31309)
+{
+    struct IPPStateGuard
+    {
+        bool prev;
+        IPPStateGuard() : prev(cv::ipp::useIPP()) {}
+        ~IPPStateGuard() { cv::ipp::setUseIPP(prev); }
+    } guard;
+
+    const int depths[] = { CV_32F, CV_64F };
+    const Size sizes[] = { Size(17, 13), Size(640, 480) };
+
+    for (int di = 0; di < 2; ++di)
+    {
+        const int depth = depths[di];
+        const double tol = (depth == CV_32F) ? 1e-4 : 1e-11;
+
+        for (int si = 0; si < 2; ++si)
+        {
+            const Size sz = sizes[si];
+            Mat storage(sz.height + 4, sz.width + 7, depth);
+            theRNG().fill(storage, RNG::UNIFORM, 0.5, 4.0);
+
+            const Mat mats[] = {
+                storage(Rect(0, 0, sz.width, sz.height)).clone(),
+                storage(Rect(3, 2, sz.width, sz.height))
+            };
+
+            for (int mi = 0; mi < 2; ++mi)
+            {
+                const Mat& src = mats[mi];
+                Mat dst(sz, depth);
+
+                const bool ippSeq[] = { true, false, true };
+                for (int pi = 0; pi < 3; ++pi)
+                {
+                    cv::ipp::setUseIPP(ippSeq[pi]);
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::exp(src, dst);
+                    double maxRelErrExp = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::exp(s);
+                            maxRelErrExp = std::max(maxRelErrExp, std::fabs(d - ref) / std::max(1.0, ref));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrExp, tol)
+                        << "exp depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::log(src, dst);
+                    double maxRelErrLog = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::log(s);
+                            maxRelErrLog = std::max(maxRelErrLog, std::fabs(d - ref) / std::max(1.0, std::fabs(ref)));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrLog, tol)
+                        << "log depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+                }
+            }
+        }
+    }
+}
+
 }} // namespace
