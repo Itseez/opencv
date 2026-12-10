@@ -50,7 +50,7 @@ Explanation
 
 -#  **Set header and namespaces**
     @code{.cpp}
-    #include <opencv2/mcc.hpp>
+    #include <opencv2/objdetect/mcc_checker_detector.hpp>
     using namespace std;
     using namespace cv;
     using namespace mcc;
@@ -69,14 +69,14 @@ Explanation
     This is just to create the object.
 -#  **Run the detector**
     @code{.cpp}
-    detector->process(image, chartType);
+    detector->setColorChartType(chartType);
+    detector->process(image, nc);
     @endcode
 
-    If the detector successfully detects atleast one chart, it return true otherwise it returns false. In the above given code we print a failure message if no chart were detected. Otherwise if it were successful, the list of colorcharts is stored inside the detector itself, we will see in the next step on how to extract it. By default it will detect atmost one chart, but you can tune the third parameter, nc(maximum number of charts), for detecting more charts.
+    `process()` returns `true` when it detects at least one chart. The `nc` argument sets the maximum number of charts to detect and defaults to 1.
 -#  **Get List of ColorCheckers**
     @code{.cpp}
-    std::vector<cv::Ptr<mcc::CChecker>> checkers;
-    detector->getListColorChecker(checkers);
+    std::vector<cv::Ptr<mcc::CChecker>> checkers = detector->getListColorChecker();
     @endcode
 
     All the colorcheckers that were detected are now stored in the 'checkers' vector.
@@ -86,3 +86,29 @@ Explanation
 
     detector->draw(checkers, image);
     @endcode
+
+Migrating Python code from OpenCV 4.x
+-----------
+
+Both examples use a BGR image named `image`.
+
+In OpenCV 4.x, `mcc` is part of `opencv_contrib`. Pass the chart type to `process()` and use `CCheckerDraw` to draw the detection.
+
+```python
+import cv2 as cv
+
+detector = cv.mcc.CCheckerDetector.create()
+if detector.process(image, cv.mcc.MCC24, 1):
+    cv.mcc.CCheckerDraw.create(detector.getBestColorChecker()).draw(image)
+```
+
+In OpenCV 5.x, `mcc` is part of `objdetect` and keeps the `cv.mcc` namespace in Python. Set the chart type on the detector before calling `process()`, then draw with the detector itself.
+
+```python
+import cv2 as cv
+
+detector = cv.mcc.CCheckerDetector.create()
+detector.setColorChartType(cv.mcc.MCC24)
+if detector.process(image, nc=1):
+    detector.draw(detector.getListColorChecker(), image)
+```

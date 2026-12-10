@@ -117,6 +117,26 @@ PERF_TEST_P(Size_MatType, Mat_CopyToWithMask,
     SANITY_CHECK(dst);
 }
 
+PERF_TEST_P(Size_MatType, Mat_SetToUniform,
+            testing::Combine(testing::Values(Size(8, 8), Size(456, 123), Size(1920, 1080)),
+                             testing::Values(CV_8UC1, CV_8UC3)))
+{
+    const Size size = get<0>(GetParam());
+    const int type = get<1>(GetParam());
+    const Scalar value = Scalar::all(27);
+    Mat dst(size, type, Scalar::all(0));
+
+    declare.out(dst);
+    TEST_CYCLE_MULTIRUN(10)
+    {
+        dst.setTo(value);
+    }
+
+    const Mat expected(size, type, value);
+    EXPECT_EQ(0, cv::norm(dst, expected, NORM_INF));
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P(Size_MatType, Mat_SetToWithMask,
             testing::Combine(testing::Values(TYPICAL_MAT_SIZES),
                              testing::Values(CV_8UC1, CV_8UC2, CV_8UC3, CV_8UC4, CV_16UC3, CV_16UC4, CV_32FC3, CV_32FC4))

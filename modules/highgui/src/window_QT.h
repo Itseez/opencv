@@ -356,9 +356,15 @@ public:
 protected:
     virtual void keyPressEvent(QKeyEvent* event) CV_OVERRIDE;
     virtual void closeEvent(QCloseEvent* event) CV_OVERRIDE;
+#ifdef HAVE_QT6
+    bool event(QEvent* event) CV_OVERRIDE;
+#endif
 
 private:
 
+#ifdef HAVE_QT6
+    QSize waylandAutosizeRetry;
+#endif
     int mode_display; //opengl or native
     ViewPort* myView;
 

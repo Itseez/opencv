@@ -22,89 +22,109 @@ TEST(Resize_Bitexact, Linear8U)
 {
     static const int64_t fixedOne = (1L << fixedShiftU8);
 
+    // Each source keeps the original ratio to its output; the 1024-wide ones keep fractional ratios
+    // whose phase period spans the width, and 1/256 needs the full size for a valid output.
     struct testmode
     {
         int type;
-        Size sz;
+        Size src, dst;
     } modes[] = {
-        { CV_8UC1, Size( 512, 768) }, //   1/2       1
-        { CV_8UC3, Size( 512, 768) },
-        { CV_8UC1, Size(1024, 384) }, //    1       1/2
-        { CV_8UC4, Size(1024, 384) },
-        { CV_8UC1, Size( 512, 384) }, //   1/2      1/2
-        { CV_8UC2, Size( 512, 384) },
-        { CV_8UC3, Size( 512, 384) },
-        { CV_8UC4, Size( 512, 384) },
-        { CV_8UC1, Size( 256, 192) }, //   1/4      1/4
-        { CV_8UC2, Size( 256, 192) },
-        { CV_8UC3, Size( 256, 192) },
-        { CV_8UC4, Size( 256, 192) },
-        { CV_8UC1, Size(   4,   3) }, //   1/256    1/256
-        { CV_8UC2, Size(   4,   3) },
-        { CV_8UC3, Size(   4,   3) },
-        { CV_8UC4, Size(   4,   3) },
-        { CV_8UC1, Size( 342, 384) }, //   1/3      1/2
-        { CV_8UC1, Size( 342, 256) }, //   1/3      1/3
-        { CV_8UC2, Size( 342, 256) },
-        { CV_8UC3, Size( 342, 256) },
-        { CV_8UC4, Size( 342, 256) },
-        { CV_8UC1, Size( 512, 256) }, //   1/2      1/3
-        { CV_8UC1, Size( 146, 110) }, //   1/7      1/7
-        { CV_8UC3, Size( 146, 110) },
-        { CV_8UC4, Size( 146, 110) },
-        { CV_8UC1, Size( 931, 698) }, //  10/11    10/11
-        { CV_8UC2, Size( 931, 698) },
-        { CV_8UC3, Size( 931, 698) },
-        { CV_8UC4, Size( 931, 698) },
-        { CV_8UC1, Size( 853, 640) }, //  10/12    10/12
-        { CV_8UC3, Size( 853, 640) },
-        { CV_8UC4, Size( 853, 640) },
-        { CV_8UC1, Size(1004, 753) }, // 251/256  251/256
-        { CV_8UC2, Size(1004, 753) },
-        { CV_8UC3, Size(1004, 753) },
-        { CV_8UC4, Size(1004, 753) },
-        { CV_8UC1, Size(2048,1536) }, //    2        2
-        { CV_8UC2, Size(2048,1536) },
-        { CV_8UC4, Size(2048,1536) },
-        { CV_8UC1, Size(3072,2304) }, //    3        3
-        { CV_8UC3, Size(3072,2304) },
-        { CV_8UC1, Size(7168,5376) }  //    7        7
+        { CV_8UC1, Size( 256, 192), Size( 128, 192) }, //   1/2       1
+        { CV_8UC3, Size( 256, 192), Size( 128, 192) },
+        { CV_8UC1, Size( 256, 192), Size( 256,  96) }, //    1       1/2
+        { CV_8UC4, Size( 256, 192), Size( 256,  96) },
+        { CV_8UC1, Size( 256, 192), Size( 128,  96) }, //   1/2      1/2
+        { CV_8UC2, Size( 256, 192), Size( 128,  96) },
+        { CV_8UC3, Size( 256, 192), Size( 128,  96) },
+        { CV_8UC4, Size( 256, 192), Size( 128,  96) },
+        { CV_8UC1, Size( 256, 192), Size(  64,  48) }, //   1/4      1/4
+        { CV_8UC2, Size( 256, 192), Size(  64,  48) },
+        { CV_8UC3, Size( 256, 192), Size(  64,  48) },
+        { CV_8UC4, Size( 256, 192), Size(  64,  48) },
+        { CV_8UC1, Size(1024, 768), Size(   4,   3) }, //   1/256    1/256
+        { CV_8UC2, Size(1024, 768), Size(   4,   3) },
+        { CV_8UC3, Size(1024, 768), Size(   4,   3) },
+        { CV_8UC4, Size(1024, 768), Size(   4,   3) },
+        { CV_8UC1, Size( 512, 384), Size( 171, 192) }, // 171/512    1/2
+        { CV_8UC1, Size( 512, 384), Size( 171, 128) }, // 171/512    1/3
+        { CV_8UC2, Size( 512, 384), Size( 171, 128) },
+        { CV_8UC3, Size( 512, 384), Size( 171, 128) },
+        { CV_8UC4, Size( 512, 384), Size( 171, 128) },
+        { CV_8UC1, Size( 512, 384), Size( 256, 128) }, //   1/2      1/3
+        { CV_8UC1, Size( 512, 384), Size(  73,  55) }, //  73/512   55/384
+        { CV_8UC3, Size( 512, 384), Size(  73,  55) },
+        { CV_8UC4, Size( 512, 384), Size(  73,  55) },
+        { CV_8UC1, Size(1024, 384), Size( 931, 349) }, // 931/1024 349/384
+        { CV_8UC2, Size(1024, 384), Size( 931, 349) },
+        { CV_8UC3, Size(1024, 384), Size( 931, 349) },
+        { CV_8UC4, Size(1024, 384), Size( 931, 349) },
+        { CV_8UC1, Size(1024, 384), Size( 853, 320) }, // 853/1024   5/6
+        { CV_8UC3, Size(1024, 384), Size( 853, 320) },
+        { CV_8UC4, Size(1024, 384), Size( 853, 320) },
+        { CV_8UC1, Size( 512, 256), Size( 502, 251) }, // 251/256  251/256
+        { CV_8UC2, Size( 512, 256), Size( 502, 251) },
+        { CV_8UC3, Size( 512, 256), Size( 502, 251) },
+        { CV_8UC4, Size( 512, 256), Size( 502, 251) },
+        { CV_8UC1, Size( 256, 192), Size( 512, 384) }, //    2        2
+        { CV_8UC2, Size( 256, 192), Size( 512, 384) },
+        { CV_8UC4, Size( 256, 192), Size( 512, 384) },
+        { CV_8UC1, Size( 256, 192), Size( 768, 576) }, //    3        3
+        { CV_8UC3, Size( 256, 192), Size( 768, 576) },
+        { CV_8UC1, Size( 128,  96), Size( 896, 672) }  //    7        7
     };
 
+    std::map<std::pair<int, std::pair<int, int> >, Mat> sources; // keyed by channels and size
     for (int modeind = 0, _modecnt = sizeof(modes) / sizeof(modes[0]); modeind < _modecnt; ++modeind)
         {
             int type = modes[modeind].type, depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
-            int dcols = modes[modeind].sz.width, drows = modes[modeind].sz.height;
-            int cols = 1024, rows = 768;
+            int dcols = modes[modeind].dst.width, drows = modes[modeind].dst.height;
+            int cols = modes[modeind].src.width, rows = modes[modeind].src.height;
+            // Pattern blocks scale with the source; at 1024x768 they are the original 128 pixels.
+            const int bx = cols / 8, by = rows / 6;
 
             double inv_scale_x = (double)dcols / cols;
             double inv_scale_y = (double)drows / rows;
             softdouble scale_x = softdouble::one() / softdouble(inv_scale_x);
             softdouble scale_y = softdouble::one() / softdouble(inv_scale_y);
 
-            Mat src(rows, cols, type), refdst(drows, dcols, type), dst;
-            RNG rnd(0x123456789abcdefULL);
-            for (int j = 0; j < rows; j++)
+            Mat refdst(drows, dcols, type), dst;
+            Mat& src = sources[std::make_pair(cn, std::make_pair(cols, rows))];
+            if (src.empty())
             {
-                uint8_t* line = src.ptr(j);
-                for (int i = 0; i < cols; i++)
-                    for (int c = 0; c < cn; c++)
-                    {
-                        double val = j < rows / 2 ? ( i < cols / 2 ? ((sin((i + 1)*CV_PI / 256.)*sin((j + 1)*CV_PI / 256.)*sin((cn + 4)*CV_PI / 8.) + 1.)*128.)                         :
-                                                                     (((i / 128 + j / 128) % 2) * 250 + (j / 128) % 2)                                                                ) :
-                                                    ( i < cols / 2 ? ((i / 128) * (85 - j / 256 * 40) * ((j / 128) % 2) + (7 - i / 128) * (85 - j / 256 * 40) * ((j / 128 + 1) % 2))    :
-                                                                     ((uchar)rnd)                                                                                                     ) ;
-                        if (depth == CV_8U)
-                            line[i*cn + c] = (uint8_t)val;
-                        else if (depth == CV_16U)
-                            ((uint16_t*)line)[i*cn + c] = (uint16_t)val;
-                        else if (depth == CV_16S)
-                            ((int16_t*)line)[i*cn + c] = (int16_t)val;
-                        else if (depth == CV_32S)
-                            ((int32_t*)line)[i*cn + c] = (int32_t)val;
-                        else
-                            CV_Assert(0);
-                    }
+                src.create(rows, cols, type);
+                RNG rnd(0x123456789abcdefULL);
+                for (int j = 0; j < rows; j++)
+                {
+                    uint8_t* line = src.ptr(j);
+                    for (int i = 0; i < cols; i++)
+                        for (int c = 0; c < cn; c++)
+                        {
+                            double val = j < rows / 2 ? ( i < cols / 2 ? ((sin((i + 1)*CV_PI / (2*bx))*sin((j + 1)*CV_PI / (2*by))*sin((cn + 4)*CV_PI / 8.) + 1.)*128.) :
+                                                                         (((i / bx + j / by) % 2) * 250 + (j / by) % 2)                                                         ) :
+                                                        ( i < cols / 2 ? ((i / bx) * (85 - j / (2*by) * 40) * ((j / by) % 2) + (7 - i / bx) * (85 - j / (2*by) * 40) * ((j / by + 1) % 2)) :
+                                                                         ((uchar)rnd)                                                                                           ) ;
+                            if (depth == CV_8U)
+                                line[i*cn + c] = (uint8_t)val;
+                            else if (depth == CV_16U)
+                                ((uint16_t*)line)[i*cn + c] = (uint16_t)val;
+                            else if (depth == CV_16S)
+                                ((int16_t*)line)[i*cn + c] = (int16_t)val;
+                            else if (depth == CV_32S)
+                                ((int32_t*)line)[i*cn + c] = (int32_t)val;
+                            else
+                                CV_Assert(0);
+                        }
+                }
+            }
+
+            std::vector<int> xofs(dcols);
+            std::vector<int64_t> xc0(dcols), xc1(dcols);
+            for (int i = 0; i < dcols; i++)
+            {
+                softdouble src_col_flt = scale_x*(softdouble(i) + softdouble(0.5)) - softdouble(0.5);
+                xofs[i] = cvFloor(src_col_flt);
+                xc1[i] = cvRound64((src_col_flt - softdouble(xofs[i]))*softdouble(fixedOne));
+                xc0[i] = fixedOne - xc1[i];
             }
 
             for (int j = 0; j < drows; j++)
@@ -116,10 +136,8 @@ TEST(Resize_Bitexact, Linear8U)
 
                 for (int i = 0; i < dcols; i++)
                 {
-                    softdouble src_col_flt = scale_x*(softdouble(i) + softdouble(0.5)) - softdouble(0.5);
-                    int src_col = cvFloor(src_col_flt);
-                    int64_t xcoeff1 = cvRound64((src_col_flt - softdouble(src_col))*softdouble(fixedOne));
-                    int64_t xcoeff0 = fixedOne - xcoeff1;
+                    int src_col = xofs[i];
+                    int64_t xcoeff1 = xc1[i], xcoeff0 = xc0[i];
 
                     uint8_t* dst_pt = refdst.ptr(j, i);
                     uint8_t* src_pt00 = src.ptr( src_row      < 0 ? 0 :  src_row      >= rows ? rows - 1 :  src_row     ,
@@ -150,6 +168,38 @@ TEST(Resize_Bitexact, Linear8U)
             EXPECT_GE(0, cvtest::norm(refdst, dst, cv::NORM_L1))
                 << "Resize " << cn << "-chan mat from " << cols << "x" << rows << " to " << dcols << "x" << drows << " failed with max diff " << cvtest::norm(refdst, dst, cv::NORM_INF);
         }
+}
+
+// At 2x, INTER_LINEAR_EXACT averages 2x2 blocks bit-exactly for every depth and channel count.
+TEST(Resize_Bitexact, LinearExactHalving)
+{
+    for (int depth : { CV_8U, CV_8S, CV_16U, CV_16S, CV_32S })
+        for (int cn : { 1, 2, 3, 4, 5 })
+            for (const Size& ssize : { Size(36, 10), Size(35, 11) })
+            {
+                Mat src(ssize, CV_MAKETYPE(depth, cn)), dst;
+                RNG rng(depth*16 + cn);
+                const double lo = depth == CV_8U || depth == CV_16U ? 0 : depth == CV_8S ? -128 : depth == CV_16S ? -32768 : -1e9;
+                const double hi = depth == CV_8U ? 256 : depth == CV_8S ? 128 : depth == CV_16U ? 65536 : depth == CV_16S ? 32768 : 1e9;
+                rng.fill(src, RNG::UNIFORM, lo, hi);
+                resize(src, dst, Size(), 0.5, 0.5, INTER_LINEAR_EXACT);
+                ASSERT_EQ(Size(cvRound(ssize.width*0.5), cvRound(ssize.height*0.5)), dst.size());
+
+                Mat s32, d32;
+                src.convertTo(s32, CV_32S);
+                dst.convertTo(d32, CV_32S);
+                for (int y = 0; y < dst.rows; y++)
+                    for (int x = 0; x < dst.cols; x++)
+                        for (int c = 0; c < cn; c++)
+                        {
+                            const int x0 = 2*x, x1 = std::min(2*x + 1, ssize.width - 1);
+                            const int y0 = 2*y, y1 = std::min(2*y + 1, ssize.height - 1);
+                            const int64 sum = (int64)s32.ptr<int>(y0)[x0*cn + c] + s32.ptr<int>(y0)[x1*cn + c] +
+                                              s32.ptr<int>(y1)[x0*cn + c] + s32.ptr<int>(y1)[x1*cn + c];
+                            ASSERT_EQ((sum + 2) >> 2, d32.ptr<int>(y)[x*cn + c])
+                                << typeToString(src.type()) << " " << ssize << " at (" << y << ", " << x << ") channel " << c;
+                        }
+            }
 }
 
 PARAM_TEST_CASE(Resize_Bitexact, int)

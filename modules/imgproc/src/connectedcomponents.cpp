@@ -158,6 +158,7 @@ namespace cv{
                     row[CC_STAT_WIDTH] = 0;
                     row[CC_STAT_HEIGHT] = 0;
                     row[CC_STAT_LEFT] = -1;
+                    row[CC_STAT_TOP] = -1;
                     centroid[0] = std::numeric_limits<double>::quiet_NaN();
                     centroid[1] = std::numeric_limits<double>::quiet_NaN();
                 }

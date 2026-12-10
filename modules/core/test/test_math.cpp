@@ -1947,6 +1947,39 @@ TEST(Core_SolveCubic, regression_27748)
     }
 }
 
+TEST(Core_SolveCubic, regression_30790)
+{
+    {
+        const std::vector<double> coeffs{1., -2., -15., 36.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -4., 1e-8);
+        EXPECT_NEAR(roots[1], 3., 1e-8);
+    }
+
+    {
+        const std::vector<double> coeffs{1., 13., 56., 80.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -5., 1e-8);
+        EXPECT_NEAR(roots[1], -4., 1e-8);
+    }
+
+    {
+        const std::vector<double> coeffs{2., -4., -30., 72.};
+        std::vector<double> roots;
+        const auto num_roots = solveCubic(coeffs, roots);
+
+        EXPECT_EQ(num_roots, 2);
+        EXPECT_NEAR(roots[0], -4., 1e-8);
+        EXPECT_NEAR(roots[1], 3., 1e-8);
+    }
+}
+
 TEST(Core_SolvePoly, regression_5599)
 {
     // x^4 - x^2 = 0, roots: 1, -1, 0, 0
@@ -2495,6 +2528,56 @@ TEST(Core_Invert, small)
 TEST(Core_CrossProduct, accuracy) { Core_CrossProductTest test; test.safe_run(); }
 TEST(Core_Determinant, accuracy) { Core_DetTest test; test.safe_run(); }
 TEST(Core_DotProduct, accuracy) { Core_DotProductTest test; test.safe_run(); }
+
+typedef testing::TestWithParam<int> Core_DotProduct_NewTypes;
+
+TEST_P(Core_DotProduct_NewTypes, accuracy)
+{
+    const int depth = GetParam();
+    // small integers: every depth stores them exactly, so the dot product is exact
+    Mat a32s(17, 41, CV_32SC2), b32s(17, 41, CV_32SC2);
+    randu(a32s, -8, 9);
+    randu(b32s, -8, 9);
+    Mat a, b;
+    a32s.convertTo(a, depth);
+    b32s.convertTo(b, depth);
+
+    // reference: the same values in CV_64F (negative values become 0 for the unsigned depths,
+    // non-zero values become 1 for CV_Bool)
+    Mat a64f, b64f;
+    a.convertTo(a64f, CV_64F);
+    b.convertTo(b64f, CV_64F);
+
+    EXPECT_EQ(a64f.dot(b64f), a.dot(b));
+    // a non-continuous ROI is processed plane by plane
+    const Rect roi(3, 2, 30, 11);
+    EXPECT_EQ(a64f(roi).dot(b64f(roi)), a(roi).dot(b(roi)));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_DotProduct_NewTypes,
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_32U, CV_64U, CV_64S, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
+TEST(Core_DotProduct, bool_nonzero_bytes)
+{
+    // any non-zero byte is true, so 2 and 255 count as 1 (dotProd_8u would give 1027)
+    uchar a[] = { 2, 255, 0, 1, 7 };
+    uchar b[] = { 255, 2, 3, 0, 1 };
+    Mat ma = Mat(1, 5, CV_8U, a).reinterpret(CV_Bool);
+    Mat mb = Mat(1, 5, CV_8U, b).reinterpret(CV_Bool);
+    EXPECT_EQ(3., ma.dot(mb));
+
+    // long enough for the SIMD path and several 255-step blocks, with bytes 2 and 255
+    Mat la(1, 10007, CV_8U), lb(1, 10007, CV_8U);
+    int expected = 0;
+    for (int i = 0; i < la.cols; i++)
+    {
+        la.at<uchar>(i) = (uchar)(i % 97 == 0 ? 0 : 255);
+        lb.at<uchar>(i) = (uchar)(i % 89 == 0 ? 0 : 2);
+        expected += (i % 97 != 0) && (i % 89 != 0);
+    }
+    EXPECT_EQ((double)expected, la.reinterpret(CV_Bool).dot(lb.reinterpret(CV_Bool)));
+}
+
 TEST(Core_GEMM, accuracy) { Core_GEMMTest test; test.safe_run(); }
 
 TEST(Core_GEMM, inplace_complex)
@@ -2592,6 +2675,56 @@ TEST_P(Core_PowZero, fills_all_channels)
 INSTANTIATE_TEST_CASE_P(/**/, Core_PowZero, testing::Values(1, 4, 5, 9));
 TEST(Core_SolveLinearSystem, accuracy) { Core_SolveTest test; test.safe_run(); }
 TEST(Core_Trace, accuracy) { Core_TraceTest test; test.safe_run(); }
+
+TEST(Core_Trace, non_2d_assert)
+{
+    // 1D matrices must throw an assertion error
+    {
+        std::vector<uchar> v = {10, 20, 30};
+        Mat m(v);
+        EXPECT_THROW(cv::trace(m), cv::Exception);
+    }
+    {
+        std::vector<float> v = {3.5f, 1.0f};
+        Mat m(v);
+        EXPECT_THROW(cv::trace(m), cv::Exception);
+    }
+    {
+        int sz[] = {4};
+        Mat m(1, sz, CV_32SC1);
+        EXPECT_THROW(cv::trace(m), cv::Exception);
+    }
+
+    // 0D matrices must throw an assertion error
+    {
+        int val = 42;
+        Mat m(0, (const int*)nullptr, CV_32S, &val);
+        EXPECT_THROW(cv::trace(m), cv::Exception);
+    }
+}
+
+TEST(Core_SetIdentity, non_2d_assert)
+{
+    // 1D matrices must throw an assertion error
+    {
+        int sz[] = {4};
+        Mat m(1, sz, CV_8UC1);
+        EXPECT_THROW(cv::setIdentity(m, Scalar(5)), cv::Exception);
+    }
+    {
+        int sz[] = {3};
+        Mat m(1, sz, CV_32FC1);
+        EXPECT_THROW(cv::setIdentity(m, Scalar(1.5f)), cv::Exception);
+    }
+
+    // 0D matrices must throw an assertion error
+    {
+        int val = 0;
+        Mat m(0, (const int*)nullptr, CV_32S, &val);
+        EXPECT_THROW(cv::setIdentity(m, Scalar(17)), cv::Exception);
+    }
+}
+
 TEST(Core_SolvePoly, accuracy) { Core_SolvePolyTest test; test.safe_run(); }
 TEST(Core_Phase, accuracy32f) { Core_PhaseTest test(CV_32FC1); test.safe_run(); }
 TEST(Core_Phase, accuracy64f) { Core_PhaseTest test(CV_64FC1); test.safe_run(); }

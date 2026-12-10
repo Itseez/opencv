@@ -39,7 +39,7 @@ public:
     // err > 0
     float getError(float err) const override
     {
-        return exp(minvScale * err);
+        return std::exp(minvScale * err);
     }
 };
 #endif
@@ -85,7 +85,7 @@ static double computeReprojectionMSE(const Mat &obj_points_, const Mat &img_poin
     if (img_points.rows != tmpImagePoints.rows)
         img_points = img_points.t();
     subtract (tmpImagePoints, img_points, tmpImagePoints);
-    return norm(tmpImagePoints, NORM_L2SQR) / tmpImagePoints.rows;
+    return norm(tmpImagePoints, NORM_L2SQR) / tmpImagePoints.total();
 }
 
 static bool maximumSpanningTree (int NUM_CAMERAS, int NUM_FRAMES, const std::vector<std::vector<bool>> &detection_mask,
@@ -233,7 +233,7 @@ static void thresholdPatternCameraAngles (int NUM_PATTERN_PTS, double THR_PATTER
                             pattern1 = p1;
                             pattern2 = p2;
                             pattern3 = p3;
-                            norm_normal = sqrt(norm_normal);
+                            norm_normal = std::sqrt(norm_normal);
                             break;
                         }
                     }
@@ -255,7 +255,7 @@ static void thresholdPatternCameraAngles (int NUM_PATTERN_PTS, double THR_PATTER
             Rodrigues(rvecs_all[c][f], R);
             opt_axes[c][f] = Vec3d(Mat(R.row(2)));
             const double angle = acos(opt_axes[c][f].dot(pattern_normal));
-            is_valid_angle2pattern[c][f] = min(M_PI-angle, angle) < THR_PATTERN_CAMERA_ANGLES;
+            is_valid_angle2pattern[c][f] = std::min(M_PI-angle, angle) < THR_PATTERN_CAMERA_ANGLES;
         }
     }
 }
@@ -634,7 +634,9 @@ double calibrateMultiview(
     const Mat obj_pts_0 = objPoints.getMat(0);
     CV_Assert((obj_pts_0.type() == CV_32F && (obj_pts_0.rows == 3 || obj_pts_0.cols == 3)) ||
               (obj_pts_0.type() == CV_32FC3 && (obj_pts_0.rows == 1 || obj_pts_0.cols == 1)));
-    const bool obj_points_in_rows = obj_pts_0.cols == 3;
+    const bool obj_points_in_rows = obj_pts_0.channels() == 3
+        ? obj_pts_0.cols == 1
+        : obj_pts_0.cols == 3;
     const int NUM_CAMERAS = (int)detection_mask_.rows, NUM_FRAMES = (int)detection_mask_.cols;
     CV_Assert((NUM_CAMERAS > 1) && (NUM_FRAMES > 0));
     const int NUM_PATTERN_PTS = obj_points_in_rows ? obj_pts_0.rows : obj_pts_0.cols;
@@ -728,7 +730,7 @@ double calibrateMultiview(
                     for (int f = 0; f < (int) obj_points_.size(); f++) {
                         double err2 = multiview::computeReprojectionMSE(obj_points_[f],
                             img_points_[f], K, dist, rvecs.row(f), tvecs.row(f), noArray(), noArray(), cv::CALIB_MODEL_FISHEYE);
-                        errors_per_view[f] = sqrt(err2);
+                        errors_per_view[f] = std::sqrt(err2);
                     }
                 } else {
                     repr_err = calibrateCamera(obj_points_, img_points_, imageSize[camera], K, dist,
@@ -957,9 +959,10 @@ double calibrateMultiview(
             if (detection_mask_mat[c][f]) {
                 const Mat rvec0 = rvecs_mat_vec ? rvecs0.getMat(f) : rvecs0_.row(f).t();
                 const Mat tvec0 = tvecs_mat_vec ? tvecs0.getMat(f) : tvecs0_.row(f).t();
-                const double err2 = multiview::computeReprojectionMSE(objPoints.getMat(f), imagePoints[c][f], Ks_vec[c],
+                const double err2 = multiview::computeReprojectionMSE(objPoints_norm[f] * scale_3d_pts,
+                        imagePoints[c][f], Ks_vec[c],
                         distortions_vec[c], rvec0, tvec0, rvec, tvec, models_mat.at<uchar>(c));
-                (*errs_ptr++) = sqrt(err2);
+                (*errs_ptr++) = std::sqrt(err2);
                 sum_errors += err2;
                 cnt_errors += 1;
             } else (*errs_ptr++) = -1.0;
@@ -970,7 +973,7 @@ double calibrateMultiview(
         errs.copyTo(perFrameErrors);
     }
 
-    return sqrt(sum_errors / cnt_errors);
+    return std::sqrt(sum_errors / cnt_errors);
 }
 
 double calibrateMultiview(

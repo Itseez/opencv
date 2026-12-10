@@ -832,7 +832,7 @@ def _inline_coll_graphs_on_finish(app, exception):
     for _api in ("main_modules", "extra_modules"):
         _inline_collaboration_svgs(out / _api, out / "_images")
         _strip_breathe_class_clutter(out / _api)
-        _linkify_code_blocks(out)
+    _linkify_code_blocks(out)
     _linkify_inline_code(out)
     _localize_doxygen_links(out)
     _drop_moved_stub_search_entries()

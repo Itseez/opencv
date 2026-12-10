@@ -168,3 +168,5 @@ if(HAVE_CUDA)
   ocv_apply_cuda_stub_workaround("${CUDA_cuda_driver_LIBRARY}")
   ocv_check_cuda_delayed_load("${cuda_toolkit_root_dir}")
 endif()
+
+ocv_detect_cuda_jit()

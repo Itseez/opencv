@@ -552,6 +552,142 @@ TEST(Core_InputOutput, FileStorageSpaces)
     EXPECT_EQ(0, remove(fileName.c_str()));
 }
 
+TEST(Core_InputOutput, FileStorage_state_after_release)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    ASSERT_NE(cv::FileStorage::UNDEFINED, fs.state);
+    fs.release();
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+
+    ASSERT_TRUE(fs.open("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY));
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.releaseAndGetString();
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+
+    ASSERT_TRUE(fs.open("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY));
+    ASSERT_NE(cv::FileStorage::UNDEFINED, fs.state);
+    std::string missing = cv::tempfile(".yml");
+    remove(missing.c_str());
+    EXPECT_FALSE(fs.open(missing, cv::FileStorage::READ));
+    EXPECT_EQ(cv::FileStorage::UNDEFINED, fs.state);
+}
+
+TEST(Core_InputOutput, FileStorage_release_with_delayed_base64_sequence)
+{
+    const int flags = cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64;
+    cv::FileStorage fs("dummy.yml", flags);
+    fs.write("a", 1);
+    fs.startWriteStruct("s", cv::FileNode::SEQ);  // delayed: Base64 or not is decided by the next write
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["a"]);
+    ASSERT_TRUE(reader["s"].isSeq());
+    EXPECT_EQ((size_t)0, reader["s"].size());
+
+    // the storage is reusable, and a delayed sequence closed by hand is written as an empty sequence
+    ASSERT_TRUE(fs.open("dummy.yml", flags));
+    fs.startWriteStruct("t", cv::FileNode::SEQ);
+    EXPECT_NO_THROW(fs.endWriteStruct());
+    EXPECT_NO_THROW(fs << "u" << "[" << "]");
+    fs.write("b", 2);
+    ASSERT_TRUE(reader.open(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY));
+    ASSERT_TRUE(reader["t"].isSeq());
+    EXPECT_EQ((size_t)0, reader["t"].size());
+    ASSERT_TRUE(reader["u"].isSeq());
+    EXPECT_EQ((size_t)0, reader["u"].size());
+    EXPECT_EQ(2, (int)reader["b"]);
+}
+
+TEST(Core_InputOutput, FileStorage_base64_raw_write_into_map)
+{
+    // raw data has no key, so a map rejects it, as without BASE64
+    const int data[3] = {1, 2, 3};
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64);
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.startWriteStruct("e", cv::FileNode::MAP);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.write("k", 1);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.writeRaw("i", data, sizeof(data)), cv::Exception);
+    fs.write("b", 2);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["m"]["k"]);
+    EXPECT_EQ(2, (int)reader["b"]);
+}
+
+TEST(Core_InputOutput, FileStorage_unbalanced_endWriteStruct)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    EXPECT_THROW(fs.endWriteStruct(), cv::Exception);
+
+    // the failed call leaves the storage usable
+    fs.startWriteStruct("m", cv::FileNode::MAP);
+    fs.write("k", 1);
+    fs.endWriteStruct();
+    EXPECT_THROW(fs.endWriteStruct(), cv::Exception);
+    try
+    {
+        fs << "}";
+        ADD_FAILURE() << "an extra closing bracket was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(cv::Error::StsError, e.code);  // the "Extra closing" check, not the assertion in endWriteStruct()
+    }
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["m"]["k"]);
+}
+
+// A throwing destructor terminates the process, so these tests end the run if the exception escapes.
+TEST(Core_InputOutput, FileStorage_write_struct_context_closed_by_hand)
+{
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
+    {
+        cv::internal::WriteStructContext ctx(fs, "m", cv::FileNode::MAP);
+        fs.endWriteStruct();  // the destructor of ctx finds nothing to close
+    }
+    fs.write("k", 1);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    ASSERT_TRUE(reader["m"].isMap());
+    EXPECT_EQ(1, (int)reader["k"]);
+}
+
+TEST(Core_InputOutput, FileStorage_base64_write_vector_with_empty_name)
+{
+    // the emitter rejects the empty key of the delayed sequence, then the destructor of the context finds nothing to close
+    const std::vector<int> vec(3, 1);
+    cv::FileStorage fs("dummy.yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY | cv::FileStorage::BASE64);
+    EXPECT_THROW(cv::write(fs, "", vec), cv::Exception);
+    fs.write("k", 1);
+    cv::FileStorage reader(fs.releaseAndGetString(), cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    EXPECT_EQ(1, (int)reader["k"]);
+}
+
+TEST(Core_InputOutput, FileStorage_destructor_with_rejected_delayed_sequence)
+{
+    // the delayed sequence has an empty key, so the first release in the destructor throws
+    const char* const exts[] = { ".yml", ".json", ".xml" };
+    for (const char* ext : exts)
+    {
+        const std::string fname = cv::tempfile(ext);
+        SCOPED_TRACE(fname);
+        {
+            cv::FileStorage fs(fname, cv::FileStorage::WRITE | cv::FileStorage::BASE64);
+            fs.write("a", 1);
+            fs.write("b", 2);
+            fs.startWriteStruct("", cv::FileNode::SEQ);
+        }
+        {
+            cv::FileStorage reader(fname, cv::FileStorage::READ);  // a JSON file without its closing bracket throws here
+            EXPECT_EQ(1, (int)reader["a"]);
+            EXPECT_EQ(2, (int)reader["b"]);
+        }
+        EXPECT_EQ(0, remove(fname.c_str()));  // fails on Windows if the file is still open
+    }
+}
+
 struct data_t
 {
     typedef uchar  u;
@@ -2683,6 +2819,105 @@ TEST(Core_InputOutput, filestorage_32u_large_values)
             EXPECT_EQ(CV_32U, dst.type()) << ext << " base64=" << base64;
             EXPECT_EQ(0, cv::norm(src, dst, NORM_INF)) << ext << " base64=" << base64;
         }
+    }
+}
+
+TEST(Core_InputOutput, filestorage_64u_large_values)
+{
+    const uint64_t values[] = { 0ull, 1ull, 9223372036854775807ull,
+                                9223372036854775808ull, 18446744073709551615ull };
+    const Mat src(1, 5, CV_64U, (void*)values);
+
+    for (const char* ext : { ".yml", ".xml", ".json" })
+    {
+        for (int base64 : { 0, (int)FileStorage::WRITE_BASE64 })
+        {
+            FileStorage writer(ext, FileStorage::WRITE | FileStorage::MEMORY | base64);
+            writer << "m" << src;
+            const std::string text = writer.releaseAndGetString();
+
+            FileStorage reader(text, FileStorage::READ | FileStorage::MEMORY);
+            Mat dst;
+            reader["m"] >> dst;
+
+            ASSERT_EQ(CV_64U, dst.type()) << ext << " base64=" << base64;
+            ASSERT_EQ(5, dst.cols) << ext << " base64=" << base64;
+            for (int i = 0; i < 5; i++)
+                EXPECT_EQ(values[i], dst.at<uint64_t>(0, i)) << ext << " base64=" << base64;
+        }
+    }
+}
+
+TEST(Core_InputOutput, filestorage_int_above_uint64_max_saturates)
+{
+    const char* texts[] = {
+        "%YAML:1.0\n---\nv: 99999999999999999999\nn: -99999999999999999999\n",
+        "<?xml version=\"1.0\"?>\n<opencv_storage>\n<v>99999999999999999999</v>\n<n>-99999999999999999999</n>\n</opencv_storage>\n",
+        "{\n    \"v\": 99999999999999999999,\n    \"n\": -99999999999999999999\n}\n"
+    };
+    for (const char* text : texts)
+    {
+        FileStorage fs(text, FileStorage::READ | FileStorage::MEMORY);
+        EXPECT_EQ(INT64_MAX, (int64_t)fs["v"]) << text;
+        EXPECT_EQ(INT64_MIN, (int64_t)fs["n"]) << text;
+    }
+}
+
+TEST(Core_InputOutput, filestorage_yaml_bool_like_strings_roundtrip)
+{
+    // The words true, false and null are read back as a boolean and as an empty node from a YAML
+    // file unless the writer quotes them.
+    const char* words[] = { "true", "false", "null", "yes", "True", "~" };
+    const int formats[] = { FileStorage::FORMAT_YAML, FileStorage::FORMAT_YAML_1_0 };
+    for (int fmt : formats)
+    {
+        FileStorage writer(".yml", FileStorage::WRITE | FileStorage::MEMORY | fmt);
+        for (int i = 0; i < 6; i++)
+            writer << cv::format("k%d", i) << words[i];
+        writer << "seq" << "[";
+        for (int i = 0; i < 6; i++)
+            writer << words[i];
+        writer << "]";
+        const std::string text = writer.releaseAndGetString();
+
+        FileStorage reader(text, FileStorage::READ | FileStorage::MEMORY);
+        ASSERT_TRUE(reader.isOpened());
+        for (int i = 0; i < 6; i++)
+        {
+            FileNode node = reader[cv::format("k%d", i)];
+            ASSERT_TRUE(node.isString()) << "format=" << fmt << " word=" << words[i];
+            EXPECT_EQ(std::string(words[i]), (std::string)node) << "format=" << fmt;
+        }
+        FileNode seq = reader["seq"];
+        ASSERT_EQ(6u, seq.size());
+        for (int i = 0; i < 6; i++)
+        {
+            ASSERT_TRUE(seq[i].isString()) << "format=" << fmt << " word=" << words[i];
+            EXPECT_EQ(std::string(words[i]), (std::string)seq[i]) << "format=" << fmt;
+        }
+    }
+}
+
+TEST(Core_InputOutput, filestorage_64s_real_values)
+{
+    const char* texts[] = {
+        "%YAML:1.0\n---\nm: !!opencv-matrix\n  rows: 1\n  cols: 4\n  dt: I\n  data: [ -3.5, -1.2, 0.0, 4.7 ]\n",
+        "<?xml version=\"1.0\"?>\n<opencv_storage>\n<m type_id=\"opencv-matrix\">\n  <rows>1</rows>\n  <cols>4</cols>\n  <dt>I</dt>\n  <data>-3.5 -1.2 0.0 4.7</data>\n</m>\n</opencv_storage>\n",
+        "{\n    \"m\": {\n        \"type_id\": \"opencv-matrix\",\n        \"rows\": 1,\n        \"cols\": 4,\n        \"dt\": \"I\",\n        \"data\": [ -3.5, -1.2, 0.0, 4.7 ]\n    }\n}\n"
+    };
+    const int64_t expected[] = { -4, -1, 0, 5 };
+
+    for (const char* text : texts)
+    {
+        FileStorage fs(text, FileStorage::READ | FileStorage::MEMORY);
+        Mat dst;
+        fs["m"] >> dst;
+
+        ASSERT_EQ(CV_64S, dst.type()) << text;
+        ASSERT_EQ(1, dst.rows) << text;
+        ASSERT_EQ(4, dst.cols) << text;
+        for (int i = 0; i < 4; i++)
+            EXPECT_EQ(expected[i], dst.at<int64_t>(0, i)) << text;
     }
 }
 

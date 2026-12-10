@@ -65,6 +65,8 @@ def find_file(name, path):
 class Builder:
     def __init__(self, options):
         self.options = options
+        self.jobs = str(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity")
+                        else multiprocessing.cpu_count())
         self.build_dir = check_dir(options.build_dir, create=True)
         self.opencv_dir = check_dir(options.opencv_dir)
         print('-----------------------------------------------------------')
@@ -207,10 +209,10 @@ class Builder:
         execute(cmd)
 
     def build_opencvjs(self):
-        execute(["make", "-j", str(multiprocessing.cpu_count()), "opencv.js"])
+        execute(["make", "-j", self.jobs, "opencv.js"])
 
     def build_test(self):
-        execute(["make", "-j", str(multiprocessing.cpu_count()), "opencv_js_test"])
+        execute(["make", "-j", self.jobs, "opencv_js_test"])
 
     def build_perf(self):
         execute(["make", "-j", str(multiprocessing.cpu_count()), "opencv_js_perf"])

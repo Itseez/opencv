@@ -7,6 +7,8 @@
 #include <opencv2/core.hpp>
 #include <opencv2/core/base.hpp>
 
+namespace cv { namespace ipp { unsigned long long getIppTopFeatures(); } }
+
 #define IPP_DISABLE_MINMAXIDX_MANY_ROWS 1  // see Core_MinMaxIdx.rows_overflow test
 
 static inline IppDataType ippiGetDataType(int depth)
@@ -167,6 +169,10 @@ int ipp_hal_minMaxIdxMaskStep(const uchar* src_data, size_t src_step, int width,
     if(depth == CV_32F && cv::ipp::getIppTopFeatures() == ippCPUID_SSE42)
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
 #endif
+
+    // ippiMinMaxIndx_32f_C1MR (AVX2) over-reads the mask buffer, see #30804
+    if (mask && depth == CV_32F && cv::ipp::getIppTopFeatures() == ippCPUID_AVX2)
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
 #if IPP_VERSION_X100 < 201801
     // cv::minMaxIdx problem with index positions on AVX

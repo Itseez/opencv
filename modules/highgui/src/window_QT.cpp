@@ -1749,6 +1749,43 @@ CvWindow::~CvWindow()
     delete myView;
 }
 
+#ifdef HAVE_QT6
+bool CvWindow::event(QEvent* event)
+{
+    const QEvent::Type eventType = event->type();
+    if (eventType != QEvent::Resize && eventType != QEvent::LayoutRequest)
+        return QWidget::event(event);
+
+    const bool handled = QWidget::event(event);
+    if (param_flags != cv::WINDOW_AUTOSIZE || isFullScreen() || isMaximized() ||
+        !QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+        return handled;
+
+    // A layout request can change the fixed size without resizing the window.
+    const QSize target = minimumSize();
+    const bool hasFixedSize = target == maximumSize();
+    if (!hasFixedSize || waylandAutosizeRetry != target)
+        waylandAutosizeRetry = QSize();
+    if (eventType != QEvent::Resize || !hasFixedSize ||
+        size() == target || waylandAutosizeRetry == target)
+        return handled;
+
+    // A queued Wayland configure can restore the previous window size even
+    // though the layout already set new constraints.  Retry after that event,
+    // at most once at this fixed size in case the compositor limits it.
+    QTimer::singleShot(0, this, [this, target]() {
+        if (isVisible() && param_flags == cv::WINDOW_AUTOSIZE && !isFullScreen() &&
+            !isMaximized() && minimumSize() == target && maximumSize() == target &&
+            size() != target && waylandAutosizeRetry != target)
+        {
+            waylandAutosizeRetry = target;
+            resize(target);
+        }
+    });
+    return handled;
+}
+#endif
+
 void CvWindow::setMouseCallBack(CvMouseCallback callback, void* param)
 {
     myView->setMouseCallBack(callback, param);
@@ -1847,6 +1884,9 @@ void CvWindow::setPropWindow(int flags)
         break;
 
     case cv::WINDOW_AUTOSIZE:
+#ifdef HAVE_QT6
+        waylandAutosizeRetry = QSize();
+#endif
         myGlobalLayout->setSizeConstraint(QLayout::SetFixedSize);
         param_flags = flags;
 

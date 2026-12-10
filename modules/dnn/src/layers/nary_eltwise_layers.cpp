@@ -1262,6 +1262,26 @@ public:
         if (op == OPERATION::POW) {
             CV_Assert(used_inputs.size() == 2);
             const int out_type = outputs[0].type();
+            // A float exponent cast to an integer base type would lose its fraction (x^0.5 -> x^0),
+            // so compute in double and truncate toward zero, as onnxruntime does. Call std::pow
+            // directly: a single exponent would otherwise go to cv::pow, whose exp(y*log(x)) can
+            // land one ulp below an exact integer (4^1.5 = 7.99..), and truncation would then
+            // give 7 instead of 8.
+            if (CV_IS_INT_TYPE(out_type) && CV_IS_FLOAT_TYPE(used_inputs[1].type())) {
+                std::vector<Mat> in64(2), out64(1);
+                used_inputs[0].convertTo(in64[0], CV_64F);
+                used_inputs[1].convertTo(in64[1], CV_64F);
+                out64[0].create(outputs[0].shape(), CV_64F);
+                helper.init(in64, out64);
+                CV_CheckTrue(helper.prepare_for_broadcast_op(), "NaryEltwiseLayer: Preparation for broadcasting failed");
+                auto truncPow = [](const double& a, const double& b) { return std::trunc(std::pow(a, b)); };
+                binary_forward_impl<double, double>(truncPow, helper.max_ndims, helper.shapes[0],
+                                                    in64[0].ptr<char>(), helper.steps[1],
+                                                    in64[1].ptr<char>(), helper.steps[2],
+                                                    out64[0].ptr<char>(), helper.steps[0], 1e5);
+                out64[0].convertTo(outputs[0], out_type);
+                return;
+            }
             if (used_inputs[0].type() != out_type || used_inputs[1].type() != out_type) {
                 Mat a_conv, b_conv;
                 used_inputs[0].convertTo(a_conv, out_type);

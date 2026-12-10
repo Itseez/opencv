@@ -167,7 +167,7 @@ void cv::setIdentity( InputOutputArray _m, const Scalar& s )
 {
     CV_INSTRUMENT_REGION();
 
-    CV_Assert( _m.dims() <= 2 );
+    CV_Assert( _m.dims() == 2 );
 
     CV_OCL_RUN(_m.isUMat(),
                ocl_setIdentity(_m, s))
@@ -233,7 +233,7 @@ cv::Scalar cv::trace( InputArray _m )
     CV_INSTRUMENT_REGION();
 
     Mat m = _m.getMat();
-    CV_Assert( m.dims <= 2 );
+    CV_Assert( m.dims == 2 );
     int type = m.type();
     int nm = std::min(m.rows, m.cols);
 
@@ -344,18 +344,22 @@ class ReduceR_Invoker : public ParallelLoopBody
 {
 public:
   ReduceR_Invoker(const Mat& aSrcmat, Mat& aDstmat, Op& aOp, OpInit& aOpInit)
-                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit),buffer(srcmat.size().width*srcmat.channels())
+                 :srcmat(aSrcmat),dstmat(aDstmat),op(aOp),opInit(aOpInit)
   {
   }
   void operator()(const Range& range) const CV_OVERRIDE
   {
-    const T* src = srcmat.ptr<T>();
+    const int len = range.end - range.start;
+    const T* src = srcmat.ptr<T>() + range.start;
     const size_t srcstep = srcmat.step/sizeof(src[0]);
+    // Private to this call: one accumulator shared between stripes puts two threads on the
+    // same cache line wherever a stripe boundary falls mid-line, once per source row.
+    AutoBuffer<WT> buffer(len);
     WT* buf = buffer.data();
-    ST* dst = dstmat.ptr<ST>();
+    ST* dst = dstmat.ptr<ST>() + range.start;
     int i = 0;
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         buf[i] = opInit(src[i]);
 
     int height = srcmat.size().height;
@@ -363,9 +367,9 @@ public:
     {
         src += srcstep;
         ReduceR_SIMD<T, WT, Op> simd_op;
-        i = simd_op(src, range.start, range.end, buf, op);
+        i = simd_op(src, 0, len, buf, op);
         #if CV_ENABLE_UNROLLED
-        for(; i <= range.end - 4; i += 4 )
+        for(; i <= len - 4; i += 4 )
         {
             WT s0, s1;
             s0 = op(buf[i], (WT)src[i]);
@@ -377,11 +381,11 @@ public:
             buf[i+2] = s0; buf[i+3] = s1;
         }
         #endif
-        for( ; i < range.end; i++ )
+        for( ; i < len; i++ )
             buf[i] = op(buf[i], (WT)src[i]);
     }
 
-    for( i = range.start ; i < range.end; i++ )
+    for( i = 0 ; i < len; i++ )
         dst[i] = (ST)buf[i];
   }
 private:
@@ -389,7 +393,6 @@ private:
   Mat& dstmat;
   Op& op;
   OpInit& opInit;
-  mutable AutoBuffer<WT> buffer;
 };
 
 template<typename T, typename ST, class Op, class OpInit = OpNop<ST> > static void
@@ -713,7 +716,7 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
         if (defDev.isIntel())
         {
             static const size_t maxItemInGroupCount = 16;
-            tileHeight = min(tileHeight, defDev.localMemSize() / buf_cols / CV_ELEM_SIZE(CV_MAKETYPE(wdepth, cn)) / maxItemInGroupCount);
+            tileHeight = std::min(tileHeight, defDev.localMemSize() / buf_cols / CV_ELEM_SIZE(CV_MAKETYPE(wdepth, cn)) / maxItemInGroupCount);
         }
         char cvt[3][50];
         cv::String build_opt = format("-D OP_REDUCE_PRE -D BUF_COLS=%d -D TILE_HEIGHT=%zu -D %s -D dim=1"
@@ -822,6 +825,17 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         src.convertTo(_dst, dtype);
         return;
     }
+    if (sdepth == CV_16F)
+    {
+        if (src.dims <= 1)
+        {
+            CV_CheckEQ(dim, 0, "1D input can only be reduced along dim 0");
+            src = src.reshape(cn, {1, src.cols});
+            dim = 1;
+        }
+        cv::reduce(src, _dst, cv::ReduceParams(op, {dim}, true, ddepth));
+        return;
+    }
     if (src.dims <= 1) {
         CV_Assert(dim == 0);
         dim = 1;
@@ -830,18 +844,38 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 
+    const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
+        (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
+        (dim == 0 ? src.rows : src.cols) > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128);
+
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
         if( sdepth < CV_32S && ddepth < CV_32S )
-        {
-            temp.create(dst.rows, dst.cols, CV_32SC(cn));
             ddepth = CV_32S;
-        }
+        else if( wideSum )
+            ddepth = CV_64F; // Scale the sum before rounding to the output depth.
+        if( ddepth != dst.depth() )
+            temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
 
     ReduceFunc func = 0;
-    if( dim == 0 )
+    // Keep the int kernels unless the reduction length permits overflow.
+    if (wideSum)
+    {
+        if (ddepth == CV_32F)
+        {
+            if (sdepth == CV_8U)
+                func = dim == 0 ? reduceR_<uchar, float, OpAdd<double> > : reduceC_<uchar, float, OpAdd<double> >;
+            else
+                func = dim == 0 ? reduceR_<schar, float, OpAdd<double> > : reduceC_<schar, float, OpAdd<double> >;
+        }
+        else if (sdepth == CV_8U)
+            func = dim == 0 ? reduceR_<uchar, double, OpAdd<double> > : reduceC_<uchar, double, OpAdd<double> >;
+        else
+            func = dim == 0 ? reduceR_<schar, double, OpAdd<double> > : reduceC_<schar, double, OpAdd<double> >;
+    }
+    else if( dim == 0 )
     {
         if( op == REDUCE_SUM )
         {
