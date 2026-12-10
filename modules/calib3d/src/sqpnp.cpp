@@ -56,9 +56,11 @@ namespace cv {
 namespace sqpnp {
 
 const double PoseSolver::RANK_TOLERANCE = 1e-7;
-const double PoseSolver::SQP_SQUARED_TOLERANCE = 1e-10;
+// These squared tolerances apply to dimensionless rotations. Refining to
+// sqrt(machine epsilon) preserves pose accuracy in normalized object frames.
+const double PoseSolver::SQP_SQUARED_TOLERANCE = DBL_EPSILON;
 const double PoseSolver::SQP_DET_THRESHOLD = 1.001;
-const double PoseSolver::ORTHOGONALITY_SQUARED_ERROR_THRESHOLD = 1e-8;
+const double PoseSolver::ORTHOGONALITY_SQUARED_ERROR_THRESHOLD = DBL_EPSILON;
 const double PoseSolver::EQUAL_VECTORS_SQUARED_DIFF = 1e-10;
 const double PoseSolver::EQUAL_SQUARED_ERRORS_DIFF = 1e-6;
 const double PoseSolver::POINT_VARIANCE_THRESHOLD = 1e-5;
