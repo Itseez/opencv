@@ -3414,11 +3414,11 @@ TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME)
     ASSERT_EQ(outSame.size[2], 2);
     ASSERT_EQ(outSame.size[3], 2);
 
-    // SAME_LOWER pads 1 on top and 1 on left: window covers rows [0, 1], cols [0, 1] (1+2+5+6 = 14)
-    EXPECT_FLOAT_EQ(outLower.ptr<float>(0, 0, 0)[0], 14.0f);
-
-    // SAME leaves top and left unpadded: window covers rows [0, 2], cols [0, 2] (6+18+30 = 54)
-    EXPECT_FLOAT_EQ(outSame.ptr<float>(0, 0, 0)[0], 54.0f);
+    const int outSz[] = {1, 1, 2, 2};
+    float expectedLower[] = {14.f, 30.f, 57.f, 99.f};
+    float expectedSame[] = {54.f, 45.f, 72.f, 54.f};
+    normAssert(outLower, Mat(4, outSz, CV_32F, expectedLower));
+    normAssert(outSame, Mat(4, outSz, CV_32F, expectedSame));
 }
 
 TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
@@ -3429,15 +3429,15 @@ TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
         for (int c = 0; c < 4; ++c)
             input.ptr<float>(0, 0, r)[c] = (float)(r * 4 + c + 1);
 
-    auto runPool = [&](const std::string& padMode) -> Mat {
+    auto runPool = [&](const std::string& padMode, int k, int s) -> Mat {
         LayerParams lp;
         lp.name = "pool";
         lp.type = "Pooling";
         lp.set("pool", "max");
-        lp.set("kernel_w", 3);
-        lp.set("kernel_h", 3);
-        lp.set("stride_w", 2);
-        lp.set("stride_h", 2);
+        lp.set("kernel_w", k);
+        lp.set("kernel_h", k);
+        lp.set("stride_w", s);
+        lp.set("stride_h", s);
         lp.set("pad_mode", padMode);
 
         Net net;
@@ -3446,19 +3446,26 @@ TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
         return net.forward();
     };
 
-    Mat outLower = runPool("SAME_LOWER");
-    Mat outSame = runPool("SAME");
+    Mat outLower = runPool("SAME_LOWER", 3, 2);
+    Mat outSame = runPool("SAME", 3, 2);
 
     ASSERT_EQ(outLower.size[2], 2);
     ASSERT_EQ(outLower.size[3], 2);
     ASSERT_EQ(outSame.size[2], 2);
     ASSERT_EQ(outSame.size[3], 2);
 
-    // SAME_LOWER top-left max is in[1,1] = 6
-    EXPECT_FLOAT_EQ(outLower.ptr<float>(0, 0, 0)[0], 6.0f);
+    const int outSz[] = {1, 1, 2, 2};
+    float expectedLower[] = {6.f, 8.f, 14.f, 16.f};
+    float expectedSame[] = {11.f, 12.f, 15.f, 16.f};
+    normAssert(outLower, Mat(4, outSz, CV_32F, expectedLower));
+    normAssert(outSame, Mat(4, outSz, CV_32F, expectedSame));
 
-    // SAME top-left max is in[2,2] = 11
-    EXPECT_FLOAT_EQ(outSame.ptr<float>(0, 0, 0)[0], 11.0f);
+    // stride > kernel (k=2, s=3, W=4 -> total_pad=1 -> SAME_LOWER pads (1,0))
+    Mat outLowerStrideGtKernel = runPool("SAME_LOWER", 2, 3);
+    ASSERT_EQ(outLowerStrideGtKernel.size[2], 2);
+    ASSERT_EQ(outLowerStrideGtKernel.size[3], 2);
+    float expectedLowerStrideGtKernel[] = {1.f, 4.f, 13.f, 16.f};
+    normAssert(outLowerStrideGtKernel, Mat(4, outSz, CV_32F, expectedLowerStrideGtKernel));
 }
 
 TEST(Layer_Test_TopK_Axis, keepsNegativeAxisAcrossRanks)
