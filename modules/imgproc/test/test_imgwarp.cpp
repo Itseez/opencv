@@ -962,10 +962,7 @@ TEST(Resize, Area_tall_image)
     Mat expected(dstSize, CV_8UC1, Scalar(123));
     expected.rowRange(32768, expected.rows).setTo(173);
 
-    const int threads = getNumThreads();
-    setNumThreads(1);
     cv::resize(src, dst, Size(), 0.4, 0.5, INTER_AREA);
-    setNumThreads(threads);
 
     ASSERT_EQ(dstSize, dst.size());
     EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
