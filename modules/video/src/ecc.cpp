@@ -334,6 +334,16 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
 }
 
 
+// Zero a `ring` px border of `mask`, unless fewer than `minInterior` px would remain.
+static void excludeBlurRing(Mat& mask, int ring, int minInterior) {
+    if (ring <= 0 || mask.rows - 2 * ring < minInterior || mask.cols - 2 * ring < minInterior)
+        return;
+    mask.rowRange(0, ring).setTo(0);
+    mask.rowRange(mask.rows - ring, mask.rows).setTo(0);
+    mask.colRange(0, ring).setTo(0);
+    mask.colRange(mask.cols - ring, mask.cols).setTo(0);
+}
+
 double cv::findTransformECCWithMask( InputArray templateImage,
                                  InputArray inputImage,
                                  InputArray templateMask,
@@ -471,19 +481,9 @@ double cv::findTransformECCWithMask( InputArray templateImage,
         templtMask.convertTo(templtMask, CV_8U);
     }
 
-    // The Gaussian pre-filter above extrapolates the template border
-    // (BORDER_REFLECT_101), so a ring of gaussFiltSize/2 px of templateFloat is
-    // fabricated rather than measured.  Used at full weight it biases the
-    // estimated linear part, so drop it.  (The blur+threshold erosion above
-    // cannot do this: blurring an all-ones mask returns all ones.)
+    // the pre-filter fabricates a gaussFiltSize/2 px border ring; keep it out of the fit
     const int blurRing = gaussFiltSize / 2;
-    if (blurRing > 0 && templtMask.rows > 2*blurRing && templtMask.cols > 2*blurRing)
-    {
-        templtMask.rowRange(0, blurRing).setTo(0);
-        templtMask.rowRange(templtMask.rows - blurRing, templtMask.rows).setTo(0);
-        templtMask.colRange(0, blurRing).setTo(0);
-        templtMask.colRange(templtMask.cols - blurRing, templtMask.cols).setTo(0);
-    }
+    excludeBlurRing(templtMask, blurRing, gaussFiltSize);
 
     //to use it for mask warping
     Mat preMask;
@@ -512,6 +512,8 @@ double cv::findTransformECCWithMask( InputArray templateImage,
             gradientY.setTo(0, zeroMask);
         }
     }
+
+    excludeBlurRing(preMask, blurRing, gaussFiltSize);
 
     // matrices needed for solving linear equation system for maximizing ECC
     Mat jacobian = Mat(hs, ws * numberOfParameters, type);
