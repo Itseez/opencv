@@ -45,20 +45,8 @@
 
 namespace cv{
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize ("fp-contract=off")
-#elif defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(precise, on, push)
-#pragma fp_contract(off)
-#endif
-
     void denoise_TVL1(const std::vector<Mat>& observations,Mat& result, double lambda, int niters){
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
 
-        // Keep separate multiply and add operations in both scalar and SIMD paths.
         CV_Assert(observations.size()>0 && niters>0 && lambda>0);
 
         const double L2 = 8.0, tau = 0.02, sigma = 1./(L2*tau), theta = 1.0;
@@ -219,9 +207,4 @@ namespace cv{
         result.create(X.rows,X.cols,CV_8U);
         X.convertTo(result, CV_8U, 255);
     }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options
-#elif defined(_MSC_VER) && !defined(__clang__)
-#pragma float_control(pop)
-#endif
 }
