@@ -39,4 +39,32 @@ PERF_TEST_P(Size_MatType, dilate, TYPICAL_MATS_MORPH)
     SANITY_CHECK(dst);
 }
 
+CV_ENUM(RectMorphOp, MORPH_ERODE, MORPH_DILATE)
+typedef TestBaseWithParam<tuple<RectMorphOp, Size> > RectMorphParams;
+
+PERF_TEST_P(RectMorphParams, rect_8u,
+            testing::Combine(testing::Values(MORPH_ERODE, MORPH_DILATE),
+                             testing::Values(Size(15, 1), Size(1, 15), Size(15, 15),
+                                             Size(31, 1), Size(1, 31), Size(31, 31),
+                                             Size(63, 1), Size(1, 63), Size(63, 63))))
+{
+    const RectMorphOp op = get<0>(GetParam());
+    const Size ksize = get<1>(GetParam());
+    Mat src(Size(1920, 1080), CV_8UC1), dst(src.size(), src.type());
+    const Mat kernel = getStructuringElement(MORPH_RECT, ksize);
+    declare.in(src, WARMUP_RNG).out(dst);
+
+    if (op == MORPH_ERODE)
+    {
+        TEST_CYCLE() cv::erode(src, dst, kernel);
+    }
+    else
+    {
+        TEST_CYCLE() cv::dilate(src, dst, kernel);
+    }
+
+    // Imgproc_Morphology_Rect8u compares the same kernel shapes against a scalar reference.
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace
