@@ -66,9 +66,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::size_t B = cfg.batch_size, S = cfg.seq_len, N = cfg.num_heads;
             const std::size_t headV = cfg.qkv_hidden_sizes[2] / N;
-            const std::size_t maxProjWidth = std::max(cfg.qkv_hidden_sizes[0],
-                                                      std::max(cfg.qkv_hidden_sizes[1], cfg.qkv_hidden_sizes[2]));
-            const std::size_t qTile = queryTile(B, N, S);
+            maxProjWidth = std::max(cfg.qkv_hidden_sizes[0],
+                                    std::max(cfg.qkv_hidden_sizes[1], cfg.qkv_hidden_sizes[2]));
+            qTile = queryTile(B, N, S);
 
             // one require() per span forward() acquires: the allocator rounds each to 256, so the
             // total must be a sum of rounded sizes, not a rounded sum
@@ -80,9 +80,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             builder.require<T>(B * N * S * headV);      // context [B*N, S, headV]
             const auto& ms = cfg.mask_shape;            // right-aligned to [mB, mN, mQ, mK]
             auto maskAxis = [&](std::size_t i) { return ms.size() + i >= 4 ? ms[ms.size() + i - 4] : 1; };
-            const std::size_t rows = maskRowsSize(maskAxis(0), maskAxis(1), maskAxis(2), maskAxis(3), B, N, S, qTile);
-            if (rows)
-                builder.require<T>(rows);               // mask rows of one tile [mB, mN, qTile, mK]
+            maskRowsElems = maskRowsSize(maskAxis(0), maskAxis(1), maskAxis(2), maskAxis(3), B, N, S, qTile);
+            if (maskRowsElems)
+                builder.require<T>(maskRowsElems);      // mask rows of one tile [mB, mN, qTile, mK]
             scratch_mem_in_bytes = builder.required_workspace_size();
         }
 
@@ -106,10 +106,6 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::size_t headSize[3] = { config.qkv_hidden_sizes[0] / N,
                                               config.qkv_hidden_sizes[1] / N,
                                               config.qkv_hidden_sizes[2] / N };
-            const std::size_t maxProjWidth = std::max(config.qkv_hidden_sizes[0],
-                                                      std::max(config.qkv_hidden_sizes[1], config.qkv_hidden_sizes[2]));
-            const std::size_t qTile = queryTile(B, N, S);
-
             csl::WorkspaceAllocator allocator(workspace);
 
             auto projBuf = allocator.get_span<T>(B * S * maxProjWidth);
@@ -161,8 +157,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             // a mask the size of the scores: the first GEMM of each tile adds onto a copy of the tile's mask rows
             const bool maskAsScores = inputs.size() == 2 && mB == B && mN == N && mQ == S && mK == S;
             csl::Span<T> maskRows;
-            if (const std::size_t rows = maskRowsSize(mB, mN, mQ, mK, B, N, S, qTile))
-                maskRows = allocator.get_span<T>(rows);
+            if (maskRowsElems)
+                maskRows = allocator.get_span<T>(maskRowsElems);
 
             const std::size_t dQK = headSize[0], dV = headSize[2];
             const std::size_t batchCount = B * N;
@@ -259,6 +255,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         csl::cublas::Handle cublasHandle;
         csl::Tensor<T> weightTensor[3], biasTensor[3];
         AttentionConfiguration config;
+        // the workspace plan, made once in the constructor and followed by forward()
+        std::size_t maxProjWidth = 0, qTile = 0, maskRowsElems = 0;
         std::size_t scratch_mem_in_bytes = 0;
     };
 
