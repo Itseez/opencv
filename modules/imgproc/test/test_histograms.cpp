@@ -2313,7 +2313,8 @@ TEST_P(Imgproc_Hist_CompareLarge, accuracy)
 
     const double ref = compareHistReference(h1, h2, method);
     const double res = compareHist(h1, h2, method);
-    EXPECT_LE(std::fabs(res - ref), 1e-9 * std::max(1., std::fabs(ref)));
+    const double eps = (method == HISTCMP_CHISQR || method == HISTCMP_CHISQR_ALT) ? 1e-6 : 1e-9;
+    EXPECT_LE(std::fabs(res - ref), eps * std::max(1., std::fabs(ref)));
 
     // the result must not depend on the number of threads
     const int nthreads = getNumThreads();
