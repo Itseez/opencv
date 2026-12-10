@@ -2227,5 +2227,65 @@ TEST(Imgproc_getPerspectiveTransform, issue_26916)
     EXPECT_MAT_NEAR(obtained_homogeneous_dst_points, expected_homogeneous_dst_points, 1e-10);
 }
 
+TEST(Imgproc_warpPolar, uninitialized_dst_outliers)
+{
+    const Size sz(127, 127);
+    const Point2f center(63.f, 63.f);
+    const double maxRadius = 127.0 / 2.0 + 10.0;
+
+    Mat src(sz, CV_64FC1);
+    theRNG().fill(src, RNG::UNIFORM, 0.0, 1.0);
+
+    Mat dst_forward;
+    warpPolar(src, dst_forward, sz, center, maxRadius, INTER_LINEAR);
+    ASSERT_EQ(sz, dst_forward.size());
+    ASSERT_EQ(CV_64FC1, dst_forward.type());
+    EXPECT_TRUE(cv::checkRange(dst_forward, true, NULL, 0.0, 1.0 + 1e-12));
+
+    Mat dst_inv_empty;
+    warpPolar(dst_forward, dst_inv_empty, sz, center, maxRadius, INTER_LINEAR | WARP_INVERSE_MAP);
+    ASSERT_EQ(sz, dst_inv_empty.size());
+    EXPECT_TRUE(cv::checkRange(dst_inv_empty, true, NULL, 0.0, 1.0 + 1e-12));
+    EXPECT_EQ(0.0, dst_inv_empty.at<double>(0, 0));
+
+    Mat dst_inv_prefilled(sz, CV_64FC1, Scalar::all(42.0));
+    warpPolar(dst_forward, dst_inv_prefilled, sz, center, maxRadius, INTER_LINEAR | WARP_INVERSE_MAP);
+    EXPECT_EQ(42.0, dst_inv_prefilled.at<double>(0, 0));
+}
+
+TEST(Imgproc_warpPolar, inplace_size_change)
+{
+    const int types[] = {CV_8UC1, CV_8UC3, CV_32FC1, CV_64FC1, CV_32FC(5)};
+    const int interps[] = {INTER_LINEAR, INTER_NEAREST};
+    const Size dstSize(80, 200);
+    const Point2f center(32.f, 32.f);
+    const double maxRadius = 30.0;
+
+    for (int type : types)
+    {
+        Mat src(64, 64, type);
+        theRNG().fill(src, RNG::UNIFORM, 1.0, 255.0);
+
+        for (int interp : interps)
+        {
+            Mat expected;
+            warpPolar(src, expected, dstSize, center, maxRadius, interp);
+
+            Mat img = src.clone();
+            warpPolar(img, img, dstSize, center, maxRadius, interp);
+
+            EXPECT_EQ(0.0, cvtest::norm(expected, img, NORM_INF))
+                << "type=" << type << " interp=" << interp;
+
+            UMat uimg;
+            src.copyTo(uimg);
+            warpPolar(uimg, uimg, dstSize, center, maxRadius, interp);
+
+            EXPECT_LE(cvtest::norm(expected, uimg.getMat(ACCESS_READ), NORM_INF), 1.0)
+                << "UMat type=" << type << " interp=" << interp;
+        }
+    }
+}
+
 }} // namespace
 /* End of file. */
