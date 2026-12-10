@@ -708,40 +708,7 @@ namespace
     void voteScale(const double* theta, const double* d12, size_t n, double tTheta, double tD12,
                    double eps, double minScale, double maxScale, double iScaleStep, int* hist)
     {
-        size_t k = 0;
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-        const int vlanes = VTraits<v_float64>::vlanes();
-        uint64 maskBuf[VTraits<v_float64>::max_nlanes];
-        int idxBuf[VTraits<v_int32>::max_nlanes];
-        const v_float64 vTheta = vx_setall_f64(tTheta);
-        const v_float64 vEps = vx_setall_f64(eps);
-        const v_float64 vD12 = vx_setall_f64(tD12);
-        const v_float64 vMin = vx_setall_f64(minScale);
-        const v_float64 vMax = vx_setall_f64(maxScale);
-        const v_float64 vInvStep = vx_setall_f64(iScaleStep);
-        for (; k + 2 * vlanes <= n; k += 2 * vlanes)
-        {
-            const v_float64 e0 = angleEq(vx_load(theta + k), vTheta, vEps);
-            const v_float64 e1 = angleEq(vx_load(theta + k + vlanes), vTheta, vEps);
-            if (!v_check_any(v_or(e0, e1)))
-                continue;
-            for (int h = 0; h < 2; ++h)
-            {
-                const size_t kk = k + h * vlanes;
-                const v_float64 s = v_div(vx_load(d12 + kk), vD12);
-                const v_float64 m = v_and(h == 0 ? e0 : e1, v_and(v_ge(s, vMin), v_le(s, vMax)));
-                if (!v_check_any(m))
-                    continue;
-                v_store(idxBuf, v_round(v_mul(v_sub(s, vMin), vInvStep)));
-                v_store(maskBuf, v_reinterpret_as_u64(m));
-                for (int l = 0; l < vlanes; ++l)
-                    if (maskBuf[l])
-                        ++hist[idxBuf[l]];
-            }
-        }
-        vx_cleanup();
-#endif
-        for (; k < n; ++k)
+        for (size_t k = 0; k < n; ++k)
         {
             if (angleEq(theta[k], tTheta, eps))
             {
@@ -822,53 +789,7 @@ namespace
     void votePosition(const double* theta, const double* p1x, const double* p1y,
                       const double* p2x, const double* p2y, size_t n, const PositionVoteParams& params)
     {
-        size_t k = 0;
-#if (CV_SIMD_64F || CV_SIMD_SCALABLE_64F)
-        const int vlanes = VTraits<v_float64>::vlanes();
-        uint64 maskBuf[VTraits<v_float64>::max_nlanes];
-        double xBuf[VTraits<v_float64>::max_nlanes], yBuf[VTraits<v_float64>::max_nlanes];
-        const v_float64 vTheta = vx_setall_f64(params.tTheta);
-        const v_float64 vEps = vx_setall_f64(params.eps);
-        const v_float64 vIdp = vx_setall_f64(params.idp);
-        const v_float64 vR1X = vx_setall_f64(params.r1.x), vR1Y = vx_setall_f64(params.r1.y);
-        const v_float64 vR2X = vx_setall_f64(params.r2.x), vR2Y = vx_setall_f64(params.r2.y);
-        const v_float64 vOne = vx_setall_f64(1.0), vZero = vx_setzero_f64();
-        const v_float64 vRows = vx_setall_f64((double)params.histRows), vCols = vx_setall_f64((double)params.histCols);
-        for (; k + 2 * vlanes <= n; k += 2 * vlanes)
-        {
-            const v_float64 e0 = angleEq(vx_load(theta + k), vTheta, vEps);
-            const v_float64 e1 = angleEq(vx_load(theta + k + vlanes), vTheta, vEps);
-            if (!v_check_any(v_or(e0, e1)))
-                continue;
-            for (int h = 0; h < 2; ++h)
-            {
-                const v_float64 e = h == 0 ? e0 : e1;
-                if (!v_check_any(e))
-                    continue;
-                const size_t kk = k + h * vlanes;
-                const v_float64 c1x = v_mul(v_sub(vx_load(p1x + kk), vR1X), vIdp);
-                const v_float64 c1y = v_mul(v_sub(vx_load(p1y + kk), vR1Y), vIdp);
-                const v_float64 c2x = v_mul(v_sub(vx_load(p2x + kk), vR2X), vIdp);
-                const v_float64 c2y = v_mul(v_sub(vx_load(p2y + kk), vR2Y), vIdp);
-                const v_float64 tooFar = v_or(v_gt(v_abs(v_sub(c1x, c2x)), vOne),
-                                              v_gt(v_abs(v_sub(c1y, c2y)), vOne));
-                const v_float64 inBounds = v_and(v_and(v_ge(c1y, vZero), v_lt(c1y, vRows)),
-                                            v_and(v_ge(c1x, vZero), v_lt(c1x, vCols)));
-                const v_float64 notTooFar = v_reinterpret_as_f64(v_not(v_reinterpret_as_u64(tooFar)));
-                const v_float64 m = v_and(v_and(e, notTooFar), inBounds);
-                if (!v_check_any(m))
-                    continue;
-                v_store(maskBuf, v_reinterpret_as_u64(m));
-                v_store(xBuf, c1x);
-                v_store(yBuf, c1y);
-                for (int l = 0; l < vlanes; ++l)
-                    if (maskBuf[l])
-                        addPositionVote<Atomic>(params, xBuf[l], yBuf[l]);
-            }
-        }
-        vx_cleanup();
-#endif
-        for (; k < n; ++k)
+        for (size_t k = 0; k < n; ++k)
         {
             if (angleEq(theta[k], params.tTheta, params.eps))
             {
