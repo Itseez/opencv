@@ -931,6 +931,16 @@ void repeat(InputArray _src, int ny, int nx, OutputArray _dst)
         return;
     }
     CV_Assert( (int64_t)ssize.height * ny <= INT_MAX && (int64_t)ssize.width * nx <= INT_MAX );
+
+    // A 1D Mat repeated horizontally stays 1D. Vertical repetition (ny > 1)
+    // introduces a second axis, so it keeps the documented 2D result rather
+    // than flattening the requested rows away.
+    if( _src.dims() == 1 && ny == 1 )
+    {
+        repeat(_src, std::vector<int>(1, nx), _dst);
+        return;
+    }
+
     _dst.create(ssize.height*ny, ssize.width*nx, _src.type());
 
 #if !defined __APPLE__
