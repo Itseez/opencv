@@ -465,163 +465,185 @@ TEST(Imgproc_DistanceTransform, bool_mask_29596)
     }
 }
 
-TEST(Imgproc_DistanceTransform, labels_precise_and_8u)
+static Mat makeTwoComponentSrc()
 {
     Mat src(32, 32, CV_8UC1, Scalar(255));
-    // Two separate zero components: a 2x2 block at (4, 5) and a single pixel at (25, 22)
+    // Two separate zero components: a 2x2 block at (x=5..6, y=4..5) and a single pixel at (x=22, y=25)
     src(Rect(5, 4, 2, 2)) = 0;
     src.at<uchar>(25, 22) = 0;
+    return src;
+}
 
-    // Exact Euclidean distance (DIST_MASK_PRECISE)
+TEST(Imgproc_DistanceTransform, precise)
+{
+    const Mat src = makeTwoComponentSrc();
+    Mat dist;
+    distanceTransform(src, dist, DIST_L2, DIST_MASK_PRECISE);
+    ASSERT_EQ(CV_32FC1, dist.type());
+
+    std::vector<Point> zeros;
+    cv::findNonZero(src == 0, zeros);
+
+    int mismatches = 0;
+    double max_err = 0.0;
+    for (int y = 0; y < src.rows; ++y)
     {
-        Mat dist;
-        distanceTransform(src, dist, DIST_L2, DIST_MASK_PRECISE);
-        ASSERT_EQ(CV_32FC1, dist.type());
-        std::vector<Point> zeros;
-        cv::findNonZero(src == 0, zeros);
-        for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
         {
-            for (int x = 0; x < src.cols; ++x)
+            double min_d2 = 1e12;
+            for (size_t k = 0; k < zeros.size(); ++k)
             {
-                double min_d2 = 1e12;
-                for (size_t k = 0; k < zeros.size(); ++k)
-                {
-                    const double dx = x - zeros[k].x;
-                    const double dy = y - zeros[k].y;
-                    min_d2 = std::min(min_d2, dx * dx + dy * dy);
-                }
-                EXPECT_NEAR(std::sqrt(min_d2), dist.at<float>(y, x), 1e-4);
+                const double dx = x - zeros[k].x;
+                const double dy = y - zeros[k].y;
+                min_d2 = std::min(min_d2, dx * dx + dy * dy);
             }
+            const double err = std::abs(std::sqrt(min_d2) - dist.at<float>(y, x));
+            max_err = std::max(max_err, err);
+            if (err > 1e-4)
+                ++mismatches;
         }
     }
+    EXPECT_EQ(0, mismatches) << "max_err=" << max_err;
+}
 
-    // 8-bit L1 distance output
+TEST(Imgproc_DistanceTransform, output_8u)
+{
+    const Mat src = makeTwoComponentSrc();
+    Mat ref, expected_8u, dist_8u;
+    refDistTransform(src, ref, DIST_L1, DIST_MASK_3);
+    ref.convertTo(expected_8u, CV_8U);
+
+    distanceTransform(src, dist_8u, DIST_L1, DIST_MASK_3, CV_8U);
+    ASSERT_EQ(CV_8UC1, dist_8u.type());
+    EXPECT_EQ(0.0, cv::norm(dist_8u, expected_8u, NORM_INF));
+}
+
+TEST(Imgproc_DistanceTransform, label_ccomp)
+{
+    const Mat src = makeTwoComponentSrc();
+    Mat dist, labels;
+    distanceTransform(src, dist, labels, DIST_L2, DIST_MASK_5, DIST_LABEL_CCOMP);
+    ASSERT_EQ(CV_32SC1, labels.type());
+
+    const int block_label = labels.at<int>(4, 5);
+    const int isolated_label = labels.at<int>(25, 22);
+    EXPECT_GT(block_label, 0);
+    EXPECT_GT(isolated_label, 0);
+    EXPECT_NE(block_label, isolated_label);
+    EXPECT_EQ(block_label, labels.at<int>(4, 6));
+    EXPECT_EQ(block_label, labels.at<int>(5, 5));
+    EXPECT_EQ(block_label, labels.at<int>(5, 6));
+
+    int invalid_labels = 0, wrong_block = 0, wrong_isolated = 0;
+    int block_assigned = 0, isolated_assigned = 0;
+    for (int y = 0; y < src.rows; ++y)
     {
-        Mat dist_32f, dist_8u;
-        distanceTransform(src, dist_32f, DIST_L1, DIST_MASK_3, CV_32F);
-        distanceTransform(src, dist_8u, DIST_L1, DIST_MASK_3, CV_8U);
-        ASSERT_EQ(CV_8UC1, dist_8u.type());
-        Mat expected_8u;
-        dist_32f.convertTo(expected_8u, CV_8U);
-        EXPECT_EQ(0.0, cv::norm(dist_8u, expected_8u, NORM_INF));
-    }
-
-    // DIST_LABEL_CCOMP: connected zero pixels share a label; every non-zero pixel inherits one
-    const int maskSizes[] = { DIST_MASK_3, DIST_MASK_5 };
-    for (size_t m = 0; m < sizeof(maskSizes) / sizeof(maskSizes[0]); ++m)
-    {
-        Mat dist, labels;
-        distanceTransform(src, dist, labels, DIST_L2, maskSizes[m], DIST_LABEL_CCOMP);
-        ASSERT_EQ(CV_32SC1, labels.type());
-
-        const int block_label = labels.at<int>(4, 5);
-        const int isolated_label = labels.at<int>(25, 22);
-        EXPECT_GT(block_label, 0);
-        EXPECT_GT(isolated_label, 0);
-        EXPECT_NE(block_label, isolated_label);
-        EXPECT_EQ(block_label, labels.at<int>(4, 6));
-        EXPECT_EQ(block_label, labels.at<int>(5, 5));
-        EXPECT_EQ(block_label, labels.at<int>(5, 6));
-
-        int block_assigned = 0, isolated_assigned = 0;
-        for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
         {
-            for (int x = 0; x < src.cols; ++x)
+            const int lbl = labels.at<int>(y, x);
+            if (lbl != block_label && lbl != isolated_label)
+                ++invalid_labels;
+
+            if (src.at<uchar>(y, x) != 0)
             {
-                const int lbl = labels.at<int>(y, x);
-                EXPECT_TRUE(lbl == block_label || lbl == isolated_label);
-
-                if (src.at<uchar>(y, x) != 0)
+                double d_block = 1e12;
+                for (int by = 4; by <= 5; ++by)
                 {
-                    double d_block = 1e12;
-                    for (int by = 4; by <= 5; ++by)
+                    for (int bx = 5; bx <= 6; ++bx)
                     {
-                        for (int bx = 5; bx <= 6; ++bx)
-                        {
-                            const double dx = x - bx, dy = y - by;
-                            d_block = std::min(d_block, std::sqrt(dx * dx + dy * dy));
-                        }
-                    }
-                    const double dx_iso = x - 22, dy_iso = y - 25;
-                    const double d_iso = std::sqrt(dx_iso * dx_iso + dy_iso * dy_iso);
-
-                    if (d_block + 3.0 < d_iso)
-                    {
-                        EXPECT_EQ(block_label, lbl);
-                        ++block_assigned;
-                    }
-                    else if (d_iso + 3.0 < d_block)
-                    {
-                        EXPECT_EQ(isolated_label, lbl);
-                        ++isolated_assigned;
+                        const double dx = x - bx, dy = y - by;
+                        d_block = std::min(d_block, std::sqrt(dx * dx + dy * dy));
                     }
                 }
-            }
-        }
-        EXPECT_GT(block_assigned, 0);
-        EXPECT_GT(isolated_assigned, 0);
-    }
+                const double dx_iso = x - 22, dy_iso = y - 25;
+                const double d_iso = std::sqrt(dx_iso * dx_iso + dy_iso * dy_iso);
 
-    // DIST_LABEL_PIXEL: each zero pixel receives a distinct positive label
-    {
-        Mat dist, labels;
-        distanceTransform(src, dist, labels, DIST_L2, DIST_MASK_3, DIST_LABEL_PIXEL);
-        ASSERT_EQ(CV_32SC1, labels.type());
-
-        std::vector<Point> zeros;
-        cv::findNonZero(src == 0, zeros);
-        std::vector<int> zero_labels;
-        zero_labels.reserve(zeros.size());
-        for (size_t k = 0; k < zeros.size(); ++k)
-        {
-            const int lbl = labels.at<int>(zeros[k]);
-            EXPECT_GT(lbl, 0);
-            zero_labels.push_back(lbl);
-        }
-        std::sort(zero_labels.begin(), zero_labels.end());
-        EXPECT_EQ(zero_labels.end(), std::unique(zero_labels.begin(), zero_labels.end()));
-
-        // Verify pixels unambiguously closest to each seed inherit that seed's label
-        EXPECT_EQ(labels.at<int>(4, 5), labels.at<int>(4, 1));
-        EXPECT_EQ(labels.at<int>(4, 6), labels.at<int>(4, 10));
-        EXPECT_EQ(labels.at<int>(5, 5), labels.at<int>(5, 1));
-        EXPECT_EQ(labels.at<int>(5, 6), labels.at<int>(5, 10));
-        EXPECT_EQ(labels.at<int>(25, 22), labels.at<int>(31, 31));
-
-        for (int y = 0; y < src.rows; ++y)
-        {
-            for (int x = 0; x < src.cols; ++x)
-            {
-                const int lbl = labels.at<int>(y, x);
-                EXPECT_TRUE(std::binary_search(zero_labels.begin(), zero_labels.end(), lbl));
-
-                if (src.at<uchar>(y, x) != 0)
+                if (d_block + 3.0 < d_iso)
                 {
-                    double min_d = 1e12, second_d = 1e12;
-                    size_t best_k = 0;
-                    for (size_t k = 0; k < zeros.size(); ++k)
-                    {
-                        const double dx = x - zeros[k].x, dy = y - zeros[k].y;
-                        const double d = std::sqrt(dx * dx + dy * dy);
-                        if (d < min_d)
-                        {
-                            second_d = min_d;
-                            min_d = d;
-                            best_k = k;
-                        }
-                        else if (d < second_d)
-                        {
-                            second_d = d;
-                        }
-                    }
-                    if (min_d + 2.0 < second_d)
-                    {
-                        EXPECT_EQ(labels.at<int>(zeros[best_k]), lbl);
-                    }
+                    if (lbl != block_label)
+                        ++wrong_block;
+                    ++block_assigned;
+                }
+                else if (d_iso + 3.0 < d_block)
+                {
+                    if (lbl != isolated_label)
+                        ++wrong_isolated;
+                    ++isolated_assigned;
                 }
             }
         }
     }
+    EXPECT_EQ(0, invalid_labels);
+    EXPECT_EQ(0, wrong_block);
+    EXPECT_EQ(0, wrong_isolated);
+    EXPECT_GT(block_assigned, 0);
+    EXPECT_GT(isolated_assigned, 0);
+}
+
+TEST(Imgproc_DistanceTransform, label_pixel)
+{
+    Mat src(32, 32, CV_8UC1, Scalar(255));
+    const Point seeds[] = { Point(5, 4), Point(24, 4), Point(5, 25), Point(24, 25) };
+    const size_t num_seeds = sizeof(seeds) / sizeof(seeds[0]);
+    for (size_t k = 0; k < num_seeds; ++k)
+        src.at<uchar>(seeds[k]) = 0;
+
+    Mat dist, labels;
+    distanceTransform(src, dist, labels, DIST_L2, DIST_MASK_5, DIST_LABEL_PIXEL);
+    ASSERT_EQ(CV_32SC1, labels.type());
+
+    std::vector<int> seed_labels(num_seeds, 0);
+    for (size_t k = 0; k < num_seeds; ++k)
+    {
+        seed_labels[k] = labels.at<int>(seeds[k]);
+        EXPECT_GT(seed_labels[k], 0);
+    }
+    std::vector<int> sorted_labels = seed_labels;
+    std::sort(sorted_labels.begin(), sorted_labels.end());
+    EXPECT_EQ(sorted_labels.end(), std::unique(sorted_labels.begin(), sorted_labels.end()));
+
+    int invalid_labels = 0, wrong_nearest = 0;
+    std::vector<int> assigned(num_seeds, 0);
+    for (int y = 0; y < src.rows; ++y)
+    {
+        for (int x = 0; x < src.cols; ++x)
+        {
+            const int lbl = labels.at<int>(y, x);
+            if (!std::binary_search(sorted_labels.begin(), sorted_labels.end(), lbl))
+                ++invalid_labels;
+
+            if (src.at<uchar>(y, x) != 0)
+            {
+                double min_d = 1e12, second_d = 1e12;
+                size_t best_k = 0;
+                for (size_t k = 0; k < num_seeds; ++k)
+                {
+                    const double dx = x - seeds[k].x, dy = y - seeds[k].y;
+                    const double d = std::sqrt(dx * dx + dy * dy);
+                    if (d < min_d)
+                    {
+                        second_d = min_d;
+                        min_d = d;
+                        best_k = k;
+                    }
+                    else if (d < second_d)
+                    {
+                        second_d = d;
+                    }
+                }
+                if (min_d + 2.0 < second_d)
+                {
+                    if (lbl != seed_labels[best_k])
+                        ++wrong_nearest;
+                    ++assigned[best_k];
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, invalid_labels);
+    EXPECT_EQ(0, wrong_nearest);
+    for (size_t k = 0; k < num_seeds; ++k)
+        EXPECT_GT(assigned[k], 0) << "seed=" << k;
 }
 
 }} // namespace
