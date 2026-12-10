@@ -951,6 +951,26 @@ TEST(Resize, Area_integer_scale_8u)
     }
 }
 
+TEST(Resize, Area_tall_image)
+{
+    Mat src(131074, 12, CV_8UC1, Scalar(123));
+    // A change at row 65536 makes reads from wrapped source rows visible.
+    src.rowRange(65536, src.rows).setTo(173);
+
+    const Size dstSize(5, src.rows / 2);
+    Mat dst = Mat::zeros(dstSize, CV_8UC1);
+    Mat expected(dstSize, CV_8UC1, Scalar(123));
+    expected.rowRange(32768, expected.rows).setTo(173);
+
+    const int threads = getNumThreads();
+    setNumThreads(1);
+    cv::resize(src, dst, Size(), 0.4, 0.5, INTER_AREA);
+    setNumThreads(threads);
+
+    ASSERT_EQ(dstSize, dst.size());
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+}
+
 TEST(Resize, lanczos4_regression_16192)
 {
     Size src_size(11, 17);
