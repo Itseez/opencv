@@ -50,7 +50,34 @@
 namespace cv
 {
 
-static int CV_KMEANS_PARALLEL_GRANULARITY = (int)utils::getConfigurationParameterSizeT("OPENCV_KMEANS_PARALLEL_GRANULARITY", 1000);
+static inline size_t ceilDiv(size_t a, size_t b) {
+    return std::max((a + b - 1) / b, (size_t)1);
+}
+
+static double kmeansStripes(size_t work, bool spreadOverThreads = false)
+{
+    static const size_t userGranularity =
+        utils::getConfigurationParameterSizeT("OPENCV_KMEANS_PARALLEL_GRANULARITY", 0);
+
+    if (userGranularity > 0)
+        return (double)ceilDiv(work, userGranularity);
+
+    const char* framework = currentParallelFramework();
+    const bool msConcurrency = framework &&
+        (strcmp(framework, "ms-concurrency") == 0 || strcmp(framework, "winrt-concurrency") == 0);
+    if (!msConcurrency)
+        return (double)ceilDiv(work, 1000);
+
+    if (work < 2000)
+        return 1.0;
+    size_t stripes = std::max(ceilDiv(work, 4000), (size_t)3);
+    if (spreadOverThreads)
+    {
+        const size_t byWork = ceilDiv(work, 1000);
+        stripes = std::max(stripes, std::min((size_t)std::max(getNumThreads(), 1), byWork));
+    }
+    return (double)stripes;
+}
 
 static void generateRandomCenter(int dims, const Vec2f* box, float* center, RNG& rng)
 {
@@ -129,7 +156,7 @@ static void generateCentersPP(const Mat& data, Mat& _out_centers,
 
             parallel_for_(Range(0, N),
                           KMeansPPDistanceComputer(tdist2, data, dist, ci),
-                          (double)divUp((size_t)(dims * N), CV_KMEANS_PARALLEL_GRANULARITY));
+                          kmeansStripes((size_t)dims * N));
             double s = 0;
             int i = 0;
         #if CV_ENABLE_UNROLLED
@@ -440,14 +467,14 @@ double cv::kmeans( InputArray _data, int K,
             if (isLastIter)
             {
                 // don't re-assign labels to avoid creation of empty clusters
-                parallel_for_(Range(0, N), KMeansDistanceComputer<true>(dists.data(), labels, data, centers), (double)divUp((size_t)(dims * N), CV_KMEANS_PARALLEL_GRANULARITY));
+                parallel_for_(Range(0, N), KMeansDistanceComputer<true>(dists.data(), labels, data, centers), kmeansStripes((size_t)dims * N));
                 compactness = sum(Mat(Size(N, 1), CV_64F, &dists[0]))[0];
                 break;
             }
             else
             {
                 // assign labels
-                parallel_for_(Range(0, N), KMeansDistanceComputer<false>(dists.data(), labels, data, centers), (double)divUp((size_t)(dims * N * K), CV_KMEANS_PARALLEL_GRANULARITY));
+                parallel_for_(Range(0, N), KMeansDistanceComputer<false>(dists.data(), labels, data, centers), kmeansStripes((size_t)dims * N * K, true));
             }
         }
 
