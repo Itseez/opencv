@@ -1289,85 +1289,111 @@ void resizeLinearVRow(const s16 * src0, const s16 * src1, u8 * dst, s16 beta0, s
     }
 }
 
+// Resizes a range of destination rows with the tables that all ranges share
+template <int channels>
+struct ResizeLinearRows : public RowRangeBody
+{
+    Size2D ssize, dsize;
+    const u8 * srcBase;
+    ptrdiff_t srcStride;
+    u8 * dstBase;
+    ptrdiff_t dstStride;
+    f64 hr;
+    std::vector<s32> ofs, base;
+    std::vector<s16> weight;
+    std::vector<u8> idx;
+    size_t table;
+
+    ResizeLinearRows(const Size2D &_ssize, const Size2D &_dsize,
+                     const u8 * _srcBase, ptrdiff_t _srcStride,
+                     u8 * _dstBase, ptrdiff_t _dstStride,
+                     f64 wr, f64 _hr)
+        : ssize(_ssize), dsize(_dsize), srcBase(_srcBase), srcStride(_srcStride),
+          dstBase(_dstBase), dstStride(_dstStride), hr(_hr),
+          ofs(_dsize.width), weight(_dsize.width * channels), table(0)
+    {
+        for (size_t dx = 0; dx < dsize.width; ++dx)
+        {
+            f32 fx = (f32)((dx + 0.5) * wr - 0.5);
+            ptrdiff_t sx = (ptrdiff_t)floorf(fx);
+            fx -= sx;
+
+            if (sx < 0)
+            {
+                sx = 0;
+                fx = 0.f;
+            }
+            // the row kernels read pixels sx and sx + 1, so the last column is the second of a pair
+            if (sx >= (ptrdiff_t)ssize.width - 1)
+            {
+                sx = ssize.width - 2;
+                fx = 1.f;
+            }
+
+            ofs[dx] = (s32)(sx * channels);
+            std::fill_n(&weight[dx * channels], channels, (s16)(-16 * lrintf(fx * RESIZE_COEF_SCALE)));
+        }
+
+        if (channels == 1)
+        {
+            if (buildTables(ofs, ssize.width, Table16::size, base, idx))
+                table = Table16::size;
+            else if (buildTables(ofs, ssize.width, Table32::size, base, idx))
+                table = Table32::size;
+        }
+    }
+
+    void run(size_t begin, size_t end) const override
+    {
+        const size_t width = dsize.width * channels;
+        std::vector<s16> buf(width * 2);
+        s16 * rows[2] = { &buf[0], &buf[width] };
+        ptrdiff_t cached[2] = { -1, -1 };
+
+        for (size_t dy = begin; dy < end; ++dy)
+        {
+            f32 fy = (f32)((dy + 0.5) * hr - 0.5);
+            ptrdiff_t sy = (ptrdiff_t)floorf(fy);
+            fy -= sy;
+
+            ptrdiff_t src_rows[2] = { std::max<ptrdiff_t>(sy, 0),
+                                      std::min<ptrdiff_t>(sy + 1, ssize.height - 1) };
+            // when upscaling or moving by one row, the lower row becomes the upper one
+            if (src_rows[0] == cached[1])
+            {
+                std::swap(rows[0], rows[1]);
+                std::swap(cached[0], cached[1]);
+            }
+            for (int k = 0; k < 2; ++k)
+            {
+                if (src_rows[k] != cached[k])
+                {
+                    const u8 * src = internal::getRowPtr(srcBase, srcStride, src_rows[k]);
+                    if (table == Table16::size)
+                        resizeLinearHRowTable<Table16>(src, rows[k], base, idx, &weight[0], dsize.width);
+                    else if (table == Table32::size)
+                        resizeLinearHRowTable<Table32>(src, rows[k], base, idx, &weight[0], dsize.width);
+                    else
+                        resizeLinearHRow<channels>(src, rows[k], &ofs[0], &weight[0], dsize.width);
+                    cached[k] = src_rows[k];
+                }
+            }
+
+            resizeLinearVRow(rows[0], rows[1], internal::getRowPtr(dstBase, dstStride, dy),
+                             (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE),
+                             (s16)lrintf(fy * RESIZE_COEF_SCALE), width);
+        }
+    }
+};
+
 template <int channels>
 void resizeLinearOpenCVchan(const Size2D &ssize, const Size2D &dsize,
                             const u8 * srcBase, ptrdiff_t srcStride,
                             u8 * dstBase, ptrdiff_t dstStride,
-                            f64 wr, f64 hr)
+                            f64 wr, f64 hr, RowRangeRunner runner)
 {
-    std::vector<s32> ofs(dsize.width);
-    std::vector<s16> weight(dsize.width * channels);
-    for (size_t dx = 0; dx < dsize.width; ++dx)
-    {
-        f32 fx = (f32)((dx + 0.5) * wr - 0.5);
-        ptrdiff_t sx = (ptrdiff_t)floorf(fx);
-        fx -= sx;
-
-        if (sx < 0)
-        {
-            sx = 0;
-            fx = 0.f;
-        }
-        // the row kernels read pixels sx and sx + 1, so the last column is the second of a pair
-        if (sx >= (ptrdiff_t)ssize.width - 1)
-        {
-            sx = ssize.width - 2;
-            fx = 1.f;
-        }
-
-        ofs[dx] = (s32)(sx * channels);
-        std::fill_n(&weight[dx * channels], channels, (s16)(-16 * lrintf(fx * RESIZE_COEF_SCALE)));
-    }
-
-    std::vector<s32> base;
-    std::vector<u8> idx;
-    size_t table = 0;
-    if (channels == 1)
-    {
-        if (buildTables(ofs, ssize.width, Table16::size, base, idx))
-            table = Table16::size;
-        else if (buildTables(ofs, ssize.width, Table32::size, base, idx))
-            table = Table32::size;
-    }
-
-    const size_t width = dsize.width * channels;
-    std::vector<s16> buf(width * 2);
-    s16 * rows[2] = { &buf[0], &buf[width] };
-    ptrdiff_t cached[2] = { -1, -1 };
-
-    for (size_t dy = 0; dy < dsize.height; ++dy)
-    {
-        f32 fy = (f32)((dy + 0.5) * hr - 0.5);
-        ptrdiff_t sy = (ptrdiff_t)floorf(fy);
-        fy -= sy;
-
-        ptrdiff_t src_rows[2] = { std::max<ptrdiff_t>(sy, 0),
-                                  std::min<ptrdiff_t>(sy + 1, ssize.height - 1) };
-        // when upscaling or moving by one row, the lower row becomes the upper one
-        if (src_rows[0] == cached[1])
-        {
-            std::swap(rows[0], rows[1]);
-            std::swap(cached[0], cached[1]);
-        }
-        for (int k = 0; k < 2; ++k)
-        {
-            if (src_rows[k] != cached[k])
-            {
-                const u8 * src = internal::getRowPtr(srcBase, srcStride, src_rows[k]);
-                if (table == Table16::size)
-                    resizeLinearHRowTable<Table16>(src, rows[k], base, idx, &weight[0], dsize.width);
-                else if (table == Table32::size)
-                    resizeLinearHRowTable<Table32>(src, rows[k], base, idx, &weight[0], dsize.width);
-                else
-                    resizeLinearHRow<channels>(src, rows[k], &ofs[0], &weight[0], dsize.width);
-                cached[k] = src_rows[k];
-            }
-        }
-
-        resizeLinearVRow(rows[0], rows[1], internal::getRowPtr(dstBase, dstStride, dy),
-                         (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE),
-                         (s16)lrintf(fy * RESIZE_COEF_SCALE), width);
-    }
+    ResizeLinearRows<channels> body(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
+    runner(Size2D(dsize.width * channels, dsize.height), body);
 }
 
 } // namespace
@@ -1377,7 +1403,7 @@ void resizeLinearOpenCVchan(const Size2D &ssize, const Size2D &dsize,
 void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                         const u8 * srcBase, ptrdiff_t srcStride,
                         u8 * dstBase, ptrdiff_t dstStride,
-                        f64 wr, f64 hr, u32 channels)
+                        f64 wr, f64 hr, u32 channels, RowRangeRunner runner)
 {
     internal::assertSupportedConfiguration(wr > 0 && hr > 0 &&
                                            (dsize.width - 0.5) * wr - 0.5 < ssize.width &&
@@ -1387,9 +1413,9 @@ void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                                            isResizeLinearOpenCVSupported(ssize, dsize, channels));
 #ifdef CAROTENE_NEON
     if (1 == channels)
-        resizeLinearOpenCVchan<1>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
+        resizeLinearOpenCVchan<1>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr, runner);
     else if (4 == channels)
-        resizeLinearOpenCVchan<4>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
+        resizeLinearOpenCVchan<4>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr, runner);
 #else
     (void)ssize;
     (void)dsize;
@@ -1400,6 +1426,7 @@ void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
     (void)wr;
     (void)hr;
     (void)channels;
+    (void)runner;
 #endif
 }
 
