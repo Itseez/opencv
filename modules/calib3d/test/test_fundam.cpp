@@ -1667,10 +1667,10 @@ TEST(Calib3d_Rodrigues, small_and_near_pi_angles)
     for (const Vec3d& r0 : cases)
     {
         Matx33d R;
-        Rodrigues(r0, R);
+        cv::Rodrigues(r0, R);
         Vec3d r1;
         Mat J;
-        Rodrigues(R, r1, J);
+        cv::Rodrigues(R, r1, J);
         EXPECT_LE(cv::norm(r1 - r0), 1e-12) << "r0 = " << r0 << ", r1 = " << r1;
 
         if (CV_PI - cv::norm(r0) < 1e-6)
@@ -1680,11 +1680,11 @@ TEST(Calib3d_Rodrigues, small_and_near_pi_angles)
         for (const Vec3d& w : dirs)
         {
             Matx33d Ep, Em;
-            Rodrigues(w*h, Ep);
-            Rodrigues(-w*h, Em);
+            cv::Rodrigues(w*h, Ep);
+            cv::Rodrigues(-w*h, Em);
             Vec3d rp, rm;
-            Rodrigues(Matx33d(R*Ep), rp);
-            Rodrigues(Matx33d(R*Em), rm);
+            cv::Rodrigues(Matx33d(R*Ep), rp);
+            cv::Rodrigues(Matx33d(R*Em), rm);
             Vec3d dr_num = (rp - rm)*(0.5/h);
             Matx33d wx(0, -w[2], w[1], w[2], 0, -w[0], -w[1], w[0], 0);
             Matx33d dR = R*wx;
