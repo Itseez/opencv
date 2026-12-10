@@ -2479,8 +2479,8 @@ static std::vector<Point3d> extrinsicGuessTestCube(double scale, const Point3d& 
 static double extrinsicGuessRotationDistanceInf(InputArray r1, InputArray r2)
 {
     Mat R1, R2;
-    Rodrigues(r1, R1);
-    Rodrigues(r2, R2);
+    cv::Rodrigues(r1, R1);
+    cv::Rodrigues(r2, R2);
     return cvtest::norm(R1, R2, NORM_INF);
 }
 
