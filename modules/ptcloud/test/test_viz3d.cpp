@@ -296,68 +296,70 @@ static void writeBinaryFloat(std::ofstream& f, float v, bool bigEndian)
     f.write(reinterpret_cast<const char*>(b), 4);
 }
 
+typedef ::testing::TestWithParam<bool> SplatBinaryPly;
+
 // Binary 3DGS PLY (both endiannesses) with extra skipped f_rest_* properties.
-TEST(Splat, load_ply_binary)
+TEST_P(SplatBinaryPly, load_ply_binary)
 {
-    for (bool bigEndian : { false, true })
+    const bool bigEndian = GetParam();
+    std::string path = tempfile(bigEndian ? "splats_be.ply" : "splats_le.ply");
     {
-        std::string path = tempfile(bigEndian ? "splats_be.ply" : "splats_le.ply");
-        {
-            std::ofstream f(path, std::ios::binary);
-            f << "ply\n"
-              << "format " << (bigEndian ? "binary_big_endian" : "binary_little_endian") << " 1.0\n"
-              << "element vertex 2\n"
-              << "property float x\nproperty float y\nproperty float z\n"
-              << "property float nx\nproperty float ny\nproperty float nz\n"
-              << "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n";
-            for (int k = 0; k < 45; k++)
-                f << "property float f_rest_" << k << "\n";
-            f << "property float opacity\n"
-              << "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
-              << "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n"
-              << "end_header\n";
+        std::ofstream f(path, std::ios::binary);
+        f << "ply\n"
+          << "format " << (bigEndian ? "binary_big_endian" : "binary_little_endian") << " 1.0\n"
+          << "element vertex 2\n"
+          << "property float x\nproperty float y\nproperty float z\n"
+          << "property float nx\nproperty float ny\nproperty float nz\n"
+          << "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n";
+        for (int k = 0; k < 45; k++)
+            f << "property float f_rest_" << k << "\n";
+        f << "property float opacity\n"
+          << "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
+          << "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n"
+          << "end_header\n";
 
-            for (int i = 0; i < 2; i++)
-            {
-                writeBinaryFloat(f, 1.f + 3.f * i, bigEndian);
-                writeBinaryFloat(f, 2.f + 3.f * i, bigEndian);
-                writeBinaryFloat(f, 3.f + 3.f * i, bigEndian);
-                for (int k = 0; k < 3; k++)
-                    writeBinaryFloat(f, 99.f, bigEndian); // nx, ny, nz (skipped)
-                for (int k = 0; k < 3; k++)
-                    writeBinaryFloat(f, 0.f, bigEndian);  // f_dc_0..2
-                for (int k = 0; k < 45; k++)
-                    writeBinaryFloat(f, -42.f, bigEndian); // f_rest_0..44 (skipped)
-                writeBinaryFloat(f, 0.f, bigEndian);      // opacity -> 0.5
-                writeBinaryFloat(f, std::log(2.f), bigEndian);
-                writeBinaryFloat(f, std::log(3.f), bigEndian);
-                writeBinaryFloat(f, std::log(4.f), bigEndian);
-                writeBinaryFloat(f, 1.f, bigEndian);      // identity quat
-                writeBinaryFloat(f, 0.f, bigEndian);
-                writeBinaryFloat(f, 0.f, bigEndian);
-                writeBinaryFloat(f, 0.f, bigEndian);
-            }
-        }
-
-        Mat splats;
-        loadGaussianSplats(path, splats);
-        remove(path.c_str());
-
-        ASSERT_EQ(splats.rows, 2) << "bigEndian=" << bigEndian;
-        ASSERT_EQ(splats.cols, (int)GAUSSIAN_SPLAT_STRIDE);
-        EXPECT_NEAR(splats.ptr<float>(0)[GAUSSIAN_SPLAT_POS + 0], 1.f, 1e-6f);
-        EXPECT_NEAR(splats.ptr<float>(1)[GAUSSIAN_SPLAT_POS + 2], 6.f, 1e-6f);
         for (int i = 0; i < 2; i++)
         {
-            const float* d = splats.ptr<float>(i);
-            EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 0], 4.f, 1e-4f);
-            EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 3], 9.f, 1e-4f);
-            EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 5], 16.f, 1e-4f);
-            EXPECT_NEAR(d[GAUSSIAN_SPLAT_RGB + 0], 0.5f, 1e-5f);
-            EXPECT_NEAR(d[GAUSSIAN_SPLAT_ALPHA], 0.5f, 1e-5f);
+            writeBinaryFloat(f, 1.f + 3.f * i, bigEndian);
+            writeBinaryFloat(f, 2.f + 3.f * i, bigEndian);
+            writeBinaryFloat(f, 3.f + 3.f * i, bigEndian);
+            for (int k = 0; k < 3; k++)
+                writeBinaryFloat(f, 99.f, bigEndian); // nx, ny, nz (skipped)
+            for (int k = 0; k < 3; k++)
+                writeBinaryFloat(f, 0.f, bigEndian);  // f_dc_0..2
+            for (int k = 0; k < 45; k++)
+                writeBinaryFloat(f, -42.f, bigEndian); // f_rest_0..44 (skipped)
+            writeBinaryFloat(f, 0.f, bigEndian);      // opacity -> 0.5
+            writeBinaryFloat(f, std::log(2.f), bigEndian);
+            writeBinaryFloat(f, std::log(3.f), bigEndian);
+            writeBinaryFloat(f, std::log(4.f), bigEndian);
+            writeBinaryFloat(f, 1.f, bigEndian);      // identity quat
+            writeBinaryFloat(f, 0.f, bigEndian);
+            writeBinaryFloat(f, 0.f, bigEndian);
+            writeBinaryFloat(f, 0.f, bigEndian);
         }
     }
+
+    Mat splats;
+    loadGaussianSplats(path, splats);
+    remove(path.c_str());
+
+    ASSERT_EQ(splats.rows, 2) << "bigEndian=" << bigEndian;
+    ASSERT_EQ(splats.cols, (int)GAUSSIAN_SPLAT_STRIDE);
+    EXPECT_NEAR(splats.ptr<float>(0)[GAUSSIAN_SPLAT_POS + 0], 1.f, 1e-6f);
+    EXPECT_NEAR(splats.ptr<float>(1)[GAUSSIAN_SPLAT_POS + 2], 6.f, 1e-6f);
+    for (int i = 0; i < 2; i++)
+    {
+        const float* d = splats.ptr<float>(i);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 0], 4.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 3], 9.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 5], 16.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_RGB + 0], 0.5f, 1e-5f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_ALPHA], 0.5f, 1e-5f);
+    }
 }
+
+INSTANTIATE_TEST_CASE_P(Splat, SplatBinaryPly, ::testing::Values(false, true));
 
 // A truncated binary PLY with a large vertex count (below INT_MAX) must be rejected before allocating.
 TEST(Splat, load_ply_rejects_truncated_binary)
