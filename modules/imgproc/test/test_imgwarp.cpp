@@ -1032,8 +1032,58 @@ TEST(Resize, Linear_2x_up_8u)
         }
 }
 
+typedef testing::TestWithParam<tuple<tuple<Size, Size>, int>> Resize_Linear8u;
+
+// INTER_LINEAR on 8U must stay within the rounding of its fixed-point arithmetic, whichever
+// backend (OpenCV's own kernels or a HAL) handles the size and channel count.
+TEST_P(Resize_Linear8u, close_to_exact_bilinear)
+{
+    const Size ssize = get<0>(get<0>(GetParam())), dsize = get<1>(get<0>(GetParam()));
+    const int cn = get<1>(GetParam());
+
+    Mat storage(ssize.height + 2, ssize.width + 3, CV_8UC(cn));
+    Mat src = storage(Rect(1, 1, ssize.width, ssize.height));
+    theRNG().fill(storage, RNG::UNIFORM, 0, 256);
+
+    Mat dst;
+    resize(src, dst, dsize, 0, 0, INTER_LINEAR);
+
+    const double scale_x = (double)ssize.width / dsize.width, scale_y = (double)ssize.height / dsize.height;
+    Mat expected(dsize, CV_64FC(cn));
+    for (int y = 0; y < dsize.height; y++)
+    {
+        const double sy = std::min(std::max((y + 0.5) * scale_y - 0.5, 0.0), ssize.height - 1.0);
+        const int y0 = cvFloor(sy), y1 = std::min(y0 + 1, ssize.height - 1);
+        for (int x = 0; x < dsize.width; x++)
+        {
+            const double sx = std::min(std::max((x + 0.5) * scale_x - 0.5, 0.0), ssize.width - 1.0);
+            const int x0 = cvFloor(sx), x1 = std::min(x0 + 1, ssize.width - 1);
+            for (int c = 0; c < cn; c++)
+            {
+                const double top = src.ptr(y0)[x0 * cn + c] * (x0 + 1 - sx) + src.ptr(y0)[x1 * cn + c] * (sx - x0);
+                const double bottom = src.ptr(y1)[x0 * cn + c] * (x0 + 1 - sx) + src.ptr(y1)[x1 * cn + c] * (sx - x0);
+                expected.ptr<double>(y)[x * cn + c] = top * (y0 + 1 - sy) + bottom * (sy - y0);
+            }
+        }
+    }
+
+    Mat actual;
+    dst.convertTo(actual, CV_64F);
+    // KleidiCV reaches 1.002 levels, OpenCV's own kernels stay below 1
+    EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), 1.01);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Resize_Linear8u, testing::Combine(
+    testing::Values(make_tuple(Size(9, 8), Size(13, 11)),          // small upscale
+                    make_tuple(Size(160, 128), Size(240, 192)),    // 1.5x upscale
+                    make_tuple(Size(100, 100), Size(333, 333)),    // fractional upscale
+                    make_tuple(Size(256, 256), Size(100, 100)),    // more than 2x downscale
+                    make_tuple(Size(321, 243), Size(214, 162)),    // less than 2x downscale
+                    make_tuple(Size(200, 100), Size(300, 50))),    // upscale one axis, downscale the other
+    testing::Values(1, 3, 4)));
+
 // Horizontal upscaling of 8UC1 (fx > 1) exercises the carotene NEON path
-// (downsample_bilinear_8uc1, wr < 1) on ARM. The leftmost output column used
+// on ARM. The leftmost output column used
 // to extrapolate because the negative sample coordinate produced an
 // out-of-range interpolation weight. Compare against a double-precision
 // bilinear reference; the first column must match like any other.

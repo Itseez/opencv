@@ -1798,7 +1798,7 @@ namespace CAROTENE_NS {
     void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                             const u8 * srcBase, ptrdiff_t srcStride,
                             u8 * dstBase, ptrdiff_t dstStride,
-                            f32 wr, f32 hr, u32 channels);
+                            f64 wr, f64 hr, u32 channels);
     void resizeLinear(const Size2D &ssize, const Size2D &dsize,
                       const u8 * srcBase, ptrdiff_t srcStride,
                       u8 * dstBase, ptrdiff_t dstStride,
