@@ -663,9 +663,9 @@ static bool computeUpdateRates(double learningRate, int nN, int& nShortUpdate, i
     };
 
     //approximate exponential learning curve
-    const double dShort = std::log(0.7) / log1mAlpha + 1.0;
-    const double dMid = std::max(0.0, std::log(0.4) / log1mAlpha - dShort) + 1.0;
-    const double dLong = std::max(0.0, std::log(0.1) / log1mAlpha - dShort - dMid) + 1.0;
+    const double dShort = std::trunc(std::log(0.7) / log1mAlpha) + 1.0;
+    const double dMid = std::max(0.0, std::trunc(std::log(0.4) / log1mAlpha) - dShort) + 1.0;
+    const double dLong = std::max(0.0, std::trunc(std::log(0.1) / log1mAlpha) - dShort - dMid) + 1.0;
 
     const int Kshort = clampK(dShort);
     const int Kmid = clampK(dMid);
