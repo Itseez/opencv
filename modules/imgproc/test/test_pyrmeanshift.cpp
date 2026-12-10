@@ -129,6 +129,6 @@ TEST_P(Imgproc_PyrMeanShift, matchesScalarReferenceLevelZero)
 }
 
 INSTANTIATE_TEST_CASE_P(WindowRadii, Imgproc_PyrMeanShift,
-                        testing::Combine(testing::Values(8, 10, 20), testing::Values(20, 40)));
+                        testing::Combine(testing::Values(8, 10, 20), testing::Values(20, 40, 255, 256)));
 
 }} // namespace
