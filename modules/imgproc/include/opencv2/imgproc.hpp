@@ -2244,6 +2244,17 @@ struct CV_EXPORTS_W_SIMPLE ResizeParams
     //! precision/speed hint, consistent with #warpAffine/#warpPerspective/#remap/#cvtColor.
     //! Reserved -- resize has no approximate path yet.
     CV_PROP_RW AlgorithmHint hint;
+
+    //! output size along the depth axis. A positive @ref dsizeZ or @ref fz selects volumetric
+    //! resize, see the #resize overload. 0 (default) with @ref fz equal to 0 is a 2D resize.
+    CV_PROP_RW int dsizeZ;
+
+    //! scale factor along the depth axis of a volumetric resize; see @ref fx.
+    CV_PROP_RW double fz;
+
+    //! the last dimension of the input tensor holds the channels, as in a NumPy `(D, H, W, C)`
+    //! array; the Mat type is then single-channel. Volumetric resize only.
+    CV_PROP_RW bool channelsLast;
 };
 
 /** @overload
@@ -2265,6 +2276,24 @@ ones. A single image is scheduled by the same rule.
 @ref ResizeParams::coordMode "coordMode", @ref ResizeParams::nearestMode "nearestMode",
 @ref ResizeParams::cubicCoeffA "cubicCoeffA" and @ref ResizeParams::excludeOutside "excludeOutside"
 only change the interpolation tables, so every combination of them runs at the same speed.
+
+A positive @ref ResizeParams::dsizeZ "dsizeZ" or @ref ResizeParams::fz "fz" selects volumetric
+resize of an N-D tensor. Its last three dimensions are depth, height and width and the channels are
+part of the Mat type; with @ref ResizeParams::channelsLast "channelsLast" the layout is depth,
+height, width, channels, with any number of channels. Leading dimensions are batch axes.
+#INTER_NEAREST, #INTER_NEAREST_EXACT and #INTER_LINEAR (trilinear) are supported, for the depths
+the 2D resize accepts with the same flag. @ref ResizeParams::coordMode "coordMode" and
+@ref ResizeParams::nearestMode "nearestMode" apply to all three axes. The slices are resized in 2D
+as single images are, custom HAL included, and then blended along the depth, so integer results are
+rounded after each of the two steps. When the depth keeps its size this is the 2D resize of every
+slice; when height and width keep theirs, only the depth is interpolated.
+
+@code{.py}
+    params = cv.ResizeParams((240, 192))  # (width, height)
+    params.dsizeZ = 32
+    params.channelsLast = True
+    dst = cv.resize(volume, params)       # (D, H, W, C) -> (32, 192, 240, C)
+@endcode
 
 @note A `std::vector<UMat>` is resized element by element on the OpenCL device; the shared tables
 and the single parallel loop apply to the two host-memory kinds.

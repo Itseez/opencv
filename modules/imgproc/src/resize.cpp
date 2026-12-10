@@ -3314,6 +3314,11 @@ int resolveInterpolation(const ResizeParams& params, int depth)
     return params.interpolation;
 }
 
+bool isVolumetric(const ResizeParams& params)
+{
+    return params.dsizeZ > 0 || params.fz > 0;
+}
+
 // Rejects what no kernel covers. Called once per resize(), before any kernel is built.
 void checkResizeParams(const ResizeParams& params)
 {
@@ -3327,6 +3332,10 @@ void checkResizeParams(const ResizeParams& params)
                  "a ResizeParams::coordMode other than ResizeCoord::PIXEL_CENTER needs "
                  "INTER_NEAREST, INTER_LINEAR, INTER_CUBIC or INTER_LANCZOS4 "
                  "(the _EXACT flags included)");
+    if (isVolumetric(params) && params.interpolation != INTER_NEAREST &&
+        params.interpolation != INTER_NEAREST_EXACT && params.interpolation != INTER_LINEAR)
+        CV_Error(Error::StsNotImplemented,
+                 "volumetric resize needs INTER_NEAREST, INTER_NEAREST_EXACT or INTER_LINEAR");
 }
 
 /** @brief Whether the OpenCL kernels and a custom HAL can serve these parameters. They take no
@@ -4268,12 +4277,12 @@ bool sharesMemory(const Mat& a, const Mat& b)
     return a.datastart < b.dataend && b.datastart < a.dataend;
 }
 
-// Byte offset of the p-th 2D plane. Walks the axes rather than assuming a dense buffer, so
-// views work too.
-size_t planeOffset(const Mat& m, int p)
+// Byte offset of the p-th 2D plane, whose index runs over axes [0, planeAxes). Walks the axes rather
+// than assuming a dense buffer, so views work too.
+size_t planeOffset(const Mat& m, int p, int planeAxes)
 {
     size_t ofs = 0;
-    for (int i = m.dims - 3; i >= 0; i--)
+    for (int i = planeAxes - 1; i >= 0; i--)
     {
         ofs += (size_t)(p % m.size[i]) * m.step[i];
         p /= m.size[i];
@@ -4309,8 +4318,8 @@ void resizeTensorBatch(Mat src, const ResizeParams& params, OutputArray _dst)
     // Every plane shares one geometry, so the cache builds one kernel for the whole tensor.
     BatchBuilder batch(numPlanes);
     for (int p = 0; p < numPlanes; p++)
-        batch.add(params, src.type(), src.data + planeOffset(src, p), srcStep, ssize,
-                  dst.data + planeOffset(dst, p), dstStep, dsize);
+        batch.add(params, src.type(), src.data + planeOffset(src, p, D - 2), srcStep, ssize,
+                  dst.data + planeOffset(dst, p, D - 2), dstStep, dsize);
     batch.run();
 }
 
@@ -4345,6 +4354,221 @@ void resizeMatVectorBatch(std::vector<Mat>& srcs, const ResizeParams& params, Ou
         batch.add(params, type, src.data, src.step, src.size(), dst.data, dst.step, dsize);
     }
     batch.run();
+}
+
+// ---- volumetric resize: a 2D resize of the slices, then interpolation along the depth ----
+
+// Output slice i is (1 - w)*slice[z] + w*slice[z + 1].
+struct DepthTap
+{
+    int z;
+    float w;
+};
+
+std::vector<DepthTap> buildDepthTaps(int inLen, int outLen, const ResizeParams& params)
+{
+    // As resolveScales() does for x and y.
+    const bool fromScale = params.dsizeZ <= 0 ||
+        (params.coordMode != ResizeCoord::PIXEL_CENTER && params.fz > 0);
+    const double invScale = fromScale ? params.fz : (double)outLen/inLen;
+
+    std::vector<DepthTap> taps(outLen, DepthTap{0, 0.f});
+    if (params.interpolation == INTER_NEAREST || params.interpolation == INTER_NEAREST_EXACT)
+    {
+        std::vector<int> index(outLen);
+        if (params.interpolation == INTER_NEAREST_EXACT)
+            resizeNN_bitexact_tab(inLen, outLen, index.data());
+        else if (params.coordMode == ResizeCoord::PIXEL_CENTER)
+            buildLegacyNearestTab(index.data(), outLen, inLen, 1./invScale, 1);
+        else
+            buildNearestTab(index.data(), outLen, inLen, invScale, params.coordMode, params.nearestMode, 1);
+        for (int i = 0; i < outLen; i++)
+            taps[i].z = index[i];
+        return taps;
+    }
+
+    const AxisMap map = makeAxisMap(params.coordMode, 1./invScale, inLen, outLen);
+    for (int i = 0; i < outLen; i++)
+    {
+        const double x = std::min(std::max(map(i), 0.), (double)(inLen - 1));
+        taps[i].z = cvFloor(x);
+        taps[i].w = (float)(x - taps[i].z);
+    }
+    return taps;
+}
+
+// One slice to resize: where its first row is read from and written to.
+typedef std::pair<const uchar*, uchar*> SlicePair;
+
+/** @brief 2D resize of same-sized slices. With classic parameters each one takes the route of a
+single image, custom HAL included, so a volume is no slower than resizing its slices one by one.
+*/
+void resizeSlices(const std::vector<SlicePair>& slices, int type, size_t srcStep, Size ssize,
+                  size_t dstStep, Size dsize, const ResizeParams& params)
+{
+    const int count = (int)slices.size();
+    if (!isClassicResize(params) || ssize == dsize)
+    {
+        BatchBuilder batch(count);
+        for (const SlicePair& s : slices)
+            batch.add(params, type, s.first, srcStep, ssize, s.second, dstStep, dsize);
+        batch.run();
+        return;
+    }
+
+    double inv_scale_x, inv_scale_y;
+    resolveScales(ssize, dsize, params, inv_scale_x, inv_scale_y);
+    const int interpolation = resolveInterpolation(params, CV_MAT_DEPTH(type));
+    auto resizeRange = [&](const Range& range)
+    {
+        for (int i = range.start; i < range.end; i++)
+            hal::resize(type, slices[i].first, srcStep, ssize.width, ssize.height, slices[i].second, dstStep,
+                        dsize.width, dsize.height, inv_scale_x, inv_scale_y, interpolation);
+    };
+    // With fewer slices than threads, let each resize split its own rows.
+    if (count < getNumThreads())
+        resizeRange(Range(0, count));
+    else
+        parallel_for_(Range(0, count), resizeRange);
+}
+
+// N-D tensor whose spatial axes are depth, height and width; leading axes are batch axes. The
+// channels are in the Mat type, or in a trailing axis when params.channelsLast is set.
+void resizeVolume(Mat src, const ResizeParams& params, OutputArray _dst)
+{
+    const int dims = src.dims;
+    const int axisZ = dims - (params.channelsLast ? 4 : 3), axisY = axisZ + 1, axisX = axisZ + 2;
+    CV_Assert(axisZ >= 0 && !src.empty());
+    CV_Assert(!params.channelsLast || src.channels() == 1);
+
+    const int inZ = src.size[axisZ];
+    const Size ssize(src.size[axisX], src.size[axisY]);
+    const Size dsize = resolveDstSize(ssize, params);
+    const int outZ = params.dsizeZ > 0 ? params.dsizeZ : saturate_cast<int>(inZ*params.fz);
+    CV_Assert(outZ > 0);
+
+    int dstShape[CV_MAX_DIM];
+    for (int i = 0; i < dims; i++)
+        dstShape[i] = src.size[i];
+    dstShape[axisZ] = outZ;
+    dstShape[axisY] = dsize.height;
+    dstShape[axisX] = dsize.width;
+    _dst.create(dims, dstShape, src.type());
+    Mat dst = _dst.getMat();
+    if (sharesMemory(src, dst))
+        src = src.clone();
+
+    const int cn = params.channelsLast ? src.size[dims - 1] : src.channels();
+    if (cn > CV_CN_MAX)
+    {
+        // No kernel takes that many interleaved channels, so resize them CV_CN_MAX at a time.
+        CV_Assert(params.channelsLast && src.total()/cn <= INT_MAX && dst.total()/cn <= INT_MAX);
+        const Mat srcRows = (src.isContinuous() ? src : src.clone()).reshape(1, (int)(src.total()/cn));
+        Mat out = dst.isContinuous() ? dst : Mat(dims, dstShape, dst.type());
+        Mat dstRows = out.reshape(1, (int)(out.total()/cn));
+        for (int c = 0; c < cn; c += CV_CN_MAX)
+        {
+            const Range channels(c, std::min(c + CV_CN_MAX, cn));
+            int shape[CV_MAX_DIM];
+            std::copy(src.size.p, src.size.p + dims, shape);
+            shape[dims - 1] = channels.size();
+            Mat part = srcRows.colRange(channels).clone().reshape(1, dims, shape), resized;
+            resizeVolume(part, params, resized);
+            resized.reshape(1, dstRows.rows).copyTo(dstRows.colRange(channels));
+        }
+        if (out.data != dst.data)
+            out.copyTo(dst);
+        return;
+    }
+
+    // The 2D kernels need the channels of a pixel and of its neighbour to be adjacent.
+    const size_t pixelSize = src.elemSize1()*cn;
+    if (params.channelsLast && src.step[axisX] != pixelSize)
+        src = src.clone();
+    Mat out = dst;
+    if (params.channelsLast && dst.step[axisX] != pixelSize)
+        out = Mat(dims, dstShape, dst.type());
+
+    int64 volumes64 = 1;
+    for (int i = 0; i < axisZ; i++)
+        volumes64 *= src.size[i];
+    CV_Assert(volumes64*std::max(inZ, outZ) <= INT_MAX);
+    const int volumes = (int)volumes64;
+
+    const int type = CV_MAKETYPE(src.depth(), cn);
+    const std::vector<DepthTap> taps = buildDepthTaps(inZ, outZ, params);
+    const bool blend = std::any_of(taps.begin(), taps.end(), [](const DepthTap& t) { return t.w != 0.f; });
+    const bool samePlane = params.coordMode == ResizeCoord::PIXEL_CENTER && ssize == dsize;
+
+    auto srcSlice = [&](int v, int z) { return src.data + planeOffset(src, v*inZ + z, axisY); };
+    auto dstSlice = [&](int v, int z) { return out.data + planeOffset(out, v*outZ + z, axisY); };
+
+    if (!blend)
+    {
+        // Every output slice is one resized input slice.
+        std::vector<SlicePair> slices;
+        slices.reserve((size_t)volumes*outZ);
+        for (int v = 0; v < volumes; v++)
+            for (int z = 0; z < outZ; z++)
+                slices.emplace_back(srcSlice(v, taps[z].z), dstSlice(v, z));
+        resizeSlices(slices, type, src.step[axisY], ssize, out.step[axisY], dsize, params);
+    }
+    else
+    {
+        // The input slices the taps read, resized to dsize first unless they already have it.
+        std::vector<int> row(inZ, -1);
+        int used = 0;
+        for (const DepthTap& t : taps)
+        {
+            for (int z = t.z; z <= t.z + (t.w != 0.f); z++)
+                if (row[z] < 0)
+                    row[z] = used++;
+        }
+
+        Mat resized;
+        if (!samePlane)
+        {
+            const int sizes[] = { volumes, used, dsize.height, dsize.width };
+            resized.create(4, sizes, type);
+            std::vector<SlicePair> slices;
+            slices.reserve((size_t)volumes*used);
+            for (int v = 0; v < volumes; v++)
+                for (int z = 0; z < inZ; z++)
+                    if (row[z] >= 0)
+                        slices.emplace_back(srcSlice(v, z), resized.ptr(v, row[z]));
+            resizeSlices(slices, type, src.step[axisY], ssize, resized.step[2], dsize, params);
+        }
+
+        auto plane = [&](int v, int z)
+        {
+            if (samePlane)
+                return Mat(dsize, type, (void*)srcSlice(v, z), src.step[axisY]);
+            return Mat(dsize, type, resized.ptr(v, row[z]), resized.step[2]);
+        };
+
+        const int64 totalRows = (int64)volumes*outZ*dsize.height;
+        CV_Assert(totalRows <= INT_MAX);
+        parallel_for_(Range(0, (int)totalRows), [&](const Range& range)
+        {
+            for (int y = range.start; y < range.end; )
+            {
+                const int slice = y/dsize.height, first = y - slice*dsize.height;
+                const Range rows(first, std::min(dsize.height, first + range.end - y));
+                const int v = slice/outZ;
+                const DepthTap& t = taps[slice % outZ];
+                Mat result = Mat(dsize, type, dstSlice(v, slice % outZ), out.step[axisY]).rowRange(rows);
+                if (t.w == 0.f)
+                    plane(v, t.z).rowRange(rows).copyTo(result);
+                else
+                    addWeighted(plane(v, t.z).rowRange(rows), 1. - t.w, plane(v, t.z + 1).rowRange(rows), t.w,
+                                0., result);
+                y += rows.size();
+            }
+        }, (double)totalRows*dsize.width*cn/(1 << 16));
+    }
+
+    if (out.data != dst.data)
+        out.copyTo(dst);
 }
 
 /** @brief Resizes a single 2D image. Classic parameters keep classic resize's OpenCL and HAL paths,
@@ -4439,14 +4663,16 @@ void cv::resize( InputArray _src, OutputArray _dst, Size dsize,
 cv::ResizeParams::ResizeParams()
     : dsize(), fx(0), fy(0), interpolation(INTER_LINEAR),
       coordMode(ResizeCoord::PIXEL_CENTER), nearestMode(ResizeNearest::ROUND_PREFER_FLOOR),
-      cubicCoeffA(-0.75f), excludeOutside(false), antialias(false), hint(cv::ALGO_HINT_DEFAULT)
+      cubicCoeffA(-0.75f), excludeOutside(false), antialias(false), hint(cv::ALGO_HINT_DEFAULT),
+      dsizeZ(0), fz(0), channelsLast(false)
 {
 }
 
 cv::ResizeParams::ResizeParams(Size _dsize, double _fx, double _fy, int _interpolation)
     : dsize(_dsize), fx(_fx), fy(_fy), interpolation(_interpolation),
       coordMode(ResizeCoord::PIXEL_CENTER), nearestMode(ResizeNearest::ROUND_PREFER_FLOOR),
-      cubicCoeffA(-0.75f), excludeOutside(false), antialias(false), hint(cv::ALGO_HINT_DEFAULT)
+      cubicCoeffA(-0.75f), excludeOutside(false), antialias(false), hint(cv::ALGO_HINT_DEFAULT),
+      dsizeZ(0), fz(0), channelsLast(false)
 {
 }
 
@@ -4455,6 +4681,14 @@ void cv::resize( InputArray _src, OutputArray _dst, const ResizeParams& params )
     CV_INSTRUMENT_REGION();
 
     checkResizeParams(params);
+
+    if (isVolumetric(params))
+    {
+        CV_Assert(!_src.isMatVector() && !_src.isUMatVector());
+        resizeVolume(_src.getMat(), params, _dst);
+        return;
+    }
+    CV_Assert(!params.channelsLast && "ResizeParams::channelsLast needs a volumetric resize");
 
     if (_src.isUMatVector())
     {

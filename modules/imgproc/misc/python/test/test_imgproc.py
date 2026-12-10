@@ -98,6 +98,25 @@ class Imgproc_Tests(NewOpenCVTests):
             for c in range(3):
                 np.testing.assert_array_equal(out[n, c], cv.resize(batch[n, c], params))
 
+    def test_resize_volume(self):
+        params = cv.ResizeParams((12, 9))
+        params.dsizeZ = 5
+        params.channelsLast = True
+        for channels in (1, 3, 200):
+            volume = np.random.randint(0, 256, size=(4, 6, 8, channels), dtype=np.uint8)
+            self.assertEqual(cv.resize(volume, params).shape, (5, 9, 12, channels))
+
+        # A constant volume stays constant.
+        constant = np.full((4, 6, 8, 3), 7, dtype=np.float32)
+        np.testing.assert_array_equal(cv.resize(constant, params), np.full((5, 9, 12, 3), 7))
+
+        # An unchanged depth is the 2D resize of every slice.
+        params.dsizeZ = 4
+        volume = np.random.rand(4, 6, 8, 3).astype(np.float32)
+        out = cv.resize(volume, params)
+        for z in range(4):
+            np.testing.assert_array_equal(out[z], cv.resize(volume[z], (12, 9)))
+
     def test_initWideAngleProjMap(self):
         camera_matrix = np.array([[400.0, 0.0, 320.0],
                                   [0.0, 400.0, 240.0],
