@@ -1216,6 +1216,8 @@ public:
 
     // Reads a scalar float alpha from an initializer or a Constant node ("value" or "value_float").
     // Returns false for anything else, e.g. CastLike as in the ONNX Celu function body.
+    // Alpha must have rank 0 or 1: a one-element tensor of higher rank, e.g. [1,1,1],
+    // broadcasts the data to that rank, which the fused Celu layer would not do.
     static bool extractAlpha(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, float& alpha_value)
     {
         auto onnx_net = net.dynamicCast<ONNXGraphWrapper>();
@@ -1244,7 +1246,7 @@ public:
                     alpha_mat = getMatFromTensor(attr.t(), false, onnx_net->basePath);
             }
         }
-        if (alpha_mat.total() != 1 || alpha_mat.depth() != CV_32F)
+        if (alpha_mat.total() != 1 || alpha_mat.dims > 1 || alpha_mat.depth() != CV_32F)
             return false;
         alpha_value = alpha_mat.at<float>(0);
         return true;
