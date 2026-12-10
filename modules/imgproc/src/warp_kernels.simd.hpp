@@ -87,7 +87,7 @@
 #define CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(INTER, CN) \
     v_float32 src_x0, src_y0, \
               src_x1, src_y1; \
-    if (map1 == map2) { \
+    if (interleaved) { \
         v_load_deinterleave(sx_data + 2*x, src_x0, src_y0); \
         v_load_deinterleave(sy_data + 2*(x+vlanes_32), src_x1, src_y1); \
     } else { \
@@ -2086,6 +2086,7 @@ void remapNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -2152,7 +2153,7 @@ void remapNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2190,6 +2191,7 @@ void remapNearestInvoker_8UC3(const uint8_t *src_data, size_t src_step, int src_
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -2260,7 +2262,7 @@ void remapNearestInvoker_8UC3(const uint8_t *src_data, size_t src_step, int src_
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2298,6 +2300,7 @@ void remapNearestInvoker_8UC4(const uint8_t *src_data, size_t src_step, int src_
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -2376,7 +2379,7 @@ void remapNearestInvoker_8UC4(const uint8_t *src_data, size_t src_step, int src_
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2414,6 +2417,7 @@ void remapNearestInvoker_16UC1(const uint16_t *src_data, size_t src_step, int sr
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -2480,7 +2484,7 @@ void remapNearestInvoker_16UC1(const uint16_t *src_data, size_t src_step, int sr
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2518,6 +2522,7 @@ void remapNearestInvoker_16UC3(const uint16_t *src_data, size_t src_step, int sr
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -2588,7 +2593,7 @@ void remapNearestInvoker_16UC3(const uint16_t *src_data, size_t src_step, int sr
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2626,6 +2631,7 @@ void remapNearestInvoker_16UC4(const uint16_t *src_data, size_t src_step, int sr
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -2704,7 +2710,7 @@ void remapNearestInvoker_16UC4(const uint16_t *src_data, size_t src_step, int sr
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2742,6 +2748,7 @@ void remapNearestInvoker_32FC1(const float *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -2809,7 +2816,7 @@ void remapNearestInvoker_32FC1(const float *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2847,6 +2854,7 @@ void remapNearestInvoker_32FC3(const float *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -2920,7 +2928,7 @@ void remapNearestInvoker_32FC3(const float *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -2958,6 +2966,7 @@ void remapNearestInvoker_32FC4(const float *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -3040,7 +3049,7 @@ void remapNearestInvoker_32FC4(const float *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -5581,6 +5590,7 @@ void remapLinearInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -5666,7 +5676,7 @@ void remapLinearInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -5707,6 +5717,7 @@ void remapLinearInvoker_8UC3(const uint8_t *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -5802,7 +5813,7 @@ void remapLinearInvoker_8UC3(const uint8_t *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -5843,6 +5854,7 @@ void remapLinearInvoker_8UC4(const uint8_t *src_data, size_t src_step, int src_r
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
@@ -5930,7 +5942,7 @@ void remapLinearInvoker_8UC4(const uint8_t *src_data, size_t src_step, int src_r
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -5971,6 +5983,7 @@ void remapLinearInvoker_16UC1(const uint16_t *src_data, size_t src_step, int src
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -6039,7 +6052,7 @@ void remapLinearInvoker_16UC1(const uint16_t *src_data, size_t src_step, int src
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6080,6 +6093,7 @@ void remapLinearInvoker_16UC3(const uint16_t *src_data, size_t src_step, int src
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -6152,7 +6166,7 @@ void remapLinearInvoker_16UC3(const uint16_t *src_data, size_t src_step, int src
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6193,6 +6207,7 @@ void remapLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, int src
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         uint16_t bval[] = {
             saturate_cast<uint16_t>(border_value[0]),
@@ -6278,7 +6293,7 @@ void remapLinearInvoker_16UC4(const uint16_t *src_data, size_t src_step, int src
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6319,6 +6334,7 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -6387,7 +6403,7 @@ void remapLinearInvoker_32FC1(const float *src_data, size_t src_step, int src_ro
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6428,6 +6444,7 @@ void remapLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_ro
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -6502,7 +6519,7 @@ void remapLinearInvoker_32FC3(const float *src_data, size_t src_step, int src_ro
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6543,6 +6560,7 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
 
         float bval[] = {
             saturate_cast<float>(border_value[0]),
@@ -6631,7 +6649,7 @@ void remapLinearInvoker_32FC4(const float *src_data, size_t src_step, int src_ro
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6673,6 +6691,7 @@ void remapLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
             saturate_cast<uint8_t>(border_value[1]),
@@ -6738,7 +6757,7 @@ void remapLinearApproxInvoker_8UC1(const uint8_t *src_data, size_t src_step, int
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6785,6 +6804,7 @@ void remapLinearApproxInvoker_8UC3(const uint8_t *src_data, size_t src_step, int
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
             saturate_cast<uint8_t>(border_value[1]),
@@ -6858,7 +6878,7 @@ void remapLinearApproxInvoker_8UC3(const uint8_t *src_data, size_t src_step, int
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
@@ -6905,6 +6925,7 @@ void remapLinearApproxInvoker_8UC4(const uint8_t *src_data, size_t src_step, int
         int srccols = src_cols, srcrows = src_rows;
         int dstcols = dst_cols;
         bool relative = is_relative;
+        const bool interleaved = map2_data == nullptr;
         uint8_t bval[] = {
             saturate_cast<uint8_t>(border_value[0]),
             saturate_cast<uint8_t>(border_value[1]),
@@ -6982,7 +7003,7 @@ void remapLinearApproxInvoker_8UC4(const uint8_t *src_data, size_t src_step, int
 
             for (; x < dstcols; x++) {
                 float sx, sy;
-                if (map1 == map2) {
+                if (interleaved) {
                     sx = sx_data[2*x];
                     sy = sy_data[2*x+1];
                 } else {
