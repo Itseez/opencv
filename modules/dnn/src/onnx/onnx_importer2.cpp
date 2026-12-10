@@ -3154,6 +3154,7 @@ void ONNXImporter2::parseQAvgPool(LayerParams& layerParams, const opencv_onnx::N
     poolLp.set("pool", "ave");
     poolLp.set("global_pooling", node_proto.op_type() == "QLinearGlobalAveragePool");
     copyAttrs(layerParams, poolLp);
+    poolLp.set("ave_pool_padded_area", layerParams.get<bool>("count_include_pad", framework_name == "pytorch"));
     Arg pool_out = net.getArg(poolLp.name);
     node_inputs = {dq_x};
     node_outputs = {pool_out};
