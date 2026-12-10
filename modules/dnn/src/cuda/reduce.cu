@@ -191,7 +191,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
         template <typename T, int BlockSize>
         __global__ void reduce_sum_nd_kernel(const T* input, T* output, ReduceSumNdMetadata metadata, bool mean) {
-            using TAccum = std::conditional_t<std::is_integral<T>::value, double, typename accumulation_type<T>::type>;
+            using TAccum = typename std::conditional<std::is_integral<T>::value, double, typename accumulation_type<T>::type>::type;
             __shared__ BlockReduceStorage<SumState<TAccum>, BlockSize> reduce_storage;
             __shared__ std::int64_t input_base;
 
@@ -382,7 +382,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             template <typename T, typename TAccum>
             static __device__ __forceinline__ void Accumulate(TAccum& acc, T, TAccum value, const TAccum&) { acc += value * value; }
             template <typename TAccum>
-            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum&) { return sqrt(acc); }
+            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum&) { return std::sqrt(acc); }
         };
 
         template <>
@@ -398,15 +398,15 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             template <typename T, typename TAccum>
             static __device__ __forceinline__ void Accumulate(TAccum& acc, T, TAccum value, const TAccum&) { acc += value; }
             template <typename TAccum>
-            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum&) { return log(acc); }
+            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum&) { return std::log(acc); }
         };
 
         template <>
         struct GenericReduceStep<GenericReduceOp::LOG_SUM_EXP> {
             template <typename T, typename TAccum>
-            static __device__ __forceinline__ void Accumulate(TAccum& acc, T, TAccum value, const TAccum& shared_max) { acc += exp(value - shared_max); }
+            static __device__ __forceinline__ void Accumulate(TAccum& acc, T, TAccum value, const TAccum& shared_max) { acc += std::exp(value - shared_max); }
             template <typename TAccum>
-            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum& shared_max) { return log(acc) + shared_max; }
+            static __device__ __forceinline__ TAccum Finalize(TAccum acc, const TAccum& shared_max) { return std::log(acc) + shared_max; }
         };
 
         template <typename T, GenericReduceOp Op, int BlockSize>
@@ -415,7 +415,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             // and rounded once, so the tree order adds no rounding error
             constexpr bool kDoubleAccum = std::is_integral<T>::value ||
                 (Op == GenericReduceOp::PROD && std::is_same<T, float>::value);
-            using TAccum = std::conditional_t<kDoubleAccum, double, typename accumulation_type<T>::type>;
+            using TAccum = typename std::conditional<kDoubleAccum, double, typename accumulation_type<T>::type>::type;
             using Step = GenericReduceStep<Op>;
             __shared__ BlockReduceStorage<TAccum, BlockSize> reduce_storage;
             __shared__ std::int64_t input_base;

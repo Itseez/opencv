@@ -13,7 +13,7 @@ typedef void (*FiniteMaskFunc)(const uchar *src, uchar *dst, size_t total);
 CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 
 PatchNanFunc getPatchNanFunc(int depth);
-FiniteMaskFunc getFiniteMaskFunc(bool isDouble, int cn);
+FiniteMaskFunc getFiniteMaskFunc(int depth, int cn);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -139,12 +139,47 @@ static void patchNaNs_16(uchar* ptr, size_t ulen, double newVal)
             tptr[j] = val;
 }
 
+// CV_8F_E4M3FN and CV_8F_E4M3FNUZ: E4M3FN NaNs are 0x7f/0xff ((v & 0x7f) == 0x7f); E4M3FNUZ NaN is 0x80 (v == 0x80)
+template<typename T, uchar posMask, uchar nanMask>
+static void patchNaNs_8(uchar* ptr, size_t ulen, double newVal)
+{
+    CV_INSTRUMENT_REGION();
+
+    T fval((float)newVal);
+    uchar val;
+    memcpy(&val, &fval, sizeof(val));
+
+    int j = 0;
+    int len = (int)ulen;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    v_uint8 v_pos_mask = vx_setall_u8(posMask), v_nan_mask = vx_setall_u8(nanMask);
+    v_uint8 v_val = vx_setall_u8(val);
+
+    int cWidth = VTraits<v_uint8>::vlanes();
+    for (; j < len - cWidth + 1; j += cWidth)
+    {
+        v_uint8 v_src = vx_load(ptr + j);
+        v_uint8 v_cmp_mask = v_eq(v_and(v_src, v_pos_mask), v_nan_mask);
+
+        if (v_check_any(v_cmp_mask))
+            v_store(ptr + j, v_select(v_cmp_mask, v_val, v_src));
+    }
+#endif
+
+    for (; j < len; j++)
+        if ((ptr[j] & posMask) == nanMask)
+            ptr[j] = val;
+}
+
 PatchNanFunc getPatchNanFunc(int depth)
 {
-    return depth == CV_64F ? patchNaNs_64f :
-           depth == CV_32F ? patchNaNs_32f :
-           depth == CV_16F ? patchNaNs_16<hfloat, 0x7c00> :
-                             patchNaNs_16<bfloat, 0x7f80>;
+    return depth == CV_64F        ? patchNaNs_64f :
+           depth == CV_32F        ? patchNaNs_32f :
+           depth == CV_16F        ? patchNaNs_16<hfloat, 0x7c00> :
+           depth == CV_16BF       ? patchNaNs_16<bfloat, 0x7f80> :
+           depth == CV_8F_E4M3FN  ? patchNaNs_8<fp8_t, 0x7f, 0x7f> :
+                                    patchNaNs_8<fp8a_t, 0xff, 0x80>;
 }
 
 ////// finiteMask //////
@@ -453,9 +488,157 @@ void finiteMask_(const uchar *src, uchar *dst, size_t total)
     }
 }
 
-FiniteMaskFunc getFiniteMaskFunc(bool isDouble, int cn)
+// CV_16F and CV_16BF: a value is finite unless its exponent bits are all 1 (infinity or NaN)
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+
+// One vector of pixels: a lane is all ones if every channel of that pixel is finite
+template <int cn>
+v_uint16 finiteLanes16(const ushort* src, const v_uint16& vmaskExp);
+
+template <>
+inline v_uint16 finiteLanes16<1>(const ushort* src, const v_uint16& vmaskExp)
 {
-    static FiniteMaskFunc tab[CV_DEPTH_MAX] =
+    return v_ne(v_and(vx_load(src), vmaskExp), vmaskExp);
+}
+
+template <>
+inline v_uint16 finiteLanes16<2>(const ushort* src, const v_uint16& vmaskExp)
+{
+    v_uint16 v0, v1;
+    v_load_deinterleave(src, v0, v1);
+    return v_and(v_ne(v_and(v0, vmaskExp), vmaskExp),
+                 v_ne(v_and(v1, vmaskExp), vmaskExp));
+}
+
+template <>
+inline v_uint16 finiteLanes16<3>(const ushort* src, const v_uint16& vmaskExp)
+{
+    v_uint16 v0, v1, v2;
+    v_load_deinterleave(src, v0, v1, v2);
+    return v_and(v_and(v_ne(v_and(v0, vmaskExp), vmaskExp),
+                       v_ne(v_and(v1, vmaskExp), vmaskExp)),
+                 v_ne(v_and(v2, vmaskExp), vmaskExp));
+}
+
+template <>
+inline v_uint16 finiteLanes16<4>(const ushort* src, const v_uint16& vmaskExp)
+{
+    v_uint16 v0, v1, v2, v3;
+    v_load_deinterleave(src, v0, v1, v2, v3);
+    return v_and(v_and(v_and(v_ne(v_and(v0, vmaskExp), vmaskExp),
+                             v_ne(v_and(v1, vmaskExp), vmaskExp)),
+                       v_ne(v_and(v2, vmaskExp), vmaskExp)),
+                 v_ne(v_and(v3, vmaskExp), vmaskExp));
+}
+
+#endif
+
+template <typename T, int cn>
+void finiteMask16_(const uchar *src, uchar *dst, size_t total)
+{
+    CV_INSTRUMENT_REGION();
+    const ushort expMask = std::is_same<T, hfloat>::value ? 0x7c00 : 0x7f80;
+    const ushort* tsrc = (const ushort*)src;
+    size_t i = 0;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    // with 1 channel, the compiler vectorizes the scalar loop below, and it runs faster than this path
+    if (cn > 1)
+    {
+        const v_uint16 vmaskExp = vx_setall_u16(expMask);
+        const size_t nlanes = VTraits<v_uint16>::vlanes();
+        for (; i + 2 * nlanes <= total; i += 2 * nlanes)
+        {
+            v_uint16 finite0 = finiteLanes16<cn>(tsrc + i * cn, vmaskExp);
+            v_uint16 finite1 = finiteLanes16<cn>(tsrc + (i + nlanes) * cn, vmaskExp);
+            v_store(dst + i, v_pack_b(finite0, finite1));
+        }
+    }
+#endif
+
+    for (; i < total; i++)
+    {
+        bool finite = true;
+        for (int c = 0; c < cn; c++)
+            finite = finite && (tsrc[i * cn + c] & expMask) != expMask;
+        dst[i] = finite ? 255 : 0;
+    }
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+
+template <int cn>
+inline v_uint8 finiteLanes8(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask);
+
+template <>
+inline v_uint8 finiteLanes8<1>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
+{
+    return v_ne(v_and(vx_load(src), vposMask), vnanMask);
+}
+
+template <>
+inline v_uint8 finiteLanes8<2>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
+{
+    v_uint8 v0, v1;
+    v_load_deinterleave(src, v0, v1);
+    return v_and(v_ne(v_and(v0, vposMask), vnanMask),
+                 v_ne(v_and(v1, vposMask), vnanMask));
+}
+
+template <>
+inline v_uint8 finiteLanes8<3>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
+{
+    v_uint8 v0, v1, v2;
+    v_load_deinterleave(src, v0, v1, v2);
+    return v_and(v_and(v_ne(v_and(v0, vposMask), vnanMask),
+                       v_ne(v_and(v1, vposMask), vnanMask)),
+                 v_ne(v_and(v2, vposMask), vnanMask));
+}
+
+template <>
+inline v_uint8 finiteLanes8<4>(const uchar* src, const v_uint8& vposMask, const v_uint8& vnanMask)
+{
+    v_uint8 v0, v1, v2, v3;
+    v_load_deinterleave(src, v0, v1, v2, v3);
+    return v_and(v_and(v_and(v_ne(v_and(v0, vposMask), vnanMask),
+                             v_ne(v_and(v1, vposMask), vnanMask)),
+                       v_ne(v_and(v2, vposMask), vnanMask)),
+                 v_ne(v_and(v3, vposMask), vnanMask));
+}
+
+#endif
+
+template <typename T, int cn>
+void finiteMask8_(const uchar *src, uchar *dst, size_t total)
+{
+    CV_INSTRUMENT_REGION();
+    const uchar posMask = std::is_same<T, fp8_t>::value ? 0x7f : 0xff;
+    const uchar nanMask = std::is_same<T, fp8_t>::value ? 0x7f : 0x80;
+    size_t i = 0;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    if (cn > 1)
+    {
+        const v_uint8 vposMask = vx_setall_u8(posMask);
+        const v_uint8 vnanMask = vx_setall_u8(nanMask);
+        const size_t nlanes = VTraits<v_uint8>::vlanes();
+        for (; i + nlanes <= total; i += nlanes)
+            v_store(dst + i, finiteLanes8<cn>(src + i * cn, vposMask, vnanMask));
+    }
+#endif
+
+    for (; i < total; i++)
+    {
+        bool finite = true;
+        for (int c = 0; c < cn; c++)
+            finite = finite && (src[i * cn + c] & posMask) != nanMask;
+        dst[i] = finite ? 255 : 0;
+    }
+}
+
+FiniteMaskFunc getFiniteMaskFunc(int depth, int cn)
+{
+    static FiniteMaskFunc tab[] =
     {
         finiteMask_<float,  1>,
         finiteMask_<float,  2>,
@@ -465,9 +648,29 @@ FiniteMaskFunc getFiniteMaskFunc(bool isDouble, int cn)
         finiteMask_<double, 2>,
         finiteMask_<double, 3>,
         finiteMask_<double, 4>,
+        finiteMask16_<hfloat, 1>,
+        finiteMask16_<hfloat, 2>,
+        finiteMask16_<hfloat, 3>,
+        finiteMask16_<hfloat, 4>,
+        finiteMask16_<bfloat, 1>,
+        finiteMask16_<bfloat, 2>,
+        finiteMask16_<bfloat, 3>,
+        finiteMask16_<bfloat, 4>,
+        finiteMask8_<fp8_t,   1>,
+        finiteMask8_<fp8_t,   2>,
+        finiteMask8_<fp8_t,   3>,
+        finiteMask8_<fp8_t,   4>,
+        finiteMask8_<fp8a_t,  1>,
+        finiteMask8_<fp8a_t,  2>,
+        finiteMask8_<fp8a_t,  3>,
+        finiteMask8_<fp8a_t,  4>,
     };
 
-    int idx = (isDouble ? 4 : 0) + cn - 1;
+    int idx = (depth == CV_64F        ? 4  :
+               depth == CV_16F        ? 8  :
+               depth == CV_16BF       ? 12 :
+               depth == CV_8F_E4M3FN  ? 16 :
+               depth == CV_8F_E4M3FNUZ ? 20 : 0) + cn - 1;
     return tab[idx];
 }
 

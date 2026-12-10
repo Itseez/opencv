@@ -54,7 +54,6 @@ namespace cv {
 
 using namespace std;
 
-#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
 {
     CV_CheckType(_objectPoints.type(), _objectPoints.type() == CV_32FC3 || _objectPoints.type() == CV_64FC3,
@@ -81,6 +80,7 @@ static bool isPlanarObjectPoints(InputArray _objectPoints, double threshold)
     return (w.at<double>(2) < w.at<double>(1) * threshold);
 }
 
+#if !defined(NDEBUG) || defined(CV_STATIC_ANALYSIS)
 static bool approxEqual(double a, double b, double eps)
 {
     return std::fabs(a-b) < eps;
@@ -105,6 +105,16 @@ bool solvePnP( InputArray opoints, InputArray ipoints,
     }
 
     return solutions > 0;
+}
+
+static double squaredReprojectionError(const std::vector<Point3d>& opoints,
+                                       const std::vector<Point2d>& ipoints,
+                                       const Mat& cameraMatrix, const Mat& distCoeffs,
+                                       const Mat& rvec, const Mat& tvec)
+{
+    std::vector<Point2d> projected;
+    projectPoints(opoints, rvec, tvec, cameraMatrix, distCoeffs, projected);
+    return norm(projected, ipoints, NORM_L2SQR);
 }
 
 class PnPRansacCallback CV_FINAL : public PointSetRegistrator::Callback
@@ -290,10 +300,18 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
 
     opoints_inliers.resize(npoints1);
     ipoints_inliers.resize(npoints1);
+    Mat rvecInit, tvecInit;
+    bool initFound = false;
     try
     {
        if (flags == SOLVEPNP_ITERATIVE && !useExtrinsicGuess)
        {
+          // For a planar object the minimal sample model can be the mirrored pose, and the
+          // refinement below stays in that local minimum. Also refine from the homography
+          // based initialization of SOLVEPNP_ITERATIVE and keep the pose with the lower error.
+          if (isPlanarObjectPoints(opoints_inliers, 1e-3))
+             initFound = solvePnP(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                  rvecInit, tvecInit, false, SOLVEPNP_ITERATIVE);
           rvec = _local_model.col(0).clone();
           tvec = _local_model.col(1).clone();
           useExtrinsicGuess = true;
@@ -321,6 +339,16 @@ bool solvePnPRansac(InputArray _opoints, InputArray _ipoints,
             // raise other exceptions
             throw;
         }
+    }
+
+    if (result > 0 && initFound &&
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvecInit, tvecInit) <
+        squaredReprojectionError(opoints_inliers, ipoints_inliers, cameraMatrix, distCoeffs,
+                                 rvec, tvec))
+    {
+        rvec = rvecInit;
+        tvec = tvecInit;
     }
 
     if (result <= 0)
@@ -599,7 +627,7 @@ static void exponentialMapToSE3Inv(const Mat& twist, Mat& R1, Mat& t1)
     Mat R;
     Rodrigues(rvec, R);
 
-    double theta = sqrt(wx*wx + wy*wy + wz*wz);
+    double theta = std::sqrt(wx*wx + wy*wy + wz*wz);
     double sinc = std::fabs(theta) < 1e-8 ? 1 : std::sin(theta) / theta;
     double mcosc = (std::fabs(theta) < 1e-8) ? 0.5 : (1- std::cos(theta)) / (theta*theta);
     double msinc = (std::abs(theta) < 1e-8) ? (1/6.0) : (1-sinc) / (theta*theta);
@@ -1021,7 +1049,7 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
     {
         int type = (reprojectionError.fixedType() || !reprojectionError.empty())
                 ? reprojectionError.type()
-                : (max(_ipoints.depth(), _opoints.depth()) == CV_64F ? CV_64F : CV_32F);
+                : (std::max(_ipoints.depth(), _opoints.depth()) == CV_64F ? CV_64F : CV_32F);
 
         reprojectionError.create(solutions, 1, type);
         CV_CheckType(reprojectionError.type(), type == CV_32FC1 || type == CV_64FC1,
@@ -1050,7 +1078,7 @@ int solvePnPGeneric( InputArray _opoints, InputArray _ipoints,
             Mat projectedPoints;
             projectPoints(objectPoints, vec_rvecs[i], vec_tvecs[i], cameraMatrix, distCoeffs, projectedPoints);
             int nprojectedPoints = (int)projectedPoints.total();
-            double rmse = norm(projectedPoints, imagePoints, NORM_L2) / sqrt(2*nprojectedPoints);
+            double rmse = norm(projectedPoints, imagePoints, NORM_L2) / std::sqrt(2*nprojectedPoints);
 
             Mat err = reprojectionError.getMat();
             if (type == CV_32F)

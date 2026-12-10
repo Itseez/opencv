@@ -792,13 +792,20 @@ CvCaptureFile::CvCaptureFile(const char* filename) {
 // Available since iOS 15
 #if TARGET_OS_VISION || (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 150000)
     if (@available(iOS 15, *)) {
+        // The completion handler runs on another queue: wait for it, so that
+        // the capture is ready (or has failed) when the constructor returns.
+        __block NSArray<AVAssetTrack *>* loadedTracks = nil;
+        dispatch_semaphore_t loaded = dispatch_semaphore_create(0);
         [mAsset loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *>* tracks, NSError* err) {
-            if (err != nil) {
-                handleTracks(tracks, filename);
+            if (err == nil) {
+                loadedTracks = [tracks retain];
             }
-            [localpool drain];
+            dispatch_semaphore_signal(loaded);
         }];
-        return;
+        dispatch_semaphore_wait(loaded, DISPATCH_TIME_FOREVER);
+        dispatch_release(loaded);
+        handleTracks(loadedTracks, filename);
+        [loadedTracks release];
     } else {
 #if !TARGET_OS_VISION
         NSArray *tracks = [mAsset tracksWithMediaType:AVMediaTypeVideo];

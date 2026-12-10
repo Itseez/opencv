@@ -30,7 +30,7 @@ export ANDROID_NDK_HOME=${ANDROID_NDK}
 echo "Cloning OpenCV Android SDK ..."
 rm -rf "test-gradle-aar"
 mkdir test-gradle-aar
-cp -rp ${SDK_DIR}/samples/* test-gradle-aar/
+cp -rp "${SDK_DIR}/samples/"* test-gradle-aar/
 echo "Cloning OpenCV Android SDK ... Done!"
 
 # drop cmake bin name and "bin" folder from path

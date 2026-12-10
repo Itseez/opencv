@@ -29,6 +29,26 @@ static std::string _tf(TString filename, bool required = true)
     return findDataFile(std::string("dnn/onnx/") + filename, required);
 }
 
+TEST(Test_ONNX_importer, lpNormalizationSmallAndZeroSlices)
+{
+    const MatShape dims({2, 2, 3});
+    float data[] = {3.e-6f, 0, 0, 0, 0, 0, 4.e-6f, 0, 0, 0, 0, 0};
+    Mat input(dims, CV_32F, data);
+    for (bool l2 : {false, true})
+    {
+        const std::string name = l2 ? "test_l2normalization_axis_0" : "test_l1normalization_axis_last";
+        Net net = readNetFromONNX(_tf("conformance/node/" + name + "/model.onnx"), ENGINE_OPENCV);
+        net.setInput(input);
+        Mat output = net.forward();
+        Mat expected(dims, CV_32F, Scalar(0));
+        expected.ptr<float>()[0] = l2 ? 0.6f : 1.f;
+        expected.ptr<float>()[6] = l2 ? 0.8f : 1.f;
+        ASSERT_EQ(output.shape(), expected.shape());
+        ASSERT_TRUE(checkRange(output));
+        EXPECT_LT(cvtest::norm(output, expected, NORM_INF), 1e-6);
+    }
+}
+
 static Mat sdpaReference(const Mat& Q, const Mat& KT, const Mat& V, float scale)
 {
     CV_Assert(Q.dims == 4 && KT.dims == 4 && V.dims == 4);
@@ -268,22 +288,32 @@ public:
         Mat KT = blobFromNPY(_tf("data/input_" + basename + "_1.npy"));
         Mat V  = blobFromNPY(_tf("data/input_" + basename + "_2.npy"));
 
-        Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
-        ASSERT_FALSE(net.empty());
-        net.setPreferableBackend(backend);
-        net.setPreferableTarget(target);
+        auto run = [&](Mat& result) {
+            Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
+            ASSERT_FALSE(net.empty());
+            net.setPreferableBackend(backend);
+            net.setPreferableTarget(target);
 
-        net.setInputsNames({"0", "1", "2"});
-        net.setInput(Q,  "0");
-        net.setInput(KT, "1");
-        net.setInput(V,  "2");
-        Mat out = net.forward("");
+            net.setInputsNames({"0", "1", "2"});
+            net.setInput(Q,  "0");
+            net.setInput(KT, "1");
+            net.setInput(V,  "2");
+            result = net.forward("");
+        };
+        Mat out, outNoMlas;
+        run(out);
+        {
+            ScopedNoMlas noMlas;
+            run(outNoMlas);
+        }
 
         // The models are generated with scale = sqrt(head_dim).
         Mat ref = sdpaReference(Q, KT, V, std::sqrt((float)Q.size[3]));
 
         EXPECT_EQ(ref.shape(), out.shape());
         normAssert(ref, out, basename.c_str(), l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
+        normAssert(ref, outNoMlas, (basename + " without MLAS").c_str(),
+                   l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
     }
 };
 
@@ -317,6 +347,40 @@ TEST_P(Test_ONNX_layers, MaxPooling_int8)
 TEST_P(Test_ONNX_layers, MaxPooling_double)
 {
     testONNXModels("maxpool_2d_double", npy, 0, 0, false, false);
+}
+
+// kernel_shape and strides are [H, W]; a non-square kernel catches swapped axes.
+TEST_P(Test_ONNX_layers, MaxUnpool_non_square)
+{
+    testONNXModels("maxunpool_non_square", npy, 0, 0, false, false, 2);
+}
+
+// pads are [top, left, bottom, right]; unequal H and W pads catch swapped axes.
+TEST_P(Test_ONNX_layers, MaxUnpool_pads)
+{
+    testONNXModels("maxunpool_pads", npy, 0, 0, false, false, 2);
+}
+
+// DeformConv cases the conformance tests don't cover: groups, offset groups, batch 2, strides,
+// dilations, asymmetric pads, and a mask without a bias.
+TEST_P(Test_ONNX_layers, DeformConv_groups_stride_dilation)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("deform_conv_groups_stride_dilation", npy, 0, 0, false, false, 4);
+}
+
+TEST_P(Test_ONNX_layers, DeformConv_mask_no_bias)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("deform_conv_mask_no_bias", npy, 0, 0, false, false, 4);
+}
+
+// Opset 20 removed DFT's axis attribute; with no axis input, the axis defaults to -2.
+TEST_P(Test_ONNX_layers, DFT_opset20_default_axis)
+{
+    testONNXModels("dft_opset20_default_axis", npy, 0, 0, false, false);
 }
 
 TEST_P(Test_ONNX_layers, Convolution)
@@ -779,6 +843,30 @@ TEST_P(Test_ONNX_layers, Power)
     testONNXModels("pow2", npy, 0, 0, false, false);
 }
 
+// An int64 base keeps its type, so x^0.5 must truncate sqrt(x), not round the exponent to 0.
+TEST_P(Test_ONNX_layers, PowIntBaseFloatExponent)
+{
+    testONNXModels("pow_int_base_float_exp", npy, 0, 0, false, true, 2);
+}
+
+// A single constant exponent (as in Florence-2): (r^2)^1.5 must give r^3 exactly, not r^3 - 1.
+TEST_P(Test_ONNX_layers, PowIntBaseScalarExponent)
+{
+    testONNXModels("pow_int_base_scalar_exp", npy, 0, 0, false, true, 1);
+}
+
+// A repeated initializer name must not abort the import; the last definition wins, as in onnxruntime.
+TEST_P(Test_ONNX_layers, DuplicateInitializer)
+{
+    testONNXModels("duplicate_initializer");
+}
+
+// The graph simplifier must see the last definition too: the first one would make this a GELU.
+TEST_P(Test_ONNX_layers, DuplicateInitializerSimplifier)
+{
+    testONNXModels("duplicate_initializer_gelu");
+}
+
 TEST_P(Test_ONNX_layers, Exp)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
@@ -1009,6 +1097,75 @@ TEST_P(Test_ONNX_layers, RangeFloat)
 {
     testONNXModels("range_float");
     testONNXModels("range_float_negative");
+}
+
+// MelWeightMatrix cases with fractional filter slopes, which test_melweightmatrix doesn't have.
+TEST_P(Test_ONNX_layers, MelWeightMatrix)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    // The five scalar inputs come from .npy files, where scalars load as 1-element blobs,
+    // so the input shape check is skipped.
+    testONNXModels("melweightmatrix_slopes", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_upper_above_nyquist", npy, 0, 0, false, false, 5, false);
+    testONNXModels("melweightmatrix_int32", npy, 0, 0, false, false, 5, false);
+    // All inputs are constants, so the layer is folded into a constant when the model is loaded.
+    testONNXModels("melweightmatrix_const", npy, 0, 0, false, false);
+}
+
+// Invalid edges and filters that do not fit into the output raise an error instead of
+// writing out of range; upper_edge_hertz above sample_rate / 2 is valid.
+TEST(Test_ONNX_MelWeightMatrix, EdgeHertz)
+{
+    // runtime inputs: int32 counts and float edges
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/melweightmatrix_slopes.onnx"));
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    auto run = [&](float lower, float upper) {
+        const std::vector<int> scalar = {1};
+        net.setInput(Mat(scalar, CV_32S, Scalar(4)), "num_mel_bins");
+        net.setInput(Mat(scalar, CV_32S, Scalar(32)), "dft_length");
+        net.setInput(Mat(scalar, CV_32S, Scalar(16000)), "sample_rate");
+        net.setInput(Mat(scalar, CV_32F, Scalar(lower)), "lower_edge_hertz");
+        net.setInput(Mat(scalar, CV_32F, Scalar(upper)), "upper_edge_hertz");
+        return net.forward();
+    };
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    // above sample_rate / 2, and the last bin is 17 = dft_length / 2 + 1
+    Mat out;
+    EXPECT_NO_THROW(out = run(0.f, 14200.f));
+    EXPECT_EQ(shape(out), MatShape({17, 4}));
+
+    EXPECT_ANY_THROW(run(0.f, 1e6f));       // the filters do not fit into 17 bins
+    EXPECT_ANY_THROW(run(-1.f, 4000.f));    // negative lower edge
+    EXPECT_ANY_THROW(run(5000.f, 4000.f));  // lower > upper
+    EXPECT_ANY_THROW(run(0.f, inf));
+    EXPECT_ANY_THROW(run(0.f, nan));
+    EXPECT_ANY_THROW(run(nan, 4000.f));
+}
+
+// output_datatype takes ONNX TensorProto codes: 16 is BFLOAT16, while 14 (COMPLEX64) and other
+// non-numeric codes are rejected.
+TEST(Test_ONNX_MelWeightMatrix, OutputDatatype)
+{
+    // the importer converts output_datatype to an OpenCV type, the layer accepts the numeric ones
+    for (int type : {CV_32F, CV_64F, CV_16F, CV_16BF, CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S})
+    {
+        LayerParams lp;
+        lp.set("output_datatype", type);
+        Ptr<Layer> layer;
+        EXPECT_NO_THROW(layer = LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << type;
+        EXPECT_FALSE(layer.empty()) << "output_datatype = " << type;
+    }
+    // unknown, bool, complex64, complex128 and float8
+    for (int type : {-1, (int)CV_Bool, (int)CV_32FC2, (int)CV_64FC2, (int)CV_8F_E4M3FN})
+    {
+        LayerParams lp;
+        lp.set("output_datatype", type);
+        EXPECT_ANY_THROW(LayerFactory::createLayerInstance("MelWeightMatrix", lp)) << "output_datatype = " << type;
+    }
 }
 
 TEST_P(Test_ONNX_layers, RangeInt32)
@@ -1493,6 +1650,32 @@ TEST_P(Test_ONNX_layers, ReduceL2)
     testONNXModels("reduceL2_subgraph2_2");
 }
 
+// com.microsoft Attention with the spec's int32 [B, S] 0/1 mask_index as a graph input and as a
+// constant, without a bias or with empty optional inputs (#30919), and decomposed attention
+// written as Add(mask, scores), which must fuse with the mask rather than the scores.
+TEST_P(Test_ONNX_layers, Attention_MaskAndCommutativeFusion)
+{
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16 ||
+                      target == DNN_TARGET_OPENCL_FP16;
+    const double l1 = fp16 ? 1e-2 : 0, lInf = fp16 ? 5e-2 : 0;
+
+    testONNXModels("attention_mask_input", npy, l1, lInf, false, true, 2);
+    testONNXModels("attention_mask_const", npy, l1, lInf);
+    testONNXModels("attention_no_bias_mask", npy, l1, lInf, false, true, 2);
+    testONNXModels("attention_trailing_empty_mask", npy, l1, lInf);
+    testONNXModels("attention_no_bias", npy, l1, lInf);
+    testONNXModels("attention_empty_bias", npy, l1, lInf);
+    testONNXModels("attention_bert_mask_add_first", npy, l1, lInf, false, true, 2);
+
+    Net net = readNetFromONNX(_tf("models/attention_bert_mask_add_first.onnx"));
+    ASSERT_TRUE(net.getMainGraph());
+    int attnCount = 0;
+    for (const auto& l : net.getMainGraph()->prog())
+        if (l && l->type == "Attention")
+            ++attnCount;
+    EXPECT_EQ(1, attnCount) << "decomposed attention with Add(mask, scores) should fuse into Attention";
+}
+
 TEST_P(Test_ONNX_layers, Split)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2023000000)
@@ -1579,6 +1762,14 @@ TEST_P(Test_ONNX_layers, Softmax)
         testONNXModels("softmax_axis_1_opset11");
         testONNXModels("log_softmax_axis_0_opset11");
     }
+}
+
+TEST_P(Test_ONNX_layers, Hardmax_opset11)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only the OpenCV CPU backend is supported");
+    testONNXModels("hardmax_11_axis0");
+    testONNXModels("hardmax_11_default");
 }
 
 TEST_P(Test_ONNX_layers, Split_EltwiseMax)
@@ -3825,6 +4016,17 @@ TEST_P(Test_ONNX_layers, MultiHeadAttention_KeyPaddingMaskAndAttentionBias) {
     testONNXModels("multi_head_attention_key_padding_mask_attention_bias", npy, 1e-4, 1e-3, false, true, 5);
 }
 
+// com.microsoft RotaryEmbedding takes position_ids second, unlike ONNX-23 where it comes last.
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_3dInferHeads) {
+    testONNXModels("rotary_embedding_ms_3d_infer_heads", npy, 0, 0, false, true, 4);
+}
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_4dInterleaved) {
+    testONNXModels("rotary_embedding_ms_4d_interleaved", npy, 0, 0, false, true, 4);
+}
+TEST_P(Test_ONNX_layers, RotaryEmbeddingMS_StartPositionRotaryDim) {
+    testONNXModels("rotary_embedding_ms_start_position_rotary_dim", npy, 0, 0, false, true, 4);
+}
+
 // Batch + multi-head, square attention (B=2, H=4, S_q=S_kv=16, D=D_v=32).
 TEST_P(Test_ONNX_layers, SDPA_MultiHead) {
     testSDPAModel("sdpa_multi_head", 1e-4, 5e-4);
@@ -3931,6 +4133,67 @@ TEST_P(Test_ONNX_layers, MatMulNBits) {
     testONNXModels("matmulnbits", npy, 1e-4, 1e-3);
     testONNXModels("matmulnbits_8bits", npy, 1e-4, 1e-3);
     testONNXModels("matmulnbits_partial_block", npy, 1e-4, 1e-3);   // K=34 not a multiple of block_size=16: partial last block + scalar SIMD tail
+}
+
+// M=1 fuses dequantization into the dot product; the M=3 cases above never reach it.
+TEST_P(Test_ONNX_layers, MatMulNBits_GEMV) {
+    testONNXModels("matmulnbits_gemv", npy, 1e-4, 1e-3);
+    // block narrower than one vector at 512 bits
+    testONNXModels("matmulnbits_gemv_bs16", npy, 1e-4, 1e-3);
+    // K=130, block_size=32: partial last block
+    testONNXModels("matmulnbits_gemv_partial", npy, 1e-4, 1e-3);
+    // 8 bits: no nibble pairing, stays on the staged kernel
+    testONNXModels("matmulnbits_gemv_8bits", npy, 1e-4, 1e-3);
+}
+
+TEST_P(Test_ONNX_layers, MatMulNBits_ZeroPoints) {
+    testONNXModels("matmulnbits_zp", npy, 1e-4, 1e-3);
+    testONNXModels("matmulnbits_gemv_zp", npy, 1e-4, 1e-3);
+    // n_blk=5: the last zero-point byte holds one nibble, not two
+    testONNXModels("matmulnbits_gemv_zp_oddblk", npy, 1e-4, 1e-3);
+    testONNXModels("matmulnbits_zp_empty_tail", npy, 1e-4, 1e-3);
+}
+
+TEST_P(Test_ONNX_layers, GatherBlockQuantized) {
+    testONNXModels("gather_block_quantized", npy, 1e-4, 1e-3);
+    // no zero_points: the symmetric 2^(bits-1) default
+    testONNXModels("gather_block_quantized_nozp", npy, 1e-4, 1e-3);
+    testONNXModels("gather_block_quantized_8bits", npy, 1e-4, 1e-3);
+    // 3 blocks of 16 over 40 values: odd block count and a partial last block
+    testONNXModels("gather_block_quantized_oddblk", npy, 1e-4, 1e-3);
+    // negative indices wrap; a repeated one must give the same row
+    testONNXModels("gather_block_quantized_negidx", npy, 1e-4, 1e-3);
+    // past either end: unlike ONNX Gather, the slice comes back zero rather than failing
+    testONNXModels("gather_block_quantized_oob", npy, 1e-4, 1e-3);
+}
+
+TEST(Test_ONNX_importer, GatherBlockQuantized_uint4_refused)
+{
+    Net net;
+    EXPECT_NO_THROW(net = readNetFromONNX(_tf("models/gather_block_quantized_uint4.onnx")));
+    EXPECT_TRUE(net.empty());
+}
+
+static void testGQAWindowBias(const std::string& name, bool required)
+{
+    Net net = readNetFromONNX(_tf("models/" + name + ".onnx", required), ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+
+    // total_sequence_length is dropped by the importer, so the remaining seven are fed by
+    // name: the order the layer takes them in is not the order the ONNX graph declares.
+    const char* names[] = {"query", "key", "value", "past_key", "past_value",
+                           "seqlens_k", "attention_bias"};
+    for (int i = 0; i < 7; i++)
+        net.setInput(blobFromNPY(_tf("data/input_" + name + format("_%d", i) + ".npy")), names[i]);
+
+    Mat out = net.forward("output");
+    normAssert(blobFromNPY(_tf("data/output_" + name + ".npy")), out, "", 1e-4, 1e-3);
+}
+
+TEST_P(Test_ONNX_layers, GroupQueryAttentionWindowBias) {
+    testGQAWindowBias("gqa_window_bias", required);
+    // a bias of its own per head: one shared across heads cannot catch a head-0 broadcast
+    testGQAWindowBias("gqa_window_bias_perhead", required);
 }
 
 TEST_P(Test_ONNX_layers, ClipDivSharedConstant) {
@@ -4089,7 +4352,7 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     if (engine_forced == cv::dnn::ENGINE_ORT)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
 
-    Net net = readNetFromONNX(_tf("models/yolov8x.onnx", false));
+    Net net = readNetFromONNX(_tf("models/yolov8n.onnx", false));
     ASSERT_FALSE(net.empty());
     net.setPreferableBackend(backend);
     net.setPreferableTarget(target);

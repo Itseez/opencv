@@ -439,6 +439,13 @@ double contourArea( InputArray _contour, bool oriented )
 {
     CV_INSTRUMENT_REGION();
 
+    if( _contour.empty() )
+    {
+        int depth = _contour.depth();
+        CV_Assert(depth == CV_32F || depth == CV_32S);
+        return 0.;
+    }
+
     Mat contour = _contour.getMat();
     int npoints = contour.checkVector(2);
     int depth = contour.depth();
@@ -472,6 +479,13 @@ double arcLength( InputArray _curve, bool is_closed )
 {
     CV_INSTRUMENT_REGION();
 
+    if( _curve.empty() )
+    {
+        int depth = _curve.depth();
+        CV_Assert(depth == CV_32F || depth == CV_32S);
+        return 0.;
+    }
+
     Mat curve = _curve.getMat();
     int count = curve.checkVector(2);
     int depth = curve.depth();
@@ -488,12 +502,13 @@ double arcLength( InputArray _curve, bool is_closed )
     const Point* pti = curve.ptr<Point>();
     const Point2f* ptf = curve.ptr<Point2f>();
 
-    Point2f prev = is_float ? ptf[last] : Point2f((float)pti[last].x,(float)pti[last].y);
+    // Widen before subtraction to preserve integer precision and avoid float overflow.
+    Point2d prev = is_float ? Point2d(ptf[last]) : Point2d(pti[last]);
 
     for( i = 0; i < count; i++ )
     {
-        Point2f p = is_float ? ptf[i] : Point2f((float)pti[i].x,(float)pti[i].y);
-        float dx = p.x - prev.x, dy = p.y - prev.y;
+        Point2d p = is_float ? Point2d(ptf[i]) : Point2d(pti[i]);
+        double dx = p.x - prev.x, dy = p.y - prev.y;
         perimeter += std::sqrt(dx*dx + dy*dy);
 
         prev = p;

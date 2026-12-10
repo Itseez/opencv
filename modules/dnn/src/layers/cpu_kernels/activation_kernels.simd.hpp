@@ -19,7 +19,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_BEGIN
 cv::dnn::ActivationFunc getActivationFunc_(int type);
 
 // Per-row softmax over a contiguous Mat axis.
-void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale);
+void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale, bool logSoftmax);
 
 // Fused clamp on a single contiguous chunk, 4x unrolled. Used by clip_layer.
 void clampFloatChunk_(const float* src, float* dst, size_t n, float lo, float hi);
@@ -353,7 +353,7 @@ void clampFloatChunk_(const float* src, float* dst, size_t n, float lo, float hi
         dst[i] = std::min(std::max(src[i], lo), hi);
 }
 
-void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale) {
+void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, float scale, bool logSoftmax) {
     CV_Assert(src.type() == CV_32F);
     CV_Assert(src.isContinuous() && dst.isContinuous());
     CV_Assert(src.size == dst.size);
@@ -437,6 +437,17 @@ void softmax_(Mat &dst, const Mat &src, int axis, int axisBias, int axisStep, fl
             for (; cnDim < axisStep; cnDim++) {
                 axisBuf[cnDim] = expf((axisBuf[cnDim] - maxVal) * scale);
                 s += axisBuf[cnDim];
+            }
+
+            if (logSoftmax) {
+                // log(softmax(x)) underflows to -inf once x is far below the maximum,
+                // so compute (x - max) * scale - log(sum(exp((x - max) * scale))) instead.
+                const float logSum = std::log(s);
+                for (_cnDim = 0; _cnDim < axisStep; _cnDim++) {
+                    const size_t idx = srcOffset + (_cnDim + axisBias) * cnStep;
+                    dstPtr[idx] = (srcPtr[idx] - maxVal) * scale - logSum;
+                }
+                continue;
             }
 
             _cnDim = 0;
@@ -550,13 +561,17 @@ static void activationSoftplus(const void* input, void* output, size_t len, cons
     const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
-    v_float32 one = vx_setall_f32(1.f);
+    const v_float32 one = vx_setall_f32(1.f), zero = vx_setzero_f32();
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        vx_store(out + i, v_log(v_add(one, v_exp(x))));
+        const v_float32 u = v_exp(v_sub(zero, v_abs(x)));
+        const v_float32 sum = v_add(one, u);
+        // Account for rounding in 1 + u when the negative tail is small.
+        const v_float32 correction = v_div(v_sub(u, v_sub(sum, one)), sum);
+        vx_store(out + i, v_add(v_max(x, zero), v_add(v_log(sum), correction)));
     }
 #endif
-    for (; i < len; i++) out[i] = logf(1.f + expf(inp[i]));
+    for (; i < len; i++) out[i] = std::max(inp[i], 0.f) + std::log1p(std::exp(-std::abs(inp[i])));
 }
 static void activationBNLL(const void* input, void* output, size_t len, const float*)
 {

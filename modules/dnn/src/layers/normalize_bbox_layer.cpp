@@ -237,16 +237,18 @@ public:
 
             if (planeSize == 1)
             {
-                // add eps to avoid overflow
                 float absSum = sum(buffer)[0] + epsilon;
                 float norm = std::pow(absSum, 1.0f / pnorm);
-                multiply(src, 1.0f / norm, dst);
+                multiply(src, norm == 0.f ? 0.f : 1.0f / norm, dst);
             }
             else
             {
                 Mat norm;
                 reduce(buffer, norm, 0, REDUCE_SUM);
-                norm += epsilon;
+                if (epsilon == 0.f)
+                    norm.setTo(1, norm == 0);
+                else
+                    norm += epsilon;
 
                 // compute inverted norm to call multiply instead divide
                 cv::pow(norm, -1.0f / pnorm, norm);

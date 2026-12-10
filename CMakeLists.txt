@@ -82,6 +82,13 @@ if(OPENCV_WORKAROUND_CMAKE_20989)
 endif()
 
 include(CheckLanguage)
+# check_language(ASM) probes without the C language and picks the system `cc`,
+# which does not accept the flags detected for another C compiler.
+if(NOT CMAKE_ASM_COMPILER AND NOT DEFINED ENV{ASM} AND NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
+  # With CC="ccache gcc" the real compiler is stored in ARG1.
+  set(CMAKE_ASM_COMPILER_ARG1 "${CMAKE_C_COMPILER_ARG1}")
+endif()
 check_language(ASM)
 if(CMAKE_ASM_COMPILER)
   enable_language(ASM)
@@ -668,6 +675,34 @@ if(ENABLE_CUDA_FIRST_CLASS_LANGUAGE)
       message(WARNING "CUDA: Not detected!  If you are not using the default host compiler (g++) then you need to specify both CMAKE_CUDA_HOST_COMPILER and CMAKE_CUDA_COMPILER. e.g. -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/clang++ -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc.")
     endif()
   endif()
+endif()
+
+# --- HIP/ROCm Support ---
+OCV_OPTION(WITH_HIP "Include AMD ROCm/HIP support" OFF)
+OCV_OPTION(OPENCV_ACCEL_AOT "Compile non-CPU HAL GPU kernels ahead of time with nvcc/hipcc, not at run time with NVRTC/hiprtc" OFF
+  VISIBLE_IF WITH_CUDA OR WITH_HIP)
+if(WITH_HIP AND NOT OPENCV_ACCEL_AOT)
+  set(HAVE_ACCEL_HIP_JIT ON)
+else()
+  set(HAVE_ACCEL_HIP_JIT OFF)
+endif()
+if(WITH_HIP AND NOT HAVE_ACCEL_HIP_JIT AND CMAKE_VERSION VERSION_LESS "3.21")
+  message(WARNING "HIP: CMake 3.21 or newer is required, found ${CMAKE_VERSION}. HIP support disabled.")
+elseif(WITH_HIP)
+  if(NOT HAVE_ACCEL_HIP_JIT)
+    include(CheckLanguage)
+    check_language(HIP)
+    if(CMAKE_HIP_COMPILER)
+      # Must precede enable_language(HIP): CMake caches its own CMAKE_HIP_ARCHITECTURES there,
+      # taken from the GPUs of the build machine.
+      include(cmake/OpenCVHipArchitectures.cmake)
+      ocv_hip_select_architectures()
+      if(OCV_HIP_ARCH_FOUND)
+        enable_language(HIP)
+      endif()
+    endif()
+  endif()
+  include(cmake/OpenCVDetectHIP.cmake)
 endif()
 
 # ----------------------------------------------------------------------------
@@ -1919,6 +1954,24 @@ if(WITH_CUDA OR HAVE_CUDA)
     status("    NVIDIA PTX archs:"     ${OPENCV_CUDA_ARCH_PTX})
   endif()
  endif()
+
+if(HAVE_CUDA)
+  status("    Non-CPU HAL CUDA kernels:" HAVE_ACCEL_CUDA_JIT THEN "JIT" ELSE "AOT")
+endif()
+
+if(WITH_HIP OR HAVE_HIP)
+  status("")
+  if(HAVE_HIP)
+    status("  AMD HIP:" ROCM_FOUND THEN "YES (ROCm ${ROCM_VERSION}, HIP ${hip_VERSION})"
+                                   ELSE "YES (HIP ${hip_VERSION}, ROCm version unknown)")
+    status("    Non-CPU HAL HIP kernels:" HAVE_ACCEL_HIP_JIT THEN "JIT" ELSE "AOT")
+    if(NOT HAVE_ACCEL_HIP_JIT)
+      status("    AMD GPU arch:"         ${CMAKE_HIP_ARCHITECTURES})
+    endif()
+  else()
+    status("  AMD HIP:" "NO")
+  endif()
+endif()
 
  if(WITH_CUDNN OR HAVE_CUDNN)
     status("")

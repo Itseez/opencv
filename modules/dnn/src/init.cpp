@@ -115,6 +115,7 @@ void initializeLayerFactory()
     CV_DNN_REGISTER_LAYER_CLASS(Pad2,           Pad2Layer);
     CV_DNN_REGISTER_LAYER_CLASS(NonZero,        NonZeroLayer);
     CV_DNN_REGISTER_LAYER_CLASS(Compress,       CompressLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(Col2Im,          Col2ImLayer);
     CV_DNN_REGISTER_LAYER_CLASS(ImageDecoder,   ImageDecoderLayer);
     CV_DNN_REGISTER_LAYER_CLASS(QuantizeLinear, QuantizeLinearLayer);
     CV_DNN_REGISTER_LAYER_CLASS(DynamicQuantizeLinear, DynamicQuantizeLinearLayer);
@@ -143,14 +144,18 @@ void initializeLayerFactory()
     CV_DNN_REGISTER_LAYER_CLASS(BlackmanWindow, BlackmanWindowLayer);
     CV_DNN_REGISTER_LAYER_CLASS(HannWindow,     HannWindowLayer);
     CV_DNN_REGISTER_LAYER_CLASS(HammingWindow,  HammingWindowLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(MelWeightMatrix, MelWeightMatrixLayer);
     CV_DNN_REGISTER_LAYER_CLASS(CenterCropPad,  CenterCropPadLayer);
     CV_DNN_REGISTER_LAYER_CLASS(DFT,            DFTLayer);
     CV_DNN_REGISTER_LAYER_CLASS(BitShift,       BitShiftLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(TensorScatter,  TensorScatterLayer);
     CV_DNN_REGISTER_LAYER_CLASS(GridSample,     GridSampleLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(DeformConv,     DeformConvLayer);
     CV_DNN_REGISTER_LAYER_CLASS(Reduce2,        Reduce2Layer);
     CV_DNN_REGISTER_LAYER_CLASS(NegativeLogLikelihoodLoss, NegativeLogLikelihoodLossLayer);
     CV_DNN_REGISTER_LAYER_CLASS(SoftmaxCrossEntropyLoss, SoftmaxCrossEntropyLossLayer);
     CV_DNN_REGISTER_LAYER_CLASS(AffineGrid,     AffineGridLayer);
+    CV_DNN_REGISTER_LAYER_CLASS(ReverseSequence, ReverseSequenceLayer);
 
     CV_DNN_REGISTER_LAYER_CLASS(Convolution,    ConvolutionLayer);
     CV_DNN_REGISTER_LAYER_CLASS(Conv2,          Conv2Layer);
@@ -227,6 +232,7 @@ void initializeLayerFactory()
     CV_DNN_REGISTER_LAYER_CLASS(Reciprocal,     ReciprocalLayer);
     CV_DNN_REGISTER_LAYER_CLASS(Gather,         GatherLayer);
     CV_DNN_REGISTER_LAYER_CLASS(Gather2,        Gather2Layer);
+    CV_DNN_REGISTER_LAYER_CLASS(GatherBlockQuantized, GatherBlockQuantizedLayer);
     CV_DNN_REGISTER_LAYER_CLASS(GatherElements, GatherElementsLayer);
     CV_DNN_REGISTER_LAYER_CLASS(LayerNormalization, LayerNormLayer);
     CV_DNN_REGISTER_LAYER_CLASS(RMSNormalization, RMSNormLayer);

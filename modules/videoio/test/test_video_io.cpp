@@ -460,7 +460,7 @@ static Ext_Fourcc_PSNR synthetic_params[] = {
 
 Size all_sizes[] = {
     Size(640, 480),
-    Size(976, 768)
+    Size(656, 496)  // row step 1968 is not a multiple of 32: exercises the aligned-copy path in the FFmpeg writer
 };
 
 TEST_P(videoio_synthetic, write_read_position) { doTest(); }
@@ -1248,6 +1248,50 @@ inline static std::string stream_capture_ffmpeg_name_printer(const testing::Test
 
 INSTANTIATE_TEST_CASE_P(videoio, stream_capture_ffmpeg, testing::Values("h264", "h265", "mjpg.avi"), stream_capture_ffmpeg_name_printer);
 
+TEST(Videoio, stream_capture_ffmpeg_read_exception)
+{
+    VideoCaptureAPIs apiPref = CAP_FFMPEG;
+    std::vector<VideoCaptureAPIs> supportedAPIs = videoio_registry::getStreamBufferedBackends();
+    if (!videoio_registry::hasBackend(apiPref))
+        throw SkipTestException(cv::String("Backend is not available/disabled: ") + cv::videoio_registry::getBackendName(apiPref));
+    if (std::find(supportedAPIs.begin(), supportedAPIs.end(), apiPref) == supportedAPIs.end())
+        throw SkipTestException(cv::String("Backend is not supported: ") + cv::videoio_registry::getBackendName(apiPref));
+
+    if (!videoio_registry::isBackendBuiltIn(apiPref))
+    {
+        int pluginABI, pluginAPI;
+        videoio_registry::getStreamBufferedBackendPluginVersion(apiPref, pluginABI, pluginAPI);
+        if (pluginABI < 1 || (pluginABI == 1 && pluginAPI < 2))
+            throw SkipTestException(format("Buffer capture supported since ABI/API = 1/2. %s plugin is %d/%d",
+                                           cv::videoio_registry::getBackendName(apiPref).c_str(), pluginABI, pluginAPI));
+    }
+
+    class ThrowingStream : public IStreamReader
+    {
+    public:
+        bool readCalled = false;
+
+        long long read(char*, long long) CV_OVERRIDE
+        {
+            readCalled = true;
+            CV_Error(Error::StsError, "stream read failed");
+        }
+
+        long long seek(long long, int) CV_OVERRIDE
+        {
+            return -1;
+        }
+    };
+
+    Ptr<ThrowingStream> stream = makePtr<ThrowingStream>();
+    VideoCapture cap;
+    bool opened = true;
+    EXPECT_NO_THROW(opened = cap.open(stream, apiPref, {}));
+    EXPECT_TRUE(stream->readCalled);
+    EXPECT_FALSE(opened);
+    EXPECT_FALSE(cap.isOpened());
+}
+
 // Seek by frame index must be accurate on non-integer frame rates.
 typedef testing::TestWithParam<VideoCaptureAPIs> PreciseSeekingTest;
 
@@ -1303,5 +1347,44 @@ TEST(Videoio_MJPEG, put_bits_no_heap_overflow)
     }
     remove(filename.c_str());
 }
+
+typedef testing::TestWithParam<int> Videoio_MJPEG_Gray;
+
+// Grayscale frames should be read back with the values that were written.
+TEST_P(Videoio_MJPEG_Gray, roundtrip)
+{
+    if (!videoio_registry::hasBackend(CAP_OPENCV_MJPEG))
+        throw SkipTestException("CAP_OPENCV_MJPEG is not available");
+
+    // 8 pixel wide stripes with large and small steps between neighbour 8x8 blocks
+    Mat frame(24, 32, CV_8UC1, Scalar::all(0));
+    frame.colRange(8, 16).setTo(Scalar::all(255));
+    frame.colRange(16, 24).setTo(Scalar::all(100));
+    frame.colRange(24, 32).setTo(Scalar::all(155));
+    frame(Rect(0, 0, 4, 4)).setTo(Scalar::all(255));
+
+    const std::string filename = cv::tempfile(".avi");
+    {
+        VideoWriter writer(filename, CAP_OPENCV_MJPEG, VideoWriter::fourcc('M', 'J', 'P', 'G'), 25.0, frame.size(), false);
+        ASSERT_TRUE(writer.isOpened());
+        ASSERT_TRUE(writer.set(VIDEOWRITER_PROP_QUALITY, GetParam()));
+        ASSERT_NO_THROW(writer.write(frame));
+    }
+
+    Mat decoded;
+    {
+        VideoCapture cap(filename, CAP_OPENCV_MJPEG);
+        ASSERT_TRUE(cap.isOpened());
+        ASSERT_TRUE(cap.read(decoded));
+    }
+    remove(filename.c_str());
+
+    ASSERT_EQ(frame.size(), decoded.size());
+    if (decoded.channels() == 3)
+        cvtColor(decoded, decoded, COLOR_BGR2GRAY);
+    EXPECT_LE(cvtest::norm(frame, decoded, NORM_INF), 16.0);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Videoio_MJPEG_Gray, testing::Values(75, 90, 100));
 
 } // namespace

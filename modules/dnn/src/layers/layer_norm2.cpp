@@ -135,10 +135,11 @@ public:
 
         int axis_ = normalize_axis(axis0, input.dims);
 
-        if (outputs.size() >= 3)
+        if (outputs.size() >= 2)
         {
             Mat& mean = outputs[1];
-            Mat& invStdDev = outputs[2];
+            Mat scratch = outputs.size() >= 3 ? Mat() : Mat(mean.shape(), mean.type());
+            Mat& invStdDev = outputs.size() >= 3 ? outputs[2] : scratch;
             fastNormMeanInvStdDev(input, mean, invStdDev, epsilon, (size_t)axis_);
         }
 

@@ -91,7 +91,7 @@ public:
                 points.push_back(Point(rand() % cols, rand() % rows));
             }
         } else {
-            int x_points = static_cast<int>(sqrt(static_cast<double>(samples) * cols / rows));
+            int x_points = static_cast<int>(std::sqrt(static_cast<double>(samples) * cols / rows));
             CV_Assert(0 < x_points && x_points <= cols);
             int y_points = samples / x_points;
             CV_Assert(0 < y_points && y_points <= rows);
@@ -129,13 +129,17 @@ public:
                     float wij = w.at<float>(val);
                     A.at<float>(k, val) = wij;
                     A.at<float>(k, LDR_SIZE + (int)i) = -wij;
-                    B.at<float>(k, 0) = wij * log(times.at<float>((int)j));
+                    B.at<float>(k, 0) = wij * std::log(times.at<float>((int)j));
                     k++;
                 }
             }
 
             // fix the curve by setting its middle value to 0
-            A.at<float>(k, LDR_SIZE / 2) = 1;
+            // (g is defined only up to an additive constant). Weight this equation
+            // like the data equations: with weight 1 it is tiny next to the rows
+            // weighted by w and lambda * w, so the offset is weakly constrained and
+            // float32 rounding in the solver shifts the curve differently across builds.
+            A.at<float>(k, LDR_SIZE / 2) = w.at<float>(LDR_SIZE / 2);
             k++;
 
             // include the smoothness equations

@@ -779,6 +779,11 @@ MatAllocator* Mat::getStdAllocator()
 void setSize( Mat& m, int _dims, const int* _sz, const size_t* _steps, bool autoSteps)
 {
     CV_Assert( 0 <= _dims && _dims <= CV_MAX_DIM && _dims <= MatShape::MAX_DIMS);
+    if (_sz)
+    {
+        for (int i = 0; i < _dims; i++)
+            CV_Assert( _sz[i] >= 0 );
+    }
 
     m.dims = _dims;
     m.size = MatShape(_dims, _sz);
@@ -1780,6 +1785,16 @@ void Mat::locateROI( Size& wholeSize, Point& ofs ) const
     CV_Assert( dims <= 2 && step[0] > 0 );
     size_t esz = elemSize(), minstep;
     ptrdiff_t delta1 = data - datastart, delta2 = dataend - datastart;
+
+    if( dims == 1 )
+    {
+        ofs.x = (int)(delta1/esz);
+        ofs.y = 0;
+
+        wholeSize.width = std::max((int)(delta2/esz), ofs.x + cols);
+        wholeSize.height = 1;
+        return;
+    }
 
     if( delta1 == 0 )
         ofs.x = ofs.y = 0;

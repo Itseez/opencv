@@ -343,26 +343,33 @@ static inline int borderInterpolate_fast( int p, int len, int borderType )
         if( len == 1 )
             return 0;
 
+        const int64_t len64 = len;
+        const int64_t p64 = p;
         // Fast path: single reflection without division for small deviations.
-        if( -len + delta <= p && p < 2 * len - delta )
-            return p < 0 ? -p - 1 + delta : 2 * len - 1 - delta - p;
+        if( -len64 + delta <= p64 && p64 < 2 * len64 - delta )
+            return (int)(p64 < 0 ? -p64 - 1 + delta : 2 * len64 - 1 - delta - p64);
         // Bounded fallback: O(1) modulo for large |p|
-        const int64 period = 2LL * (len - delta);
-        int64 p64 = p;
-        p64 %= period;
-        if( p64 < 0 )
-            p64 += period;
-        if( p64 >= len )
-            p64 = period - p64 - 1 + delta;
-        p = (int)p64;
+        const int64_t period = 2 * (len64 - delta);
+        int64_t r64 = p64 % period;
+        if( r64 < 0 )
+            r64 += period;
+        if( r64 >= len64 )
+            r64 = period - r64 - 1 + delta;
+        p = (int)r64;
     }
     else if( borderType == BORDER_WRAP )
     {
-        if( p < 0 )
-            p -= ((p-len+1)/len)*len;
-        if( p >= len )
-            p %= len;
+        if( p < 0 || p >= len )
+        {
+            int64_t p64 = p;
+            p64 %= (int64_t)len;
+            if( p64 < 0 )
+                p64 += len;
+            p = (int)p64;
+        }
     }
+    else
+        CV_Error( cv::Error::StsBadArg, "Unknown/unsupported border type" );
     return p;
 }
 } // anonymous
@@ -7022,7 +7029,7 @@ bicubicWeights(float alpha, float A, float& w0, float& w1, float& w2, float& w3)
 static CV_ALWAYS_INLINE int
 bicubicCoeffs(float xs0, float ys0,
               size_t srcstep, Size size, int bpp, float A,
-              int bordertype, int& tl_x, int& tl_y, int& tl_ofs,
+              int bordertype, int& tl_x, int& tl_y, ptrdiff_t& tl_ofs,
               float& wx0, float& wx1, float& wx2, float& wx3,
               float& wy0, float& wy1, float& wy2, float& wy3)
 {
@@ -7056,7 +7063,7 @@ bicubicCoeffs(float xs0, float ys0,
 
     tl_x = ix0;
     tl_y = iy0;
-    tl_ofs = iy0*(int)srcstep + ix0*bpp;
+    tl_ofs = all_inliers ? (ptrdiff_t)iy0*(ptrdiff_t)srcstep + (ptrdiff_t)ix0*bpp : 0;
 
     bicubicWeights(alpha, A, wx0, wx1, wx2, wx3);
     bicubicWeights(beta, A, wy0, wy1, wy2, wy3);
@@ -7261,7 +7268,8 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
 
     for (int i = 0; i < len; i++, dst += NCHANNELS) {
         buftype pixbuf[NCHANNELS][4];
-        int tl_x, tl_y, tl_ofs, goodx[4];
+        int tl_x, tl_y, goodx[4];
+        ptrdiff_t tl_ofs;
         acctype V0, V1, V2, V3;
         float wx0, wx1, wx2, wx3, wy0, wy1, wy2, wy3;
         float xs = srcx[i], ys = srcy[i];
@@ -8082,6 +8090,66 @@ CV_ALWAYS_INLINE v_float32 v_fma(const v_int32& a, const v_float32& b, const v_f
 
 #endif
 
+// x86: fetch the taps of each lane with 32-bit loads (4 bytes each) instead of going through
+// a scalar buffer, which stalls on store-to-load forwarding.
+// AVX-512 builds also take the AVX2 branch: this file sets CV__SIMD_FORCE_WIDTH 256.
+#if !CV_SIMD_FP16 && CV_SSE2 && (CV_SIMD_WIDTH == 16 || (CV_SIMD_WIDTH == 32 && CV_AVX2))
+
+// for each lane j, loads the 4 bytes at srcrow + ofs[j]
+static CV_ALWAYS_INLINE v_uint32 bicubicGather32(const uint8_t* srcrow, const int32_t* ofs)
+{
+#if CV_SIMD_WIDTH == 32
+    return v_reinterpret_as_u32(vx_lut_quads(srcrow, ofs));
+#else
+    // 128-bit v_lut_quads(const uchar*, const int*) is built from single bytes and is ~1.25x slower
+    int v[4];
+    for (int j = 0; j < 4; j++)
+        memcpy(&v[j], srcrow + ofs[j], sizeof(v[j]));
+    return v_uint32(_mm_setr_epi32(v[0], v[1], v[2], v[3]));
+#endif
+}
+
+// byte K of each 32-bit lane, as 32-bit integers
+template<int K>
+static CV_ALWAYS_INLINE v_int32 bicubicByte(const v_uint32& v)
+{
+    if constexpr (K == 3)
+        return v_reinterpret_as_s32(v_shr<24>(v));
+    else
+        return v_reinterpret_as_s32(v_and(v_shr<8*K>(v), vx_setall_u32(0xFF)));
+}
+
+#undef FETCH_INLIERS_8UC1
+#define FETCH_INLIERS_8UC1(row) { \
+    v_uint32 _d0 = bicubicGather32((const uint8_t*)src + row*srcstep, tl_ofs); \
+    R0 = bicubicByte<0>(_d0); R1 = bicubicByte<1>(_d0); R2 = bicubicByte<2>(_d0); R3 = bicubicByte<3>(_d0); }
+
+// the 4 taps of a C3 row are 12 bytes: _d0 = r0 g0 b0 r1, _d1 = g1 b1 r2 g2, _d2 = b2 r3 g3 b3
+#undef FETCH_INLIERS_8UC3
+#define FETCH_INLIERS_8UC3(row) { \
+    const uint8_t* _srcrow = (const uint8_t*)src + row*srcstep; \
+    v_uint32 _d0 = bicubicGather32(_srcrow, tl_ofs); \
+    v_uint32 _d1 = bicubicGather32(_srcrow + 4, tl_ofs); \
+    v_uint32 _d2 = bicubicGather32(_srcrow + 8, tl_ofs); \
+    R0 = bicubicByte<0>(_d0); G0 = bicubicByte<1>(_d0); B0 = bicubicByte<2>(_d0); R1 = bicubicByte<3>(_d0); \
+    G1 = bicubicByte<0>(_d1); B1 = bicubicByte<1>(_d1); R2 = bicubicByte<2>(_d1); G2 = bicubicByte<3>(_d1); \
+    B2 = bicubicByte<0>(_d2); R3 = bicubicByte<1>(_d2); G3 = bicubicByte<2>(_d2); B3 = bicubicByte<3>(_d2); }
+
+// the 4 taps of a C4 row are 16 bytes: _dk = rk gk bk ak
+#undef FETCH_INLIERS_8UC4
+#define FETCH_INLIERS_8UC4(row) { \
+    const uint8_t* _srcrow = (const uint8_t*)src + row*srcstep; \
+    v_uint32 _d0 = bicubicGather32(_srcrow, tl_ofs); \
+    v_uint32 _d1 = bicubicGather32(_srcrow + 4, tl_ofs); \
+    v_uint32 _d2 = bicubicGather32(_srcrow + 8, tl_ofs); \
+    v_uint32 _d3 = bicubicGather32(_srcrow + 12, tl_ofs); \
+    R0 = bicubicByte<0>(_d0); G0 = bicubicByte<1>(_d0); B0 = bicubicByte<2>(_d0); A0 = bicubicByte<3>(_d0); \
+    R1 = bicubicByte<0>(_d1); G1 = bicubicByte<1>(_d1); B1 = bicubicByte<2>(_d1); A1 = bicubicByte<3>(_d1); \
+    R2 = bicubicByte<0>(_d2); G2 = bicubicByte<1>(_d2); B2 = bicubicByte<2>(_d2); A2 = bicubicByte<3>(_d2); \
+    R3 = bicubicByte<0>(_d3); G3 = bicubicByte<1>(_d3); B3 = bicubicByte<2>(_d3); A3 = bicubicByte<3>(_d3); }
+
+#endif // x86
+
 #undef BICUBIC_C1_PROCESS_ROW
 #define BICUBIC_C1_PROCESS_ROW(row, fetch_inliers) \
     fetch_inliers(row); \
@@ -8109,6 +8177,15 @@ bicubicVec(const float* srcx, const float* srcy, int len,
            chtype* dst, const float* params,
            int borderType, chtype* borderVal)
 {
+    // SIMD bicubicCoeffs computes 32-bit signed byte offsets; fall back to
+    // bicubicRef (which uses ptrdiff_t) for images larger than INT_MAX bytes.
+    if (srcstep > (size_t)INT_MAX ||
+        (srcstep > 0 && (size_t)size.height > (size_t)INT_MAX / srcstep)) {
+        bicubicRef<chtype, NCHANNELS>(srcx, srcy, len, src, srcstep, size,
+                                      dst, params, borderType, borderVal);
+        return;
+    }
+
     constexpr float defaultA = -0.75f;
     float A = params ? *params : defaultA;
 

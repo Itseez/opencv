@@ -4,10 +4,6 @@
 "test_adagrad_multiple",  // ---- same as above ---
 "test_adam",  // Issues::Layer::Can't create layer "onnx_node_output_0!X1_new" of type "ai.onnx.preview.training.Adam" in function 'getLayerInstance'
 "test_adam_multiple",  // ---- same as above ---
-"test_affine_grid_2d_align_corners_expanded",
-"test_affine_grid_2d_expanded",
-"test_affine_grid_3d_align_corners_expanded",
-"test_affine_grid_3d_expanded",
 "test_ai_onnx_ml_array_feature_extractor",
 "test_ai_onnx_ml_binarizer",
 "test_ai_onnx_ml_label_encoder_string_int",
@@ -18,8 +14,6 @@
 "test_ai_onnx_ml_tree_ensemble_single_tree",
 "test_attention_4d_diff_heads_mask4d_padded_kv", // needs the nonpad_kv_seqlen input (padded-KV variant) which is not supported yet
 "test_averagepool_2d_ceil_last_window_starts_on_pad",
-"test_basic_deform_conv_with_padding",
-"test_basic_deform_conv_without_padding",
 "test_batchnorm_epsilon_training_mode",  // ---- same as above ---
 "test_batchnorm_example_training_mode",  // ---- same as above ---
 "test_bernoulli",  // Issues::Layer::Can't create layer "onnx_node_output_0!y" of type "Bernoulli" in function 'getLayerInstance'
@@ -30,16 +24,6 @@
 "test_bernoulli_seed_expanded",  // ---- same as above ---
 "test_castlike_FLOAT_to_STRING",
 "test_castlike_STRING_to_FLOAT",  // Issues::Layer::Can't create layer "onnx_node_output_0!output" of type "CastLike" in function 'getLayerInstance'
-"test_clip_min_greater_than_max",
-"test_col2im",
-"test_col2im_5d",
-"test_col2im_dilations",
-"test_col2im_pads",
-"test_col2im_strides",
-"test_deform_conv_with_mask_bias",
-"test_deform_conv_with_multiple_offset_groups",
-"test_dequantizelinear_float4e2m1",
-"test_dft_axis",
 "test_equal_string",
 "test_equal_string_broadcast",
 "test_identity_opt",  //  23221 illegal hardware instruction
@@ -48,7 +32,6 @@
 "test_if_seq",  // Issue::typeProto.has_tensor_type() in function 'dumpValueInfoProto'
 "test_loop13_seq",  // Loop with tensor sequences output, not yet supported in OpenCV
 "test_loop16_seq_none",  // Loop with optional tensor sequences, not yet supported in OpenCV
-"test_melweightmatrix",
 "test_momentum",  // Issues::Layer does not exist. Can't create layer "onnx_node_output_0!X1_new" of type "ai.onnx.preview.training.Momentum" in function 'getLayerInstance'
 "test_momentum_multiple",  // ---- same as above ---
 "test_mvn",  // Issues::Layer does not exist. Can't create layer "onnx_node_output_0!Y" of type "MeanVarianceNormalization" in function 'getLayerInstance'
@@ -71,9 +54,6 @@
 "test_regex_full_match_basic",
 "test_regex_full_match_email_domain",
 "test_regex_full_match_empty",
-"test_reshape_allowzero_reordered",  // incompatible type of input tensor #0 'data': CV_8UC1 given, CV_32FC1 expected in function 'setGraphInput'
-"test_reversesequence_batch",  // Issue:: Parser: Can't create layer "onnx_node_output_0!y" of type "ReverseSequence" in function 'getLayerInstance'
-"test_reversesequence_time",  // ---- same as above ---
 // Scan edge cases beyond the opset-9+ dataflow the new engine supports:
 "test_scan_sum",  // opset-8 Scan (leading batch dim + sequence_lens, different semantics)
 "test_sequence_insert_at_back",  // Issue:: Parser:  typeProto.has_tensor_type() in function 'populateNet'
@@ -90,7 +70,6 @@
 "test_sequence_map_identity_1_sequence_expanded",
 "test_sequence_map_identity_2_sequences",
 "test_sequence_map_identity_2_sequences_expanded",
-"test_shape_start_greater_than_end",
 "test_split_to_sequence_1",
 "test_split_to_sequence_2",
 "test_split_to_sequence_nokeepdims",
@@ -113,9 +92,6 @@
 "test_strnormalizer_export_monday_empty_output",  // ---- same as above ---
 "test_strnormalizer_export_monday_insensintive_upper_twodim",  // ---- same as above ---
 "test_strnormalizer_nostopwords_nochangecase",  // Issue:: Parser: Can't create layer "onnx_node_output_0!y" of type "StringNormalizer" in function 'getLayerInstance'
-"test_tensorscatter",
-"test_tensorscatter_3d",
-"test_tensorscatter_circular",
 "test_tfidfvectorizer_tf_batch_onlybigrams_skip0",  // Issue:: Parser: Can't create layer "onnx_node_output_0!Y" of type "TfIdfVectorizer" in function 'getLayerInstance'
 "test_tfidfvectorizer_tf_batch_onlybigrams_skip5",  // ---- same as above ---
 "test_tfidfvectorizer_tf_batch_uniandbigrams_skip5",  // ---- same as above ---
@@ -129,10 +105,7 @@
 "test_training_dropout_mask",  // ---- same as above ---
 
 // ===== ONNX 1.22 additions: ops/dtypes not yet supported by the importer =====
-// misc unsupported (expanded subgraphs / new ops)
-"test_range_bfloat16_type_positive_delta_expanded",
 // ===== ONNX 1.22 additions: forward/accuracy not yet supported =====
 // Attention softcap accuracy
 // CausalConvWithState fp16 (expanded) accuracy
-"test_causal_conv_with_state_fp16_expanded",
 "test_causal_conv_with_state_silu_fp16_expanded",

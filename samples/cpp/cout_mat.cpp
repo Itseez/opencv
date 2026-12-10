@@ -18,7 +18,7 @@ static void help(char** argv)
     << " This program shows the serial out capabilities of cv::Mat\n"
     << "That is, cv::Mat M(...); cout << M;  Now works.\n"
     << "Output can be formatted to OpenCV, matlab, python, numpy, csv and \n"
-    << "C styles Usage:\n"
+    << "C styles.\nUsage:\n"
     << argv[0]
     << "\n------------------------------------------------------------------\n\n"
     << endl;

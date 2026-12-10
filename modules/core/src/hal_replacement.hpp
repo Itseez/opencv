@@ -309,7 +309,7 @@ inline int hal_ni_not8u(const uchar *src_data, size_t src_step, uchar *dst_data,
 /**
 Lookup table replacement
 Table consists of 256 elements of a size from 1 to 8 bytes having 1 channel or src_channels
-For 8s input type 128 is added to LUT index
+8s input is read as 8u with the same bits (no offset is added), so negative values index the upper half of the table (-1 maps to entry 255)
 Destination should have the same element type and number of channels as lookup table elements
 @param src_data Source image data
 @param src_step Source image step
@@ -335,7 +335,7 @@ inline int hal_ni_lut(const uchar *src_data, size_t src_step, size_t src_type, c
 /**
 Lookup table replacement
 Table consists of 65536 elements of a size from 1 to 8 bytes having 1 channel or src_channels
-For 16s input typea 32768 is added to LUT index
+16s input is read as 16u with the same bits (no offset is added), so negative values index the upper half of the table (-1 maps to entry 65535)
 Destination should have the same element type and number of channels as lookup table elements
 @param src_data Source image data
 @param src_step Source image step
@@ -1022,6 +1022,33 @@ inline int hal_ni_SVD64f(double* src, size_t src_step, double* w, double* u, siz
 //! @}
 
 /**
+Solves matrix equation \f$A*X=B\f$ using a precomputed SVD \f$A = U*\Sigma*V^T\f$, i.e. computes
+\f$X = V*\Sigma^{+}*U^T*B\f$, where \f$\Sigma^{+}\f$ is the pseudoinverse of the diagonal matrix of
+singular values (singular values not exceeding the machine-epsilon-scaled threshold are treated as zero).
+@param w pointer to array of \f$NM = \min(M,N)\f$ singular values of \f$A\f$.
+@param wstep number of bytes between two consequent singular values.
+@param u pointer to \f$M\times NM\f$ (or \f$M\times M\f$) matrix \f$U\f$ stored in row major order.
+@param ustep number of bytes between two consequent rows of matrix \f$U\f$.
+@param vt pointer to \f$NM\times N\f$ (or \f$N\times N\f$) matrix \f$V^T\f$ stored in row major order.
+@param vstep number of bytes between two consequent rows of matrix \f$V^T\f$.
+@param rhs pointer to \f$M\times NB\f$ matrix \f$B\f$ stored in row major order, or NULL if \f$B\f$ is
+the identity (in which case NB = M and the result is the pseudoinverse of \f$A\f$).
+@param rhs_step number of bytes between two consequent rows of matrix \f$B\f$. Ignored if rhs is NULL.
+@param dst pointer to output \f$N\times NB\f$ matrix \f$X\f$ stored in row major order.
+@param dst_step number of bytes between two consequent rows of matrix \f$X\f$.
+@param m number of rows in matrix \f$U\f$ (and in \f$A\f$).
+@param n number of columns in matrix \f$V^T\f$ (and in \f$A\f$).
+@param nb number of columns in matrices \f$B\f$ and \f$X\f$.
+ */
+//! @addtogroup core_hal_interface_decomp_svd Singular value matrix decomposition
+//! @{
+inline int hal_ni_SVBackSubst32f(const float* w, size_t wstep, const float* u, size_t ustep, const float* vt, size_t vstep,
+                                  const float* rhs, size_t rhs_step, float* dst, size_t dst_step, int m, int n, int nb) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+inline int hal_ni_SVBackSubst64f(const double* w, size_t wstep, const double* u, size_t ustep, const double* vt, size_t vstep,
+                                  const double* rhs, size_t rhs_step, double* dst, size_t dst_step, int m, int n, int nb) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+//! @}
+
+/**
 Performs QR decomposition of \f$M\times N\f$(\f$M>N\f$) matrix \f$A = Q*R\f$ and solves matrix equation \f$A*X=B\f$.
 @param src1 pointer to input matrix \f$A\f$ stored in row major order. After finish of work src1 contains upper triangular \f$N\times N\f$ matrix \f$R\f$.
 Lower triangle of src1 will be filled with vectors of elementary reflectors. See @cite VandLec and Lapack's DGEQRF documentation for details.
@@ -1051,6 +1078,8 @@ inline int hal_ni_QR64f(double* src1, size_t src1_step, int m, int n, int k, dou
 #define cv_hal_Cholesky64f hal_ni_Cholesky64f
 #define cv_hal_SVD32f hal_ni_SVD32f
 #define cv_hal_SVD64f hal_ni_SVD64f
+#define cv_hal_SVBackSubst32f hal_ni_SVBackSubst32f
+#define cv_hal_SVBackSubst64f hal_ni_SVBackSubst64f
 #define cv_hal_QR32f hal_ni_QR32f
 #define cv_hal_QR64f hal_ni_QR64f
 //! @endcond
@@ -1097,6 +1126,84 @@ inline int hal_ni_gemm64fc(const double* src1, size_t src1_step, const double* s
 #define cv_hal_gemm64f hal_ni_gemm64f
 #define cv_hal_gemm32fc hal_ni_gemm32fc
 #define cv_hal_gemm64fc hal_ni_gemm64fc
+//! @endcond
+
+//! @addtogroup core_hal_interface_matrix_multiplication
+//! @{
+
+/**
+@brief Size of B packed by cv_hal_gemm32f_packb, in bytes.
+@param n number of columns of op(B)
+@param k number of rows of op(B)
+@param flags CV_HAL_GEMM_2_T if B is stored as an n x k matrix
+@param size output size in bytes
+*/
+inline int hal_ni_gemm32f_packb_size(int n, int k, int flags, size_t* size) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+
+/**
+@brief Packs op(B) for cv_hal_gemm32f_packed.
+
+A buffer packed here is read only by cv_hal_gemm32f_packed, so that hook must accept it later.
+@param B matrix B, k x n (or n x k with CV_HAL_GEMM_2_T)
+@param B_step bytes between rows of B
+@param n number of columns of op(B)
+@param k number of rows of op(B)
+@param flags CV_HAL_GEMM_2_T if B is stored as an n x k matrix, CV_HAL_GEMM_SINGLE_THREAD
+@param packedB output, at least the size reported by cv_hal_gemm32f_packb_size
+*/
+inline int hal_ni_gemm32f_packb(const float* B, size_t B_step, int n, int k, int flags, void* packedB) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+
+/**
+@brief Computes C = alpha*op(A)*B + beta*C with B packed by cv_hal_gemm32f_packb.
+@param A matrix A, m x k (or k x m with CV_HAL_GEMM_1_T)
+@param A_step bytes between rows of A
+@param packedB buffer written by cv_hal_gemm32f_packb
+@param C matrix C, m x n
+@param C_step bytes between rows of C
+@param m number of rows of C
+@param n number of columns of C
+@param k number of columns of op(A)
+@param alpha multiplier of op(A)*B
+@param beta multiplier of C
+@param flags CV_HAL_GEMM_1_T, CV_HAL_GEMM_SINGLE_THREAD
+*/
+inline int hal_ni_gemm32f_packed(const float* A, size_t A_step, const void* packedB,
+                                 float* C, size_t C_step, int m, int n, int k,
+                                 float alpha, float beta, int flags) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+
+/**
+@brief Computes C_i = alpha*op(A_i)*op(B_i) + beta*C_i for i = 0..batch-1.
+
+Matrix i starts at A + A_offsets[i], B + B_offsets[i] and C + C_offsets[i]; offsets are in elements.
+@param batch number of products
+@param A matrices A, m x k (or k x m with CV_HAL_GEMM_1_T)
+@param A_offsets element offsets of the A matrices
+@param A_step bytes between rows of A
+@param B matrices B, k x n (or n x k with CV_HAL_GEMM_2_T)
+@param B_offsets element offsets of the B matrices
+@param B_step bytes between rows of B
+@param C matrices C, m x n
+@param C_offsets element offsets of the C matrices
+@param C_step bytes between rows of C
+@param m number of rows of C
+@param n number of columns of C
+@param k number of columns of op(A)
+@param alpha multiplier of op(A)*op(B)
+@param beta multiplier of C
+@param flags CV_HAL_GEMM_1_T, CV_HAL_GEMM_2_T, CV_HAL_GEMM_SINGLE_THREAD
+*/
+inline int hal_ni_gemm32f_batch(int batch,
+                                const float* A, const size_t* A_offsets, size_t A_step,
+                                const float* B, const size_t* B_offsets, size_t B_step,
+                                float* C, const size_t* C_offsets, size_t C_step,
+                                int m, int n, int k, float alpha, float beta, int flags) { return CV_HAL_ERROR_NOT_IMPLEMENTED; }
+//! @}
+
+//! @cond IGNORED
+#define cv_hal_gemm32f_packb_size hal_ni_gemm32f_packb_size
+#define cv_hal_gemm32f_packb hal_ni_gemm32f_packb
+#define cv_hal_gemm32f_packed hal_ni_gemm32f_packed
+#define cv_hal_gemm32f_batch hal_ni_gemm32f_batch
 //! @endcond
 
 /**

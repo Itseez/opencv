@@ -176,6 +176,11 @@ class QRCodeEncoderImpl : public QRCodeEncoder
 public:
     QRCodeEncoderImpl(const QRCodeEncoder::Params& parameters) : params(parameters)
     {
+        CV_CheckGE(parameters.version, 0, "The QR code version must be in the range [0, 40], where 0 selects it automatically");
+        CV_CheckLE(parameters.version, MAX_VERSION, "The QR code version must be in the range [0, 40], where 0 selects it automatically");
+        CV_Check((int)parameters.correction_level,
+                 parameters.correction_level >= CORRECT_LEVEL_L && parameters.correction_level <= CORRECT_LEVEL_H,
+                 "Unknown error correction level");
         version_level = parameters.version;
         ecc_level = parameters.correction_level;
         mode_type = parameters.mode;
@@ -581,10 +586,10 @@ bool QRCodeEncoderImpl::encodeKanji(const std::string& input, vector<uint8_t>& o
     writeDecNumber(MODE_KANJI, MODE_BITS_NUM, output);
 
     int length_bits_num = 8;
-    if (version_level >= 10)
-        length_bits_num = 10;
-    else if (version_level >= 27)
+    if (version_level >= 27)
         length_bits_num = 12;
+    else if (version_level >= 10)
+        length_bits_num = 10;
 
     int str_len = int(input.length()) / 2;
     writeDecNumber(str_len, length_bits_num, output);
@@ -800,7 +805,7 @@ void QRCodeEncoderImpl::rearrangeBlocks(const vector<vector<uint8_t> > &data_blo
 {
     rearranged_data.clear();
     int blocks = cur_ecc_params->num_blocks_in_G2 + cur_ecc_params->num_blocks_in_G1;
-    int col_border = max(cur_ecc_params->data_codewords_in_G2, cur_ecc_params->data_codewords_in_G1);
+    int col_border = std::max(cur_ecc_params->data_codewords_in_G2, cur_ecc_params->data_codewords_in_G1);
     int total_codeword_num = version_info->total_codewords;
     int is_not_equal = cur_ecc_params->data_codewords_in_G2 - cur_ecc_params->data_codewords_in_G1;
     int add_steps = cur_ecc_params->data_codewords_in_G2 > cur_ecc_params->data_codewords_in_G1 ?
@@ -943,7 +948,7 @@ void QRCodeEncoderImpl::findAutoMaskType()
         int modules_percent = dark_modules * 100 / total_modules;
         int lower_bound = 45;
         int upper_bound = 55;
-        int diff = min(abs(modules_percent - lower_bound), abs(modules_percent - upper_bound));
+        int diff = std::min(abs(modules_percent - lower_bound), abs(modules_percent - upper_bound));
         penalty_four = (diff / 5) * 10;
         penalty_total = penalty_one + penalty_two + penalty_three + penalty_four;
         if (penalty_total < lowest_penalty)

@@ -640,6 +640,45 @@ TEST(Imgproc_resize_area, regression)
     check_resize_area<ushort>(expected, actual, 1.0);
 }
 
+CV_ENUM(MultiChannelResizeInter, cv::INTER_LINEAR, cv::INTER_AREA);
+typedef testing::TestWithParam<testing::tuple<MultiChannelResizeInter, int>> Imgproc_ResizeMultiChannel;
+
+TEST_P(Imgproc_ResizeMultiChannel, smoke)
+{
+    int mode = get<0>(GetParam());
+    int cn = get<1>(GetParam());
+
+    cv::Mat src(64, 64, CV_8UC(cn));
+    cv::randu(src, 0, 255);
+
+    std::vector<cv::Mat> srcChannels;
+    cv::split(src, srcChannels);
+
+    cv::Size dsize = (mode == cv::INTER_LINEAR) ? cv::Size(32, 32) : cv::Size(31, 31);
+
+    cv::Mat dstMulti;
+    ASSERT_NO_THROW(cv::resize(src, dstMulti, dsize, 0, 0, mode));
+    EXPECT_EQ(dstMulti.channels(), cn);
+    EXPECT_EQ(dstMulti.size(), dsize);
+
+    std::vector<cv::Mat> dstChannels(cn);
+    for (int i = 0; i < cn; i++)
+        cv::resize(srcChannels[i], dstChannels[i], dsize, 0, 0, mode);
+
+    cv::Mat dstMerged;
+    cv::merge(dstChannels, dstMerged);
+
+    EXPECT_LE(cv::norm(dstMulti, dstMerged, cv::NORM_INF), 1)
+        << "Multi-channel resize (cn=" << cn << ", mode=" << mode
+        << ") does not match per-channel resize";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/,
+    Imgproc_ResizeMultiChannel,
+        testing::Combine(
+            testing::Values(cv::INTER_LINEAR, cv::INTER_AREA),
+            testing::Values(5, 8, 9)));
+
 TEST(Imgproc_resize_area, regression_half_round)
 {
     static uchar input_data[32 * 32];
@@ -798,9 +837,24 @@ void resizeArea(const cv::Mat & src, cv::Mat & dst)
     }
 }
 
+TEST(Resize, Area_fractional_shared_rows)
+{
+    Mat storage(5, 7, CV_8UC3);
+    Mat src = storage(Rect(1, 1, 3, 3));
+    for (int y = 0; y < src.rows; ++y)
+        for (int x = 0; x < src.cols; ++x)
+            src.at<Vec3b>(y, x) = Vec3b(uchar(9 * y + 3 * x), uchar(3 * y + 9 * x), uchar(9 * (y + x)));
+
+    Vec3b expectedPixels[] = {Vec3b(4, 4, 6), Vec3b(8, 16, 18), Vec3b(16, 8, 18), Vec3b(20, 20, 30)};
+    const Mat expected(2, 2, CV_8UC3, expectedPixels);
+    Mat dst;
+    resize(src, dst, expected.size(), 0, 0, INTER_AREA);
+    EXPECT_EQ(0.0, cv::norm(dst, expected, NORM_INF));
+}
+
 TEST(Resize, Area_half)
 {
-    const int size = 1000;
+    const Size size(258, 130);
     int types[] = { CV_8UC1, CV_8UC4,
                     CV_16UC1, CV_16UC4,
                     CV_16SC1, CV_16SC3, CV_16SC4,
@@ -816,8 +870,8 @@ TEST(Resize, Area_half)
         SCOPED_TRACE(depth);
         SCOPED_TRACE(cn);
 
-        cv::Mat src(size, size, type), dst_actual(size >> 1, size >> 1, type),
-            dst_reference(size >> 1, size >> 1, type);
+        cv::Mat src(size, type), dst_actual(size.height >> 1, size.width >> 1, type),
+            dst_reference(size.height >> 1, size.width >> 1, type);
 
         rng.fill(src, cv::RNG::UNIFORM, -1000, 1000, true);
 
@@ -835,6 +889,65 @@ TEST(Resize, Area_half)
         cv::resize(src, dst_actual, dst_actual.size(), 0, 0, cv::INTER_AREA);
 
         ASSERT_GE(eps, cvtest::norm(dst_reference, dst_actual, cv::NORM_INF));
+    }
+}
+
+TEST(Resize, Area_fractional_rounds_to_half)
+{
+    Mat src = Mat::zeros(12, 12, CV_8UC4);
+    src.col(2).setTo(Scalar(0, 255, 0, 0));
+    const double scale = 0.477582;
+    Mat dst;
+
+    // The third column contributes round(255 * (1 - 2 * scale)) = 11.
+    cv::resize(src, dst, Size(), scale, 0.5, INTER_AREA);
+    ASSERT_EQ(Size(6, 6), dst.size());
+    EXPECT_EQ(11, dst.at<Vec4b>(0, 0)[1]);
+
+    cv::resize(src.t(), dst, Size(), 0.5, scale, INTER_AREA);
+    ASSERT_EQ(Size(6, 6), dst.size());
+    EXPECT_EQ(11, dst.at<Vec4b>(0, 0)[1]);
+}
+
+// 8U INTER_AREA with integer scales other than 2x2: every output is the cell mean rounded as
+// saturate_cast<uchar>(sum*(1.f/area)). Covers vector bodies and tails, the 16-bit column sums at
+// 257 rows and spans around 1024 elements.
+TEST(Resize, Area_integer_scale_8u)
+{
+    struct Case { int sx, sy, cn, dw, dh; bool saturated; } cases[] = {
+        {4, 4, 1, 257, 3, false}, {4, 4, 3, 131, 3, false}, {4, 4, 4, 130, 3, false}, {4, 4, 2, 70, 2, false},
+        {4, 4, 3, 5, 2, false}, {3, 3, 3, 99, 2, false}, {5, 5, 1, 201, 2, false}, {8, 8, 4, 67, 2, false},
+        {3, 2, 1, 150, 2, false}, {1, 257, 1, 300, 1, true}, {1, 258, 1, 300, 1, true},
+        {256, 1, 4, 3, 2, true}, {257, 1, 4, 3, 2, true}, {341, 1, 3, 3, 2, false}, {342, 1, 3, 3, 2, false},
+        {100, 1, 3, 25, 1, false},
+    };
+    RNG& rng = theRNG();
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(cv::format("%dx%d cn=%d %dx%d", c.sx, c.sy, c.cn, c.dw, c.dh));
+        const int type = CV_8UC(c.cn);
+        Mat storage(c.dh*c.sy + 2, c.dw*c.sx + 5, type);
+        Mat src = storage(Rect(1, 1, c.dw*c.sx, c.dh*c.sy));
+        if (c.saturated)
+            src.setTo(Scalar::all(255));
+        else
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+
+        Mat expected(c.dh, c.dw, type);
+        const float scale = 1.f/(c.sx*c.sy);
+        for (int y = 0; y < c.dh; y++)
+            for (int x = 0; x < c.dw*c.cn; x++)
+            {
+                int sum = 0;
+                for (int ky = 0; ky < c.sy; ky++)
+                    for (int kx = 0; kx < c.sx; kx++)
+                        sum += src.ptr<uchar>(y*c.sy + ky)[(x/c.cn*c.sx + kx)*c.cn + x%c.cn];
+                expected.ptr<uchar>(y)[x] = saturate_cast<uchar>(sum*scale);
+            }
+
+        Mat dst;
+        resize(src, dst, expected.size(), 0, 0, INTER_AREA);
+        EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
     }
 }
 
@@ -864,6 +977,59 @@ TEST(Resize, nearest_regression_15075)
 
     cv::resize(src, dst, dst_size, 0, 0, INTER_NEAREST);
     EXPECT_EQ(C, cvtest::norm(dst, NORM_L1)) << src.size;
+}
+
+// Fixed-point INTER_LINEAR taps of a 2x upscale: sources s0, s1 with 11-bit weights a0, a1
+static void linear2xUpTaps(int len, bool zeroBorderFrac, std::vector<Vec4i>& taps)
+{
+    taps.resize(len*2);
+    for (int d = 0; d < len*2; d++)
+    {
+        float f = (d + 0.5f)*0.5f - 0.5f;
+        int s = cvFloor(f);
+        f -= s;
+        if (zeroBorderFrac && (s < 0 || s >= len - 1))
+            f = 0;
+        const int s0 = std::min(std::max(s, 0), len - 1), s1 = std::min(std::max(s + 1, 0), len - 1);
+        taps[d] = Vec4i(s0, s1, saturate_cast<short>((1.f - f)*2048), saturate_cast<short>(f*2048));
+    }
+}
+
+TEST(Resize, Linear_2x_up_8u)
+{
+    const Size sizes[] = {Size(1, 1), Size(2, 3), Size(17, 5), Size(33, 4), Size(100, 7), Size(257, 3)};
+    RNG& rng = theRNG();
+    for (int cn = 1; cn <= 4; cn++)
+        for (const Size& sz : sizes)
+        {
+            SCOPED_TRACE(cv::format("cn=%d %dx%d", cn, sz.width, sz.height));
+            Mat storage(sz.height + 2, sz.width + 3, CV_8UC(cn));
+            Mat src = storage(Rect(1, 1, sz.width, sz.height));
+            rng.fill(src, RNG::UNIFORM, 0, 256);
+
+            std::vector<Vec4i> tx, ty;
+            linear2xUpTaps(sz.width, true, tx);
+            linear2xUpTaps(sz.height, false, ty);
+            Mat expected(sz.height*2, sz.width*2, CV_8UC(cn));
+            for (int y = 0; y < expected.rows; y++)
+                for (int x = 0; x < expected.cols; x++)
+                    for (int c = 0; c < cn; c++)
+                    {
+                        int h[2];
+                        for (int k = 0; k < 2; k++)
+                        {
+                            const uchar* S = src.ptr<uchar>(ty[y][k]);
+                            h[k] = S[tx[x][0]*cn + c]*tx[x][2] + S[tx[x][1]*cn + c]*tx[x][3];
+                        }
+                        expected.ptr<uchar>(y)[x*cn + c] =
+                            saturate_cast<uchar>((((ty[y][2]*(h[0] >> 4)) >> 16) + ((ty[y][3]*(h[1] >> 4)) >> 16) + 2) >> 2);
+                    }
+
+            // A batch of one skips the HAL, which may round differently.
+            std::vector<Mat> srcs(1, src), dsts;
+            resize(srcs, dsts, Size(), 2, 2, INTER_LINEAR);
+            EXPECT_EQ(0, cvtest::norm(dsts[0], expected, NORM_INF));
+        }
 }
 
 // Horizontal upscaling of 8UC1 (fx > 1) exercises the carotene NEON path
@@ -1089,6 +1255,49 @@ TEST(Imgproc_warpPolar, identity)
 #endif
 }
 
+typedef testing::TestWithParam<int> Imgproc_warpPolar_Inverse;
+
+// the inverse transform of a constant polar image has to be constant up to the angular seam
+TEST_P(Imgproc_warpPolar_Inverse, angular_seam)
+{
+    const int interpolation = GetParam();
+    const Mat polar(360, 100, CV_8UC1, Scalar::all(200));
+    const Point2f center(100.f, 100.f);
+    const double radius = 100;
+
+    for (int fill = 0; fill < 2; fill++)
+    {
+        Mat dst;
+        warpPolar(polar, dst, Size(201, 201), center, radius,
+                  interpolation | WARP_POLAR_LINEAR | WARP_INVERSE_MAP | (fill ? (int)WARP_FILL_OUTLIERS : 0));
+
+        // skip the centre and the outer rim, where the kernel leaves the source along the radius
+        Mat mask = Mat::zeros(dst.size(), CV_8UC1);
+        circle(mask, Point(100, 100), 90, Scalar(255), FILLED);
+        circle(mask, Point(100, 100), 4, Scalar(0), FILLED);
+        EXPECT_EQ(0, countNonZero((dst != 200) & mask)) << "fill outliers: " << fill;
+    }
+}
+
+// a sub-matrix has to give the same result as its copy
+TEST_P(Imgproc_warpPolar_Inverse, submatrix)
+{
+    const int interpolation = GetParam();
+    Mat big(140, 140, CV_8UC1);
+    theRNG().fill(big, RNG::UNIFORM, 0, 256);
+    const Rect roi(20, 25, 100, 90);
+    const int flags = interpolation | WARP_POLAR_LINEAR | WARP_INVERSE_MAP | WARP_FILL_OUTLIERS;
+
+    Mat dst_roi, dst_copy;
+    warpPolar(big(roi), dst_roi, Size(120, 120), Point2f(60.f, 60.f), 60, flags);
+    warpPolar(big(roi).clone(), dst_copy, Size(120, 120), Point2f(60.f, 60.f), 60, flags);
+
+    EXPECT_EQ(0, cvtest::norm(dst_roi, dst_copy, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_warpPolar_Inverse,
+                        testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR, (int)INTER_CUBIC, (int)INTER_LANCZOS4));
+
 TEST(Imgproc_Remap, issue_23562)
 {
     cv::RNG rng(17);
@@ -1161,6 +1370,64 @@ INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_RemapManyChannels, testing::Combine(
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
                     (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
+TEST(Imgproc_Remap, cubic_c1_border_transparent_preserves_edge_dst)
+{
+    Mat src(5, 5, CV_32FC1);
+    randu(src, Scalar::all(-1), Scalar::all(1));
+
+    Mat_<float> mapx(3, 3, -1.f);
+    Mat_<float> mapy(3, 3, -1.f);
+    Mat dst(3, 3, CV_32FC1, Scalar::all(123));
+    Mat ref = dst.clone();
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+    ASSERT_EQ(0.0, cvtest::norm(ref, dst, NORM_INF));
+}
+
+TEST(Imgproc_Remap, bilinear_c1_16bit_fixed_map_sample_order)
+{
+    const Size srcSize(64, 16), dstSize(32, 8);
+    const ushort fxy = (24 << INTER_BITS) | 8; // x = 1/4, y = 3/4
+
+    Mat map1(dstSize, CV_16SC2), map2(dstSize, CV_16UC1, Scalar::all(fxy));
+    for (int y = 0; y < dstSize.height; ++y)
+    {
+        for (int x = 0; x < dstSize.width; ++x)
+            map1.at<Vec2s>(y, x) = Vec2s((short)(2 + x), (short)(2 + y));
+    }
+
+    for (int type : {CV_16SC1, CV_16UC1})
+    {
+        Mat src(srcSize, type), dst;
+        for (int y = 0; y < src.rows; ++y)
+        {
+            for (int x = 0; x < src.cols; ++x)
+            {
+                const int value = y * 128 + x * 32 + (type == CV_16SC1 ? -2000 : 2000);
+                if (type == CV_16SC1)
+                    src.at<short>(y, x) = (short)value;
+                else
+                    src.at<ushort>(y, x) = (ushort)value;
+            }
+        }
+
+        remap(src, dst, map1, map2, INTER_LINEAR);
+        for (int y = 0; y < dst.rows; ++y)
+        {
+            for (int x = 0; x < dst.cols; ++x)
+            {
+                const Vec2s xy = map1.at<Vec2s>(y, x);
+                const int expected = xy[1] * 128 + xy[0] * 32 + 104 +
+                                     (type == CV_16SC1 ? -2000 : 2000);
+                if (type == CV_16SC1)
+                    EXPECT_EQ(expected, dst.at<short>(y, x));
+                else
+                    EXPECT_EQ(expected, dst.at<ushort>(y, x));
+            }
+        }
+    }
+}
+
 TEST(Imgproc_Remap, lanczos4_unsupported_depth)
 {
     Mat_<float> mapx({2, 2}, {0, 1, 0, 1});
@@ -1172,6 +1439,61 @@ TEST(Imgproc_Remap, lanczos4_unsupported_depth)
         EXPECT_THROW(remap(src, dst, mapx, mapy, INTER_LANCZOS4 | WARP_RELATIVE_MAP), cv::Exception) << "depth=" << depth;
     }
 }
+
+typedef testing::TestWithParam<MatDepth> Imgproc_Warp_NearestNewDepths;
+
+TEST_P(Imgproc_Warp_NearestNewDepths, accuracy)
+{
+    const int depth = GetParam();
+    Mat_<float> mapx(9, 11), mapy(9, 11);
+    randu(mapx, -3, 15);
+    randu(mapy, -3, 12);
+    Mat_<double> M({2, 3}, {0.9, 0.2, -2, -0.15, 1.1, 1.5});
+    Mat_<double> P({3, 3}, {0.9, 0.2, -2, -0.15, 1.1, 1.5, 0.001, 0.002, 1});
+    const Scalar border(2, 3, 4, 5);
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        // small integers: every depth stores them exactly, so the result must match CV_64F
+        Mat src32s(10, 12, CV_32SC(cn)), src, src64;
+        randu(src32s, 0, 6);
+        src32s.convertTo(src, depth);
+        src.convertTo(src64, CV_64F);
+        for (int op = 0; op < 4; op++)
+        {
+            Mat dst, ref;
+            if (op == 0)
+            {
+                remap(src, dst, mapx, mapy, INTER_NEAREST, BORDER_CONSTANT, border);
+                remap(src64, ref, mapx, mapy, INTER_NEAREST, BORDER_CONSTANT, border);
+            }
+            else if (op == 1)
+            {
+                remap(src, dst, mapx, mapy, INTER_NEAREST | WARP_RELATIVE_MAP, BORDER_REFLECT_101);
+                remap(src64, ref, mapx, mapy, INTER_NEAREST | WARP_RELATIVE_MAP, BORDER_REFLECT_101);
+            }
+            else if (op == 2)
+            {
+                warpAffine(src, dst, M, Size(11, 9), INTER_NEAREST, BORDER_CONSTANT, border);
+                warpAffine(src64, ref, M, Size(11, 9), INTER_NEAREST, BORDER_CONSTANT, border);
+            }
+            else
+            {
+                warpPerspective(src, dst, P, Size(11, 9), INTER_NEAREST, BORDER_REPLICATE);
+                warpPerspective(src64, ref, P, Size(11, 9), INTER_NEAREST, BORDER_REPLICATE);
+            }
+            ASSERT_EQ(src.type(), dst.type());
+            // round the reference to the depth the same way (CV_Bool: non-zero becomes 1)
+            Mat refd, ref64, dst64;
+            ref.convertTo(refd, depth);
+            refd.convertTo(ref64, CV_64F);
+            dst.convertTo(dst64, CV_64F);
+            EXPECT_EQ(0, cvtest::norm(ref64, dst64, NORM_INF)) << "cn=" << cn << " op=" << op;
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_NearestNewDepths,
+    testing::Values(CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
@@ -1458,6 +1780,102 @@ TEST_P(Imgproc_GetRectSubPix_Border, regression_30301)
 
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_GetRectSubPix_Border, testing::Values(
     testing::make_tuple(CV_8U, CV_8U), testing::make_tuple(CV_8U, CV_32F), testing::make_tuple(CV_32F, CV_32F)));
+
+static void cubicCoeffsRef(double x, double* c)
+{
+    const double A = -0.75;
+    c[0] = ((A*(x + 1) - 5*A)*(x + 1) + 8*A)*(x + 1) - 4*A;
+    c[1] = ((A + 2)*x - (A + 3))*x*x + 1;
+    c[2] = ((A + 2)*(1 - x) - (A + 3))*(1 - x)*(1 - x) + 1;
+    c[3] = 1 - c[0] - c[1] - c[2];
+}
+
+// Every channel of the source holds independent random values, so swapping or mixing
+// channels in the vectorized pixel fetch makes the result differ from the reference.
+typedef testing::TestWithParam<testing::tuple<int, int> > Imgproc_Remap_Cubic8U;
+
+TEST_P(Imgproc_Remap_Cubic8U, accuracy)
+{
+    const int cn = get<0>(GetParam());
+    const int borderType = get<1>(GetParam());
+    const Scalar borderValue(11, 22, 33, 44);
+    const Size srcSize(37, 29), dstSize(53, 41);
+    RNG& rng = theRNG();
+
+    // a submatrix, so that the source step is larger than its row
+    Mat srcBuf(srcSize.height + 4, srcSize.width + 6, CV_8UC(cn));
+    rng.fill(srcBuf, RNG::UNIFORM, 0, 256);
+    Mat src = srcBuf(Rect(3, 2, srcSize.width, srcSize.height));
+
+    // Most rows meet the SIMD inlier condition (ix0 < width - 3, iy0 < height - 5) for every pixel,
+    // so whole batches take the optimized path. Some rows stay inside the source but go below that
+    // limit, which sends their batches to the generic path. In the other modes, some rows also cross
+    // the border or lie entirely outside; with BORDER_TRANSPARENT the result there depends on the
+    // SIMD batch a pixel falls into, so that mode skips them.
+    const bool transparent = borderType == BORDER_TRANSPARENT;
+    Mat mapx(dstSize, CV_32F), mapy(dstSize, CV_32F);
+    rng.fill(mapx, RNG::UNIFORM, 1.f, srcSize.width - 2.01f);
+    rng.fill(mapy, RNG::UNIFORM, 1.f, srcSize.height - 4.01f);
+    for (int y = 2; y < dstSize.height; y += 6)
+        rng.fill(mapy.row(y), RNG::UNIFORM, srcSize.height - 4.f, srcSize.height - 2.01f);
+    if (!transparent)
+    {
+        for (int y = 1; y < dstSize.height; y += 5)
+        {
+            rng.fill(mapx.row(y), RNG::UNIFORM, -3.f, srcSize.width + 2.f);
+            rng.fill(mapy.row(y), RNG::UNIFORM, -3.f, srcSize.height + 2.f);
+        }
+        for (int y = 3; y < dstSize.height; y += 7)
+            mapy.row(y).setTo(Scalar(-100));
+    }
+
+    Mat dst0(dstSize, CV_8UC(cn));
+    rng.fill(dst0, RNG::UNIFORM, 0, 256);
+    Mat dst = dst0.clone();
+    remap(src, dst, mapx, mapy, INTER_CUBIC, borderType, borderValue);
+
+    Mat ref = dst0.clone();
+    for (int y = 0; y < dstSize.height; y++)
+    {
+        for (int x = 0; x < dstSize.width; x++)
+        {
+            const float sx = mapx.at<float>(y, x), sy = mapy.at<float>(y, x);
+            const int ix = cvFloor(sx) - 1, iy = cvFloor(sy) - 1;
+            const bool allOutside = ix + 3 < 0 || ix >= srcSize.width || iy + 3 < 0 || iy >= srcSize.height;
+            if (transparent && allOutside)
+                continue;
+            double wx[4], wy[4];
+            cubicCoeffsRef(sx - cvFloor(sx), wx);
+            cubicCoeffsRef(sy - cvFloor(sy), wy);
+            for (int c = 0; c < cn; c++)
+            {
+                double sum = 0;
+                for (int i = 0; i < 4; i++)
+                {
+                    for (int j = 0; j < 4; j++)
+                    {
+                        int yy = iy + i, xx = ix + j;
+                        double v;
+                        if ((unsigned)yy < (unsigned)srcSize.height && (unsigned)xx < (unsigned)srcSize.width)
+                            v = src.ptr<uchar>(yy)[xx*cn + c];
+                        else if (borderType == BORDER_REPLICATE)
+                            v = src.ptr<uchar>(std::clamp(yy, 0, srcSize.height - 1))[std::clamp(xx, 0, srcSize.width - 1)*cn + c];
+                        else
+                            v = borderValue[c];
+                        sum += wy[i]*wx[j]*v;
+                    }
+                }
+                ref.ptr<uchar>(y)[x*cn + c] = saturate_cast<uchar>(sum);
+            }
+        }
+    }
+
+    EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), 2);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic8U, testing::Combine(
+    testing::Values(1, 3, 4),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_TRANSPARENT)));
 
 
 }} // namespace

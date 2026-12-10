@@ -121,6 +121,12 @@ void scalarToRawData(const Scalar& s, void* _buf, int type, int unroll_to)
     }
 }
 
+static void unrollScalar(uchar* scbuf, size_t esz, size_t blocksize)
+{
+    for (size_t i = esz; i < blocksize*esz; ++i)
+        scbuf[i] = scbuf[i - esz];
+}
+
 void convertAndUnrollScalar( const Mat& sc, int buftype, uchar* scbuf, size_t blocksize )
 {
     int scn = (int)sc.total(), cn = CV_MAT_CN(buftype);
@@ -136,8 +142,7 @@ void convertAndUnrollScalar( const Mat& sc, int buftype, uchar* scbuf, size_t bl
         for( size_t i = esz1; i < esz; i++ )
             scbuf[i] = scbuf[i - esz1];
     }
-    for( size_t i = esz; i < blocksize*esz; i++ )
-        scbuf[i] = scbuf[i - esz];
+    unrollScalar(scbuf, esz, blocksize);
 }
 
 template<typename T> static void
@@ -693,6 +698,12 @@ static bool can_apply_memset(const Mat &mat, const Scalar &s, int &fill_value)
     }
 }
 
+static void fillMatBytes(NAryMatIterator& it, size_t planeSize, int value)
+{
+    for (size_t i = 0; i < it.nplanes; ++i, ++it)
+        memset(it.ptrs[0], value, planeSize);
+}
+
 Mat& Mat::operator = (const Scalar& s)
 {
     CV_INSTRUMENT_REGION();
@@ -705,41 +716,35 @@ Mat& Mat::operator = (const Scalar& s)
     NAryMatIterator it(arrays, &dptr, 1);
     size_t elsize = it.size*elemSize();
     const int64* is = (const int64*)&s.val[0];
+    const bool isZero = (is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0);
+    if (!isZero)
+        CV_CheckLE(channels(), 4, "A non-zero cv::Scalar can only initialize matrices with at most 4 channels; use Vec<_Tp, cn> initializer or setTo(InputArray) instead");
 
-    if( is[0] == 0 && is[1] == 0 && is[2] == 0 && is[3] == 0 )
+    int fill_value = 0;
+    if (isZero || can_apply_memset(*this, s, fill_value))
     {
-        for( size_t i = 0; i < it.nplanes; i++, ++it )
-            memset( dptr, 0, elsize );
+        fillMatBytes(it, elsize, fill_value);
+        return *this;
     }
-    else
+
+    if( it.nplanes > 0 )
     {
-        int fill_value = 0;
-        if ( can_apply_memset(*this, s, fill_value) )
-        {
-            for (size_t i = 0; i < it.nplanes; i++, ++it)
-                memset(dptr, fill_value, elsize);
-            return *this;
-        }
+        double scalar[12];
+        scalarToRawData(s, scalar, type(), 12);
+        size_t blockSize = 12*elemSize1();
 
-        if( it.nplanes > 0 )
+        for( size_t j = 0; j < elsize; j += blockSize )
         {
-            double scalar[12];
-            scalarToRawData(s, scalar, type(), 12);
-            size_t blockSize = 12*elemSize1();
-
-            for( size_t j = 0; j < elsize; j += blockSize )
-            {
-                size_t sz = MIN(blockSize, elsize - j);
-                CV_Assert(sz <= sizeof(scalar));
-                memcpy( dptr + j, scalar, sz );
-            }
+            size_t sz = MIN(blockSize, elsize - j);
+            CV_Assert(sz <= sizeof(scalar));
+            memcpy( dptr + j, scalar, sz );
         }
+    }
 
-        for( size_t i = 1; i < it.nplanes; i++ )
-        {
-            ++it;
-            memcpy( dptr, data, elsize );
-        }
+    for( size_t i = 1; i < it.nplanes; i++ )
+    {
+        ++it;
+        memcpy( dptr, data, elsize );
     }
     return *this;
 }
@@ -819,8 +824,8 @@ Mat& Mat::setTo(InputArray _value, InputArray _mask)
 
     CV_IPP_RUN_FAST(ipp_Mat_setTo_Mat(*this, value, mask), *this)
 
-    size_t esz = mcn > 1 ? elemSize1() : elemSize();
-    BinaryFunc copymask = getCopyMaskFunc(esz);
+    const size_t pixelSize = elemSize();
+    size_t esz = mcn > 1 ? elemSize1() : pixelSize;
 
     const Mat* arrays[] = { this, !mask.empty() ? &mask : 0, 0 };
     uchar* ptrs[2]={0,0};
@@ -830,7 +835,17 @@ Mat& Mat::setTo(InputArray _value, InputArray _mask)
     blockSize0 -= blockSize0 % mcn;    // must be divisible without remainder for unrolling and advancing
     AutoBuffer<uchar> _scbuf(blockSize0*esz + 32);
     uchar* scbuf = alignPtr((uchar*)_scbuf.data(), (int)sizeof(double));
-    convertAndUnrollScalar( value, type(), scbuf, blockSize0/mcn );
+    convertAndUnrollScalar(value, type(), scbuf, 1);
+
+    if (mask.empty() && (depth() == CV_8U || depth() == CV_8S) &&
+        std::all_of(scbuf + 1, scbuf + cn, [scbuf](uchar v) { return v == scbuf[0]; }))
+    {
+        fillMatBytes(it, it.size * pixelSize, scbuf[0]);
+        return *this;
+    }
+
+    unrollScalar(scbuf, pixelSize, blockSize0/mcn);
+    BinaryFunc copymask = getCopyMaskFunc(esz);
 
     for( size_t i = 0; i < it.nplanes; i++, ++it )
     {
@@ -977,27 +992,30 @@ int cv::borderInterpolate( int p, int len, int borderType )
         p = p < 0 ? 0 : len - 1;
     else if( borderType == BORDER_REFLECT || borderType == BORDER_REFLECT_101 )
     {
-        int delta = borderType == BORDER_REFLECT_101;
+        const int delta = borderType == BORDER_REFLECT_101;
         if( len == 1 )
             return 0;
-        do
-        {
-            if( p < 0 )
-                p = -p - 1 + delta;
-            else
-                p = len - 1 - (p - len) - delta;
-        }
-#ifdef CV_STATIC_ANALYSIS
-        while(p < 0 || p >= len);
-#else
-        while( (unsigned)p >= (unsigned)len );
-#endif
+
+        const int64_t len64 = len;
+        const int64_t p64 = p;
+        // Fast path: single reflection without division for small deviations.
+        if( -len64 + delta <= p64 && p64 < 2 * len64 - delta )
+            return (int)(p64 < 0 ? -p64 - 1 + delta : 2 * len64 - 1 - delta - p64);
+        // Bounded fallback: O(1) modulo for large |p|
+        CV_Assert(len > 0);  // To not trigger % 0 below.
+        const int64_t period = 2 * (len64 - delta);
+        int64_t r64 = p64 % period;
+        if( r64 < 0 )
+            r64 += period;
+        if( r64 >= len64 )
+            r64 = period - r64 - 1 + delta;
+        p = (int)r64;
     }
     else if( borderType == BORDER_WRAP )
     {
-        CV_Assert(len > 0);
         if( p < 0 || p >= len )
         {
+            CV_Assert(len > 0);
             int64_t p64 = p;
             p64 %= (int64_t)len;
             if( p64 < 0 )

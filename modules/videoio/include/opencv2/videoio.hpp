@@ -814,6 +814,18 @@ The class provides C++ API for capturing video from cameras or for reading video
 Here is how the class can be used:
 @include samples/cpp/snippets/videocapture_basic.cpp
 
+@anchor videocapture_open_params
+@details **Opening parameters**
+
+Properties passed in `params` to a constructor or to open() are handled during
+initialization. Support depends on the backend. An invalid or unsupported
+parameter can cause the capture to fail to open.
+
+For an optional property that can be changed after opening, open the capture
+first, then call set() and check its return value. The capture can stay open
+even if set() returns `false`. Properties marked **open-only** in
+cv::VideoCaptureProperties must be supplied at opening when used.
+
 @note
 -   (C++) A basic sample on using the %VideoCapture interface can be found at
     `OPENCV_SOURCE_CODE/samples/cpp/videocapture_combined.cpp`
@@ -908,6 +920,7 @@ public:
     The `params` parameter allows to specify extra parameters encoded as pairs `(paramId_1, paramValue_1, paramId_2, paramValue_2, ...)`.
     See cv::VideoCaptureProperties
 
+    @sa @ref videocapture_open_params "Opening parameters"
     @return `true` if the file has been successfully opened
 
     The method first calls VideoCapture::release to close the already opened file or camera.
@@ -932,6 +945,7 @@ public:
     The `params` parameter allows to specify extra parameters encoded as pairs `(paramId_1, paramValue_1, paramId_2, paramValue_2, ...)`.
     See cv::VideoCaptureProperties
 
+    @sa @ref videocapture_open_params "Opening parameters"
     @return `true` if the camera has been successfully opened.
 
     The method first calls VideoCapture::release to close the already opened file or camera.
@@ -945,6 +959,7 @@ public:
     The `params` parameter allows to specify extra parameters encoded as pairs `(paramId_1, paramValue_1, paramId_2, paramValue_2, ...)`.
     See cv::VideoCaptureProperties
 
+    @sa @ref videocapture_open_params "Opening parameters"
     @return `true` if the file has been successfully opened
 
     The method first calls VideoCapture::release to close the already opened file or camera.

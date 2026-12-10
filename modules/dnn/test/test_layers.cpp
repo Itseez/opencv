@@ -42,6 +42,7 @@
 #include "test_precomp.hpp"
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/core/fast_math.hpp>
+#include <opencv2/core/parallel/parallel_backend.hpp>
 #include "npy_blob.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/dnn/all_layers.hpp>
@@ -61,6 +62,68 @@ static String _tf(TString filename)
     if(len > 0 && basetestdir[len-1] != '/' && basetestdir[len-1] != '\\')
         return (basetestdir + "/dnn/layers") + filename;
     return (basetestdir + "dnn/layers/") + filename;
+}
+
+#if GTEST_HAS_DEATH_TEST
+class NonZeroGroupingBackend CV_FINAL : public cv::parallel::ParallelForAPI
+{
+public:
+    NonZeroGroupingBackend() : calls(0) {}
+
+    void parallel_for(int tasks, FN_parallel_for_body_cb_t callback, void* data) CV_OVERRIDE
+    {
+        const int firstEnd = calls++ == 0 ? std::min(2, tasks) : 1;
+        callback(0, firstEnd, data);
+        for (int stripe = firstEnd; stripe < tasks; ++stripe)
+            callback(stripe, stripe + 1, data);
+    }
+
+    int getThreadNum() const CV_OVERRIDE { return 0; }
+    int getNumThreads() const CV_OVERRIDE { return 4; }
+    int setNumThreads(int) CV_OVERRIDE { return 4; }
+    const char* getName() const CV_OVERRIDE { return "NonZeroGrouping"; }
+
+    int calls;
+};
+#endif
+
+TEST(Layer_NonZeroDeathTest, partition_independence)
+{
+#if GTEST_HAS_DEATH_TEST
+    // Re-execution needs GTest's saved working directory. Fork-only execution is
+    // unsafe when the test process already has threads (for example, on macOS).
+    const bool canReexec = ::testing::UnitTest::GetInstance()->original_working_dir()[0] != '\0';
+    if (!canReexec)
+        throw SkipTestException("NonZero partition test requires GTest subprocess support");
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    // Keep the process-global backend override in the child, including on assertion failure.
+    EXPECT_EXIT(([] {
+        Mat input(4, 8, CV_32F, Scalar(1));
+        LayerParams params;
+        Ptr<Layer> layer = NonZeroLayer::create(params);
+        std::vector<Mat> inputs{input}, internals;
+        std::vector<Mat> outputs{Mat(2, (int)input.total(), CV_64S, Scalar(-999))};
+        auto backend = std::make_shared<NonZeroGroupingBackend>();
+        cv::parallel::setParallelForBackend(backend, false);
+        cv::setNumThreads(4);
+        layer->forward(inputs, outputs, internals);
+
+        ASSERT_EQ(2, backend->calls);
+        ASSERT_EQ((size_t)1, outputs.size());
+        ASSERT_EQ(2, outputs[0].dims);
+        ASSERT_EQ(input.dims, outputs[0].rows);
+        ASSERT_EQ((int)input.total(), outputs[0].cols);
+        ASSERT_EQ(CV_64SC1, outputs[0].type());
+        for (int i = 0; i < (int)input.total(); ++i)
+        {
+            EXPECT_EQ(i / input.cols, outputs[0].ptr<int64>(0)[i]) << "column " << i;
+            EXPECT_EQ(i % input.cols, outputs[0].ptr<int64>(1)[i]) << "column " << i;
+        }
+        std::exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+    }()), ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+#else
+    throw SkipTestException("NonZero partition test requires Google Test process isolation");
+#endif
 }
 
 void testReshape(const MatShape& inputShape, const MatShape& targetShape,
@@ -166,6 +229,169 @@ TEST_P(Layer_SDPA_Kernels, Accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_SDPA_Kernels, testing::Combine(
     testing::Values(1, 5), testing::Values(1, 7, 259), testing::Values(1, 17, 65)));
 
+// An empty query gives an empty output instead of an exception.
+TEST(Layer_SDPA, empty_query)
+{
+    const int qShape[] = {1, 2, 0, 8}, ktShape[] = {1, 2, 8, 5}, vShape[] = {1, 2, 5, 4};
+    Mat q(4, qShape, CV_32F), kt(4, ktShape, CV_32F), v(4, vShape, CV_32F);
+    randu(kt, -1.f, 1.f);
+    randu(v, -1.f, 1.f);
+    Ptr<Layer> layer = SDPALayer::create(LayerParams());
+    std::vector<Mat> inputs{q, kt, v}, outputs;
+    ASSERT_NO_THROW(runLayer(layer, inputs, outputs));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ(MatShape({1, 0, 8}), shape(outputs[0]));
+}
+
+// QuantizeLinear requires exactly one output, which the shared runLayer() does not request.
+static Mat runQuantizeLinear(LayerParams& lp, std::vector<Mat>& inputs)
+{
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("QuantizeLinear", lp);
+    std::vector<MatShape> inShapes, outShapes, internals;
+    std::vector<cv::dnn::MatType> inTypes, outTypes, internalTypes;
+    for (const Mat& m : inputs) { inShapes.push_back(shape(m)); inTypes.push_back(cv::dnn::MatType(m.type())); }
+    layer->getMemoryShapes(inShapes, 1, outShapes, internals);
+    layer->getTypes(inTypes, 1, 0, outTypes, internalTypes);
+    std::vector<Mat> outputs{Mat(outShapes[0], outTypes[0])}, intp;
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, intp);
+    return outputs[0];
+}
+
+// Per-tensor INT4/UINT4 output has to saturate to the 4-bit range on every path,
+// including the x86 AVX2 per-tensor one, so the input is long enough for its
+// 8-lane loop and its scalar tail.
+TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
+{
+    const int n = 35;
+    const float vals[6] = {-100.f, -7.f, 0.f, 6.f, 40.f, 1000.f};
+    Mat x(1, n, CV_32F);
+    for (int i = 0; i < n; i++)
+        x.at<float>(0, i) = vals[i % 6];
+    const int one = 1;
+    Mat scale(1, &one, CV_32F, Scalar(1.f));  // rank-1 per-tensor scale, as ONNX exports it
+
+    {
+        LayerParams lp;
+        lp.set("axis", 1);
+        lp.set("output_onnx_dtype", 22);  // ONNX INT4, stored as CV_8S
+        Mat zp(1, &one, CV_8S, Scalar(1));
+        std::vector<Mat> inputs{x, scale, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8S, out.type());
+        const int expected[6] = {-8, -6, 1, 7, 7, 7};
+        for (int i = 0; i < n; i++)
+            EXPECT_EQ(expected[i % 6], (int)out.at<schar>(0, i)) << "i=" << i;
+    }
+    {
+        LayerParams lp;
+        lp.set("axis", 1);
+        lp.set("output_onnx_dtype", 21);  // ONNX UINT4, stored as CV_8U
+        Mat zp(1, &one, CV_8U, Scalar(2));
+        std::vector<Mat> inputs{x, scale, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8U, out.type());
+        const int expected[6] = {0, 0, 2, 8, 15, 15};
+        for (int i = 0; i < n; i++)
+            EXPECT_EQ(expected[i % 6], (int)out.at<uchar>(0, i)) << "i=" << i;
+    }
+}
+
+// GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
+// positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
+// zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and
+// read past the one-element tensor. A scalar is a concrete shape, so it is rejected now.
+TEST(Layer_Test_GatherBlockQuantized, scalar_zero_points_is_rejected)
+{
+    LayerParams lp;
+    lp.set("gather_axis", 0);
+    lp.set("quantize_axis", 1);
+    lp.set("block_size", 16);
+    lp.set("bits", 8);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("GatherBlockQuantized", lp);
+
+    const int G = 4, Q = 32, n_blk = 2;   // quantize_axis_dim = 32, block_size 16 -> 2 blocks
+    int dshape[2] = {G, Q};
+    Mat data(2, dshape, CV_8U, Scalar(0));
+    int ishape[1] = {1};
+    Mat indices(1, ishape, CV_32S, Scalar(G - 1));   // last row -> largest zero_points index
+    int sshape[2] = {G, n_blk};
+    Mat scales(2, sshape, CV_32F, Scalar(1.f));
+
+    std::vector<MatShape> outShapes, internals;
+    std::vector<MatShape> inShapes{shape(data), shape(indices), shape(scales), MatShape()};
+
+    // An unknown rank, as a non-constant zero_points input has during import: deferred, since
+    // allocateLayerOutputs() runs shape inference again with the concrete shape.
+    EXPECT_NO_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals));
+
+    // A rank-0 scalar zero_points, where the valid shape is [G, n_blk].
+    inShapes[3] = MatShape::scalar();
+    EXPECT_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals), cv::Exception);
+
+    // A correctly sized zero_points [G, n_blk] still runs.
+    Mat zp(2, sshape, CV_8U, Scalar(1));
+    inShapes[3] = shape(zp);
+    ASSERT_NO_THROW(layer->getMemoryShapes(inShapes, 1, outShapes, internals));
+
+    std::vector<cv::dnn::MatType> inTypes{CV_8U, CV_32S, CV_32F, CV_8U}, outTypes, internalTypes;
+    layer->getTypes(inTypes, 1, 0, outTypes, internalTypes);
+    std::vector<Mat> inputs{data, indices, scales, zp};
+    std::vector<Mat> outputs{Mat(outShapes[0], outTypes[0])}, intp;
+    layer->finalize(inputs, outputs);
+    EXPECT_NO_THROW(layer->forward(inputs, outputs, intp));
+}
+
+typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_LogSoftmax;
+TEST_P(Layer_Test_LogSoftmax, DoesNotUnderflow)
+{
+    const int backendId = get<0>(GetParam());
+    const int targetId = get<1>(GetParam());
+
+    // log(softmax(x)) is -inf once x is about 104 below the maximum, where exp underflows.
+    // The 17-element row also goes through the SIMD loops.
+    std::vector<float> data = {1000.f, 1001.f, 1002.f, -1000.f, 0.f, 1000.f};
+    for (int i = 0; i < 17; i++)
+        data.push_back(100.f * i - 800.f);
+
+    for (int len : {3, 17})
+    {
+        SCOPED_TRACE(len);
+        const int rows = len == 3 ? 2 : 1;
+        Mat input(rows, len, CV_32F, data.data() + (len == 3 ? 0 : 6));
+
+        LayerParams lp;
+        lp.type = "Softmax";
+        lp.name = "logSoftmax";
+        lp.set("axis", 1);
+        lp.set("log_softmax", true);
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(input);
+        Mat out = net.forward();
+
+        Mat ref(rows, len, CV_32F);
+        for (int r = 0; r < rows; r++)
+        {
+            const float* x = input.ptr<float>(r);
+            double maxVal = *std::max_element(x, x + len), sum = 0;
+            for (int c = 0; c < len; c++)
+                sum += std::exp(x[c] - maxVal);
+            for (int c = 0; c < len; c++)
+                ref.at<float>(r, c) = static_cast<float>(x[c] - maxVal - std::log(sum));
+        }
+        double l1 = 1e-4, lInf = 1e-4;
+        if (targetId == DNN_TARGET_OPENCL_FP16 || targetId == DNN_TARGET_CPU_FP16)
+            DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+        normAssert(ref, out.reshape(1, rows), "", l1, lInf);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_LogSoftmax,
+    dnnBackendsAndTargets(false, false, true, false, false, false, false, false));
+
 TEST(Layer_Test_Reshape, Accuracy)
 {
     {
@@ -190,10 +416,13 @@ TEST(Layer_Test_Reshape, Accuracy)
 }
 
 // Legacy models spell a flatten-to-(1, total) as a 2D shape whose second element is wrong.
-static MatShape reshape2OutShape(const MatShape& inpShape, const std::vector<int>& spec)
+static MatShape reshape2OutShape(const MatShape& inpShape, const std::vector<int>& spec,
+                                 bool allowZero = false)
 {
     LayerParams params;
     params.set("shape", DictValue::arrayInt<const int*>(spec.data(), spec.size()));
+    if (allowZero)
+        params.set("allowzero", 1);
     Ptr<Layer> layer = LayerFactory::createLayerInstance("Reshape2", params);
 
     std::vector<MatShape> outputs, internals;
@@ -211,6 +440,37 @@ TEST(Layer_Test_Reshape2, legacy_shape_spec)
     EXPECT_EQ(MatShape({1, 7}), reshape2OutShape(MatShape({7}), {1, 7}));
     EXPECT_EQ(MatShape({1, 24}), reshape2OutShape(MatShape({1, 2, 3, 4}), {0, -1}));
     EXPECT_EQ(MatShape({2, 12}), reshape2OutShape(MatShape({2, 3, 4}), {0, -1}));
+}
+
+// ONNX allowzero: a 0 in the shape is a zero-size axis instead of "copy this axis from the input"
+TEST(Layer_Test_Reshape2, allowzero)
+{
+    // 2D legacy path: without allowzero, (0, 5) on a (1, 0) input would be taken for the
+    // legacy (1, total) spelling; with allowzero the 0 must stay a real zero-size axis
+    EXPECT_EQ(MatShape({0, 5}), reshape2OutShape(MatShape({1, 0}), {0, 5}, true));
+    EXPECT_EQ(MatShape({3, 0}), reshape2OutShape(MatShape({0, 3}), {3, 0}, true));
+    // without allowzero, 0 still copies the input axis
+    EXPECT_EQ(MatShape({2, 3}), reshape2OutShape(MatShape({2, 3}), {0, 3}));
+    // N-D path (test_reshape_allowzero_reordered)
+    EXPECT_EQ(MatShape({3, 4, 0}), reshape2OutShape(MatShape({0, 3, 4}), {3, 4, 0}, true));
+}
+
+TEST(Layer_Test_Reshape2, allowzero_block_layout)
+{
+    // a 0 in the channel position keeps the block layout only when it means "copy C";
+    // with allowzero it is a zero-size channel axis, so the layer must fall back to NCHW
+    const int spec[] = {1, 0, 4, 4};
+    LayerParams params;
+    params.set("shape", DictValue::arrayInt<const int*>(spec, 4));
+    params.set("allowzero", 1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Reshape2", params);
+
+    std::vector<DataLayout> desiredInputs, outputs;
+    layer->getLayouts(std::vector<DataLayout>(1, DATA_LAYOUT_BLOCK), desiredInputs, 1, outputs);
+    ASSERT_EQ(1u, desiredInputs.size());
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ(DATA_LAYOUT_NCHW, desiredInputs[0]);
+    EXPECT_EQ(DATA_LAYOUT_UNKNOWN, outputs[0]);
 }
 
 class Layer_LSTM_Test : public ::testing::Test
@@ -1037,6 +1297,88 @@ TEST(Layer_MHARoPe_Test_Accuracy_with_, Pytorch)
     normAssert(h_t_reference, outputs[0]);
 }
 
+static void runRotaryEmbedding(int64_t pos0, int64_t pos1, int dim_head, int cache_width,
+                               std::vector<Mat>& outputs, int input_type = CV_32F)
+{
+    const int B = 1, S = 2, num_heads = 1, seq_len_max = 8;
+
+    Mat input(std::vector<int>{B, S, num_heads * dim_head}, input_type, Scalar(1.f));
+    Mat cos_cache(std::vector<int>{seq_len_max, cache_width}, CV_32F, Scalar(0.5f));
+    Mat sin_cache(std::vector<int>{seq_len_max, cache_width}, CV_32F, Scalar(0.5f));
+    Mat pos(std::vector<int>{B, S}, CV_64S);
+    pos.at<int64_t>(0, 0) = pos0;
+    pos.at<int64_t>(0, 1) = pos1;
+
+    LayerParams lp;
+    lp.set("num_heads", num_heads);
+    std::vector<Mat> inputs{input, cos_cache, sin_cache, pos};
+    runLayer(RotaryEmbeddingLayer::create(lp), inputs, outputs);
+}
+
+TEST(Layer_RotaryEmbedding, gather_position_ids)
+{
+    std::vector<Mat> outputs;
+    runRotaryEmbedding(0, 1, 4, 2, outputs);
+    ASSERT_EQ(1u, outputs.size());
+    // real = 1*0.5 - 1*0.5, imag = 1*0.5 + 1*0.5
+    Mat ref(std::vector<int>{1, 2, 4}, CV_32F);
+    float* r = ref.ptr<float>();
+    for (int t = 0; t < 2; ++t)
+    {
+        r[t * 4 + 0] = r[t * 4 + 1] = 0.f;
+        r[t * 4 + 2] = r[t * 4 + 3] = 1.f;
+    }
+    normAssert(ref, outputs[0]);
+}
+
+TEST(Layer_RotaryEmbedding, rejects_negative_position_id)
+{
+    std::vector<Mat> outputs;
+    try
+    {
+        runRotaryEmbedding(-1, 0, 4, 2, outputs);
+        FAIL() << "negative position id was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(cv::Error::StsOutOfRange, e.code);
+    }
+}
+
+TEST(Layer_RotaryEmbedding, rejects_cache_width_mismatch)
+{
+    std::vector<Mat> outputs;
+    // the cache rows are strided by rotary_dim / 2, so their width must be exactly that:
+    // dim_head 8 needs width 4, and a wider cache would be read with the wrong stride
+    EXPECT_THROW(runRotaryEmbedding(0, 1, 8, 2, outputs), cv::Exception);
+    EXPECT_THROW(runRotaryEmbedding(0, 1, 4, 4, outputs), cv::Exception);
+}
+
+TEST(Layer_RotaryEmbedding, rejects_fp16_input)
+{
+    // the kernels compute in float32; a 2-byte input must not be reinterpreted as float32
+    std::vector<Mat> outputs;
+    EXPECT_THROW(runRotaryEmbedding(0, 1, 4, 2, outputs, CV_16F), cv::Exception);
+}
+
+TEST(Layer_RotaryEmbedding, rejects_num_heads_mismatch_4d)
+{
+    const int B = 1, H = 2, S = 2, D = 4;
+    Mat input(std::vector<int>{B, H, S, D}, CV_32F, Scalar(1.f));
+    Mat cos_cache(std::vector<int>{B, S, D / 2}, CV_32F, Scalar(0.5f));
+    Mat sin_cache(std::vector<int>{B, S, D / 2}, CV_32F, Scalar(0.5f));
+    std::vector<Mat> inputs{input, cos_cache, sin_cache};
+    std::vector<Mat> outputs;
+
+    LayerParams lp;
+    runLayer(RotaryEmbeddingLayer::create(lp), inputs, outputs);
+    ASSERT_EQ(1u, outputs.size());
+
+    // 4d input defines the head count; a larger num_heads attribute would index past the tensor
+    lp.set("num_heads", H + 1);
+    EXPECT_THROW(runLayer(RotaryEmbeddingLayer::create(lp), inputs, outputs), cv::Exception);
+}
+
 TEST(Layer_Attention, rank4_input_matches_rank3)
 {
     const int B0 = 2, B1 = 3, S = 17, C = 64, NH = 4;
@@ -1156,6 +1498,192 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Attention_v_hidden, Combine(
     Values(16, 32, 48),  // Hv < C, Hv == C, Hv > C
     Values(3, 2)         // output_ndims
 ));
+
+// 600 tokens give three blocks of 256 keys, the last one partial
+TEST(Layer_Attention, flash_across_kv_blocks)
+{
+    ScopedNoMlas noMlas;
+    const int B = 2, S = 600, C = 32, NH = 2, d = C / NH;
+    std::vector<int> qkv_hidden_sizes = { C, C, C };
+    Mat W(C, 3 * C, CV_32F), bias(std::vector<int>{3 * C}, CV_32F), x(std::vector<int>{B, S, C}, CV_32F);
+    randu(W, -0.3f, 0.3f); randu(bias, -0.3f, 0.3f); randu(x, -1.f, 1.f);
+    LayerParams lp;
+    lp.blobs.push_back(W);
+    lp.blobs.push_back(bias);
+    lp.set("num_heads", NH);
+    lp.set("qkv_hidden_sizes", DictValue::arrayInt(&qkv_hidden_sizes[0], qkv_hidden_sizes.size()));
+    Ptr<AttentionLayer> layer = AttentionLayer::create(lp);
+
+    std::vector<MatShape> outShapes, internals;
+    layer->getMemoryShapes({shape(x)}, 1, outShapes, internals);
+    EXPECT_EQ((size_t)1, internals[1].total()) << "no S x S score matrix without a mask";
+
+    std::vector<Mat> in(1, x), out;
+    runLayer(layer, in, out);
+
+    Mat P = x.reshape(1, B * S) * W + repeat(Mat(1, 3 * C, CV_32F, bias.ptr<float>()), B * S, 1);
+    Mat ref(B * S, C, CV_32F);
+    for (int b = 0; b < B; b++)
+        for (int h = 0; h < NH; h++) {
+            Mat rows = P.rowRange(b * S, (b + 1) * S);
+            Mat q = rows.colRange(h * d, (h + 1) * d);
+            Mat k = rows.colRange(C + h * d, C + (h + 1) * d);
+            Mat v = rows.colRange(2 * C + h * d, 2 * C + (h + 1) * d);
+            Mat s = q * k.t() * (1.0 / std::sqrt((double)d));
+            for (int r = 0; r < S; r++) {
+                double mx; minMaxLoc(s.row(r), nullptr, &mx);
+                Mat e; exp(s.row(r) - mx, e);
+                Mat(e / sum(e)[0]).copyTo(s.row(r));
+            }
+            Mat(s * v).copyTo(ref(Range(b * S, (b + 1) * S), Range(h * d, (h + 1) * d)));
+        }
+    normAssert(ref.reshape(1, std::vector<int>{B, S, C}), out[0]);
+}
+
+// The additive mask is applied per score tile; shapes broadcast right-aligned to [B, NH, S, S].
+TEST(Layer_Attention, flash_with_mask)
+{
+    const int B = 2, S = 600, C = 32, NH = 2, d = C / NH;
+    std::vector<int> qkv_hidden_sizes = { C, C, C };
+    Mat W(C, 3 * C, CV_32F), bias(std::vector<int>{3 * C}, CV_32F), x(std::vector<int>{B, S, C}, CV_32F);
+    randu(W, -0.3f, 0.3f); randu(bias, -0.3f, 0.3f); randu(x, -1.f, 1.f);
+    LayerParams lp;
+    lp.blobs.push_back(W);
+    lp.blobs.push_back(bias);
+    lp.set("num_heads", NH);
+    lp.set("qkv_hidden_sizes", DictValue::arrayInt(&qkv_hidden_sizes[0], qkv_hidden_sizes.size()));
+    Mat P = x.reshape(1, B * S) * W + repeat(Mat(1, 3 * C, CV_32F, bias.ptr<float>()), B * S, 1);
+
+    const std::vector<std::vector<int> > maskShapes = { {S, S}, {B, 1, 1, S}, {B, NH, S, S}, {NH, S, 1} };
+    for (const std::vector<int>& ms : maskShapes)
+    {
+        SCOPED_TRACE(cv::format("mask %s", MatShape(ms).str().c_str()));
+        Mat mask(ms, CV_32F);
+        randu(mask, -2.f, 2.f);
+        if (ms.back() == S)
+        {
+            // every 7th key is masked out completely
+            Mat rows = mask.reshape(1, (int)(mask.total() / S));
+            for (int j = 3; j < S; j += 7)
+                rows.col(j).setTo(-INFINITY);
+        }
+        auto maskAt = [&](int b, int h, int q, int k) {
+            const int idx[4] = {b, h, q, k}, nd = (int)ms.size();
+            size_t ofs = 0;
+            for (int t = 0; t < nd; t++)
+                ofs = ofs * ms[t] + (ms[t] == 1 ? 0 : idx[4 - nd + t]);
+            return mask.ptr<float>()[ofs];
+        };
+
+        Ptr<AttentionLayer> layer = AttentionLayer::create(lp);
+        std::vector<MatShape> outShapes, internals;
+        layer->getMemoryShapes({shape(x), shape(mask)}, 1, outShapes, internals);
+        EXPECT_EQ((size_t)1, internals[1].total()) << "no S x S score matrix with a mask";
+
+        std::vector<Mat> in{x, mask}, out;
+        runLayer(layer, in, out);
+
+        Mat ref(B * S, C, CV_32F);
+        for (int b = 0; b < B; b++)
+            for (int h = 0; h < NH; h++) {
+                Mat rows = P.rowRange(b * S, (b + 1) * S);
+                Mat q = rows.colRange(h * d, (h + 1) * d);
+                Mat k = rows.colRange(C + h * d, C + (h + 1) * d);
+                Mat v = rows.colRange(2 * C + h * d, 2 * C + (h + 1) * d);
+                Mat s = q * k.t() * (1.0 / std::sqrt((double)d));
+                for (int r = 0; r < S; r++) {
+                    float* sr = s.ptr<float>(r);
+                    for (int j = 0; j < S; j++)
+                        sr[j] += maskAt(b, h, r, j);
+                    double mx; minMaxLoc(s.row(r), nullptr, &mx);
+                    Mat e; exp(s.row(r) - mx, e);
+                    Mat(e / sum(e)[0]).copyTo(s.row(r));
+                }
+                Mat(s * v).copyTo(ref(Range(b * S, (b + 1) * S), Range(h * d, (h + 1) * d)));
+            }
+        normAssert(ref.reshape(1, std::vector<int>{B, S, C}), out[0]);
+    }
+}
+
+// Plain attention in double: Y[b, i, h*Dv + :] = softmax(Q K^T / scale) V, with K given transposed.
+static Mat referenceSDPA(const Mat& Q, const Mat& KT, const Mat& V, double scale)
+{
+    const int B = Q.size[0], H = Q.size[1], Sq = Q.size[2], D = Q.size[3];
+    const int Skv = V.size[2], Dv = V.size[3];
+    Mat Y(std::vector<int>{B, Sq, H * Dv}, CV_32F);
+    std::vector<double> s(Skv);
+    for (int b = 0; b < B; b++)
+        for (int h = 0; h < H; h++)
+            for (int i = 0; i < Sq; i++)
+            {
+                const float* q = Q.ptr<float>(b, h) + (size_t)i * D;
+                const float* kt = KT.ptr<float>(b, h);
+                const float* v = V.ptr<float>(b, h);
+                double mx = -DBL_MAX, sum = 0;
+                for (int j = 0; j < Skv; j++)
+                {
+                    double d = 0;
+                    for (int c = 0; c < D; c++)
+                        d += (double)q[c] * kt[(size_t)c * Skv + j];
+                    s[j] = d / scale;
+                    mx = std::max(mx, s[j]);
+                }
+                for (int j = 0; j < Skv; j++)
+                    sum += (s[j] = std::exp(s[j] - mx));
+                float* y = Y.ptr<float>(b, i) + h * Dv;
+                for (int c = 0; c < Dv; c++)
+                {
+                    double acc = 0;
+                    for (int j = 0; j < Skv; j++)
+                        acc += s[j] * v[(size_t)j * Dv + c];
+                    y[c] = (float)(acc / sum);
+                }
+            }
+    return Y;
+}
+
+// B, H, Sq, Skv, D, Dv, input range: several Q and K/V blocks (256), Dv != D and large scores.
+typedef testing::TestWithParam<tuple<int, int, int, int, int, int, float> > Test_SDPA_Accuracy;
+TEST_P(Test_SDPA_Accuracy, Accuracy)
+{
+    // Without MLAS the SDPA layer runs flashAttention(): the core engine kernel on AArch64, the generic loop elsewhere.
+    ScopedNoMlas noMlas;
+    const int B = get<0>(GetParam()), H = get<1>(GetParam()), Sq = get<2>(GetParam()), Skv = get<3>(GetParam());
+    const int D = get<4>(GetParam()), Dv = get<5>(GetParam());
+    const float range = get<6>(GetParam());
+    Mat Q(std::vector<int>{B, H, Sq, D}, CV_32F), KT(std::vector<int>{B, H, D, Skv}, CV_32F);
+    Mat V(std::vector<int>{B, H, Skv, Dv}, CV_32F);
+    RNG& rng = theRNG();
+    rng.fill(Q, RNG::UNIFORM, -range, range);
+    rng.fill(KT, RNG::UNIFORM, -range, range);
+    rng.fill(V, RNG::UNIFORM, -1.f, 1.f);
+    const double scale = std::sqrt((double)D);
+
+    LayerParams lp;
+    lp.type = "SDPA";
+    lp.name = "sdpa";
+    lp.set("scale", (float)scale);
+    Net net;
+    const int id = net.addLayer(lp.name, lp.type, lp);
+    net.connect(0, 0, id, 0);
+    net.connect(0, 1, id, 1);
+    net.connect(0, 2, id, 2);
+    net.setInputsNames({"q", "kt", "v"});
+    net.setInput(Q, "q");
+    net.setInput(KT, "kt");
+    net.setInput(V, "v");
+    Mat out = net.forward();
+
+    Mat ref = referenceSDPA(Q, KT, V, scale);
+    ASSERT_EQ(ref.total(), out.total());
+    EXPECT_LE(cvtest::norm(ref.reshape(1, 1), out.reshape(1, 1), NORM_INF), 2e-5);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Test_SDPA_Accuracy, testing::Values(
+    make_tuple(1, 2, 7, 5, 16, 16, 1.f),
+    make_tuple(2, 3, 50, 50, 64, 64, 1.f),
+    make_tuple(1, 2, 300, 600, 48, 40, 1.f),
+    make_tuple(2, 2, 257, 513, 32, 24, 1.f),
+    make_tuple(1, 2, 64, 700, 64, 32, 6.f)));
 
 typedef testing::TestWithParam<tuple<Vec4i, Vec2i, bool> > Scale_untrainable;
 TEST_P(Scale_untrainable, Accuracy)
@@ -2088,6 +2616,162 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_GlobalPoolingBlock, testing::Combine(
     testing::Bool()),
     GlobalPoolingParamName());
 
+// Normalization of rows whose mean is large against their spread. E[x^2] - E[x]^2 in float loses
+// the variance there; each layer is compared with an FP64 computation from the same input.
+static Mat normRowsRef64F(const Mat& x, int rows, int len, double eps, Mat* invStdDev = NULL)
+{
+    CV_Assert(x.type() == CV_32F && x.isContinuous() && x.total() == (size_t)rows * len);
+    Mat ref(x.dims, x.size.p, CV_32F);
+    if (invStdDev)
+        invStdDev->create(rows, 1, CV_32F);
+    for (int r = 0; r < rows; r++)
+    {
+        const float* xr = x.ptr<float>() + (size_t)r * len;
+        float* yr = ref.ptr<float>() + (size_t)r * len;
+        double mean = 0, var = 0;
+        for (int i = 0; i < len; i++)
+            mean += xr[i];
+        mean /= len;
+        for (int i = 0; i < len; i++)
+            var += (xr[i] - mean) * (xr[i] - mean);
+        const double invStd = 1. / std::sqrt(var / len + eps);
+        for (int i = 0; i < len; i++)
+            yr[i] = (float)((xr[i] - mean) * invStd);
+        if (invStdDev)
+            invStdDev->at<float>(r) = (float)invStd;
+    }
+    return ref;
+}
+
+static Mat runNormLayer(LayerParams& lp, std::vector<Mat> inputs)
+{
+    std::vector<Mat> outputs;
+    runLayer(LayerFactory::createLayerInstance(lp.type, lp), inputs, outputs);
+    return outputs[0];
+}
+
+TEST(Layer_Test_Norm_LargeOffset, Accuracy_CPU)
+{
+    const float eps = 1e-5f;
+    // float holds a mean of 10000 to half an ulp, 2^-11; over the standard deviation 1/sqrt(12),
+    // that moves the outputs by 1.7e-3
+    const double l1 = 2.5e-3, lInf = 2.5e-3;
+    // values around 10000 with a spread of +-0.5: the mean is about 35000 standard deviations
+    Mat x(std::vector<int>{2, 4, 8, 8}, CV_32F);
+    randu(x, -0.5f, 0.5f);
+    x += Scalar(10000);
+    const Mat x3d = x.reshape(1, std::vector<int>{2, 4, 64});
+    const Mat ones64(std::vector<int>{64}, CV_32F, Scalar(1)), zeros64(std::vector<int>{64}, CV_32F, Scalar(0));
+    const Mat ones4(std::vector<int>{4}, CV_32F, Scalar(1)), zeros4(std::vector<int>{4}, CV_32F, Scalar(0));
+    // MVN, LayerNormalization over the last axis and InstanceNormalization all normalize the 64 values of each (n, c)
+    Mat invStdRef;
+    const Mat ref = normRowsRef64F(x, 8, 64, eps, &invStdRef);
+    const Mat ref3d = ref.reshape(1, std::vector<int>{2, 4, 64});
+    {
+        LayerParams lp;
+        lp.type = "MVN";
+        lp.name = "mvn";
+        lp.set("normalize_variance", true);
+        lp.set("eps", eps);
+        normAssert(ref, runNormLayer(lp, {x}), "MVN", l1, lInf);
+        // a 1024 x 1024 plane: on long rows the float sums also drop digits of the mean
+        Mat xl(std::vector<int>{1, 1, 1024, 1024}, CV_32F);
+        randu(xl, -0.5f, 0.5f);
+        xl += Scalar(10000);
+        normAssert(normRowsRef64F(xl, 1, 1024 * 1024, eps), runNormLayer(lp, {xl}), "MVN, 1024 x 1024", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "LayerNormalization";
+        lp.name = "ln";
+        lp.set("axis", 2);
+        lp.set("epsilon", eps);
+        normAssert(ref3d, runNormLayer(lp, {x3d, ones64, zeros64}), "LayerNormalization", l1, lInf);
+        normAssert(ref3d, runNormLayer(lp, {x3d, ones64}), "LayerNormalization without bias", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "InstanceNormalization";
+        lp.name = "in";
+        lp.set("epsilon", eps);
+        normAssert(ref, runNormLayer(lp, {x, ones4, zeros4}), "InstanceNormalization", l1, lInf);
+    }
+    {
+        LayerParams lp;
+        lp.type = "GroupNormalization";
+        lp.name = "gn";
+        lp.set("epsilon", eps);
+        lp.set("num_groups", 2);
+        normAssert(normRowsRef64F(x, 4, 128, eps), runNormLayer(lp, {x, ones4, zeros4}), "GroupNormalization",
+                   l1, lInf);
+    }
+    {
+        // LayerNormalization with its InvStdDev output
+        LayerParams lp;
+        lp.type = "LayerNormalization2";
+        lp.name = "ln2";
+        lp.set("axis", 2);
+        lp.set("epsilon", eps);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        std::vector<Mat> inputs = {x3d, ones64, zeros64}, outputs;
+        std::vector<MatShape> inputShapes, outputShapes, internals;
+        for (const Mat& m : inputs)
+            inputShapes.push_back(m.shape());
+        layer->getMemoryShapes(inputShapes, 3, outputShapes, internals);
+        for (const MatShape& s : outputShapes)
+            outputs.push_back(Mat(s, CV_32F));
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, std::vector<Mat>());
+        normAssert(ref3d, outputs[0], "LayerNormalization2", l1, lInf);
+        normAssert(invStdRef.reshape(1, (int)outputs[2].total()), outputs[2].reshape(1, (int)outputs[2].total()),
+                   "LayerNormalization2 InvStdDev", 1e-5, 1e-4);
+    }
+    {
+        // GroupNormalization and InstanceNormalization on the block layout, channels in blocks of 8
+        const int C0 = 8, spatial = 8 * 8;
+        Mat xc(std::vector<int>{1, 16, 8, 8}, CV_32F);
+        randu(xc, -0.5f, 0.5f);
+        xc += Scalar(10000);
+        Mat blk(MatShape(std::vector<int>{1, 2, 8, 8, C0}, DATA_LAYOUT_BLOCK, 16), CV_32F);
+        for (int c = 0; c < 16; c++)
+            for (int p = 0; p < spatial; p++)
+                blk.ptr<float>()[((c / C0) * spatial + p) * C0 + c % C0] = xc.ptr<float>()[c * spatial + p];
+        const Mat ones16(std::vector<int>{16}, CV_32F, Scalar(1)), zeros16(std::vector<int>{16}, CV_32F, Scalar(0));
+        auto runBlockNorm = [&](LayerParams& lp) {
+            Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+            std::vector<Mat> inputs = {blk, ones16, zeros16}, outputs;
+            std::vector<MatShape> inputShapes, outputShapes, internals;
+            for (const Mat& m : inputs)
+                inputShapes.push_back(m.shape());
+            layer->getMemoryShapes(inputShapes, 1, outputShapes, internals);
+            outputs.push_back(Mat(outputShapes[0], CV_32F));
+            layer->finalize(inputs, outputs);
+            layer->forward(inputs, outputs, std::vector<Mat>());
+            Mat got(xc.dims, xc.size.p, CV_32F);
+            for (int c = 0; c < 16; c++)
+                for (int p = 0; p < spatial; p++)
+                    got.ptr<float>()[c * spatial + p] = outputs[0].ptr<float>()[((c / C0) * spatial + p) * C0 + c % C0];
+            return got;
+        };
+        // Both block kernels fold the mean into the bias, x * s + (b - mean * s), which rounds at the scale of 10000 * s
+        {
+            LayerParams lp;
+            lp.type = "GroupNormalization";
+            lp.name = "gn_block";
+            lp.set("epsilon", eps);
+            lp.set("num_groups", 4);
+            normAssert(normRowsRef64F(xc, 4, 4 * spatial, eps), runBlockNorm(lp), "GroupNormalization, block layout", 1e-2, 1e-2);
+        }
+        {
+            LayerParams lp;
+            lp.type = "InstanceNormalization";
+            lp.name = "in_block";
+            lp.set("epsilon", eps);
+            normAssert(normRowsRef64F(xc, 16, spatial, eps), runBlockNorm(lp), "InstanceNormalization, block layout", 1e-2, 1e-2);
+        }
+    }
+}
+
 typedef testing::TestWithParam<tuple<Vec4i, int, tuple<Backend, Target> > > Layer_Test_ShuffleChannel;
 TEST_P(Layer_Test_ShuffleChannel, Accuracy)
 {
@@ -2784,6 +3468,82 @@ TEST_P(Layer_Test_Resize, align_corners_downscale)
     EXPECT_FLOAT_EQ(3.f * stepX, out2d.at<float>(0, 1));
     // the kernel samples the last row and column 1e-6 short of the edge
     normAssert(out2d, ref, "", 5e-5, 1e-4);
+}
+
+// Nearest only copies values, so CV_64S input must come out unchanged.
+// It used to go through CV_32F, which rounds values above 2^24.
+TEST_P(Layer_Test_Resize, nearest_int64_keeps_precision)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    const int64_t vals[] = {16777217, 123456789012LL};
+    Mat inp(std::vector<int>{1, 1, 1, 2}, CV_64S);
+    int64_t* inpData = inp.ptr<int64_t>();
+    inpData[0] = vals[0];
+    inpData[1] = vals[1];
+
+    LayerParams lp;
+    lp.type = "Resize2";
+    lp.name = "testLayer";
+    lp.set("zoom_factor_y", 1);
+    lp.set("zoom_factor_x", 2);
+    lp.set("interpolation", "nearest");
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(inp);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    Mat out = net.forward();
+
+    ASSERT_EQ(CV_64S, out.depth());
+    ASSERT_EQ(4, (int)out.total());
+    const int64_t* outData = out.ptr<int64_t>();
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(vals[i / 2], outData[i]) << "i=" << i;
+}
+
+// tf_crop_and_resize with a box that reaches the input edge maps the last
+// output pixel exactly onto the last input pixel, which is inside the input.
+// Bilinear used to treat it as out of bounds and write extrapolation_value.
+TEST_P(Layer_Test_Resize, tf_crop_and_resize_bilinear_edge)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    Mat inp(std::vector<int>{1, 1, 4, 4}, CV_32F);
+    for (int i = 0; i < 16; ++i)
+        inp.ptr<float>()[i] = (float)i;
+
+    LayerParams lp;
+    lp.type = "Resize2";
+    lp.name = "testLayer";
+    lp.set("height", 3);
+    lp.set("width", 3);
+    lp.set("interpolation", "bilinear");
+    lp.set("coordinate_transformation_mode", "tf_crop_and_resize");
+    lp.set("extrapolation_value", -1.f);
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(inp);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    Mat out = net.forward();
+
+    const float ref[] = {
+         0.f,  1.5f,  3.f,
+         6.f,  7.5f,  9.f,
+        12.f, 13.5f, 15.f
+    };
+    ASSERT_EQ(9, (int)out.total());
+    for (int i = 0; i < 9; ++i)
+        EXPECT_FLOAT_EQ(ref[i], out.ptr<float>()[i]) << "i=" << i;
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Resize, dnnBackendsAndTargets());
@@ -3935,6 +4695,22 @@ TEST(Layer_Test_TanH, NoNaN_LargeInput)
 // Softmax/LogSoftmax before ONNX opset 13 coerce the input to the 2D tensor
 // [a_0*...*a_{axis-1}, a_axis*...*a_{n-1}], so axis=1 on a 2x3x4 input normalises the 12
 // values of the flattened tail per sample instead of the 3 values of the axis.
+TEST(Layer_Test_Softplus, FiniteTails)
+{
+    LayerParams lp;
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Softplus", lp);
+    Mat x(1, 129, CV_32F);
+    for (int i = 0; i < x.cols; ++i)
+        x.at<float>(i) = i % 2 == 0 ? 120.f : -20.f;
+    std::vector<Mat> inputs = {x}, outputs;
+    runLayer(layer, inputs, outputs);
+    for (int i = 0; i < x.cols; ++i)
+    {
+        const double expected = std::log1p(std::exp(static_cast<double>(x.at<float>(i))));
+        EXPECT_NEAR(expected, outputs[0].at<float>(i), expected * 1e-5);
+    }
+}
+
 TEST(Layer_Test_Softmax, Coerced2dReducesFlattenedTail)
 {
     LayerParams lp;
@@ -3996,6 +4772,59 @@ TEST(Layer_Test_Softmax, NoNaN_AllNegInf)
         EXPECT_EQ(val, 0.f) << "Expected 0 at index " << i;
     }
 }
+
+typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_Gemm_SquareTranspose;
+TEST_P(Layer_Test_Gemm_SquareTranspose, ReshapeBatch)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+
+    const int K = 16;
+    Mat B(K, K, CV_32F), C(std::vector<int>{K}, CV_32F);
+    randu(B, -1.f, 1.f);
+    B.at<float>(0, 1) += 1.f;
+    B.at<float>(1, 0) -= 1.f;
+    randu(C, -0.5f, 0.5f);
+    const Mat B_orig = B.clone();
+
+    LayerParams lp;
+    lp.type = "Gemm";
+    lp.name = "gemm_square_notrans";
+    lp.set("transA", false);
+    lp.set("transB", false);
+    lp.set("constB", true);
+    lp.set("constC", true);
+    lp.set("have_bias", true);
+    lp.set("real_ndims_C", 1);
+    lp.blobs.push_back(B);
+    lp.blobs.push_back(C);
+
+    Net net;
+    int id = net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+
+    double l1, lInf;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    const int batches[] = {1, 3, 1};
+    for (size_t step = 0; step < sizeof(batches) / sizeof(batches[0]); ++step)
+    {
+        const int M = batches[step];
+        Mat A(M, K, CV_32F);
+        randu(A, -1.f, 1.f);
+
+        Mat ref = A * B_orig;
+        for (int r = 0; r < M; ++r)
+            ref.row(r) += C.reshape(1, 1);
+
+        net.setInput(A);
+        Mat out = net.forward();
+        normAssert(ref, out, format("step=%zu M=%d", step, M).c_str(), l1, lInf);
+        EXPECT_EQ(0.0, cvtest::norm(net.getParam(id, 0), B_orig, NORM_INF));
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Gemm_SquareTranspose, dnnBackendsAndTargets());
 
 TEST(Test_Gemm, FastGemmBlockedTails)
 {
@@ -4687,6 +5516,117 @@ TEST(Test_Compress, AllFalse_WithoutAxis)
     ASSERT_EQ(shape(outputs[0]), MatShape({0}));
 }
 
+static Mat reverseSequenceReference(const Mat& X, const std::vector<int64_t>& lensData,
+                                    int timeAxis, int batchAxis)
+{
+    const int rank = X.dims;
+    Mat ref = X.clone();   // every element is overwritten below; clone keeps shape and type
+    std::vector<int> idx(rank), srcIdx(rank);
+    for (size_t flat = 0; flat < (size_t)X.total(); ++flat)
+    {
+        size_t rem = flat;
+        for (int d = rank - 1; d >= 0; --d)
+        {
+            idx[d] = (int)(rem % X.size[d]);
+            rem /= X.size[d];
+        }
+        srcIdx = idx;
+        const int t = idx[timeAxis];
+        const int64_t L = lensData[idx[batchAxis]];
+        srcIdx[timeAxis] = (int)(t < L ? L - 1 - t : t);
+        std::memcpy(ref.ptr(idx.data()), X.ptr(srcIdx.data()), X.elemSize());
+    }
+    return ref;
+}
+
+static std::vector<Mat> makeReverseSequenceInputs(const MatShape& xShape,
+                                                  const std::vector<int64_t>& lensData,
+                                                  int lensType, int dataType)
+{
+    Mat X(xShape, dataType);
+    if (dataType == CV_32F || dataType == CV_64F)
+    {
+        randu(X, -1.0, 1.0);
+    }
+    else
+    {
+        for (size_t i = 0; i < X.total() * X.elemSize(); ++i)
+            X.ptr<uchar>()[i] = (uchar)((i * 37 + 11) & 0xff);
+    }
+
+    Mat lens({(int)lensData.size()}, lensType);
+    for (size_t i = 0; i < lensData.size(); ++i)
+    {
+        if (lensType == CV_32S)
+            lens.ptr<int32_t>()[i] = (int32_t)lensData[i];
+        else
+        {
+            CV_Assert(lensType == CV_64S);
+            lens.ptr<int64_t>()[i] = lensData[i];
+        }
+    }
+    return {X, lens};
+}
+
+static Ptr<Layer> makeReverseSequenceLayer(int timeAxis, int batchAxis)
+{
+    LayerParams lp;
+    lp.type = "ReverseSequence";
+    lp.name = "reverse_sequence";
+    lp.set("time_axis", timeAxis);
+    lp.set("batch_axis", batchAxis);
+    return LayerFactory::createLayerInstance(lp.type, lp);
+}
+
+static void checkReverseSequence(const MatShape& xShape, const std::vector<int64_t>& lensData,
+                                 int lensType, int timeAxis, int batchAxis, int dataType)
+{
+    Ptr<Layer> layer = makeReverseSequenceLayer(timeAxis, batchAxis);
+    ASSERT_TRUE(layer) << "ReverseSequence layer is not registered";
+
+    std::vector<Mat> inputs = makeReverseSequenceInputs(xShape, lensData, lensType, dataType);
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), xShape);
+
+    const Mat ref = reverseSequenceReference(inputs[0], lensData, timeAxis, batchAxis);
+    EXPECT_DOUBLE_EQ(0.0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+TEST(Layer_ReverseSequence_Test_Accuracy_, Reference)
+{
+    // int16, rank 2, batch-first layout.
+    checkReverseSequence(MatShape{4, 4}, {4, 3, 2, 1}, CV_64S, 1, 0, CV_16S);
+
+    // int16, rank 3: each step is a contiguous block of 2 elements.
+    checkReverseSequence(MatShape{2, 3, 2}, {3, 1}, CV_64S, 1, 0, CV_16S);
+
+    // time-first layout with int32 sequence_lens.
+    checkReverseSequence(MatShape{3, 2, 2}, {3, 3}, CV_32S, 0, 1, CV_16S);
+
+    // float32 with L == 0, L == 1 and L == nTimeStep.
+    checkReverseSequence(MatShape{4, 4}, {0, 1, 4, 2}, CV_64S, 1, 0, CV_32F);
+}
+
+TEST(Layer_ReverseSequence_Test_Accuracy_, LensOutOfRangeThrows)
+{
+    Ptr<Layer> layer = makeReverseSequenceLayer(1, 0);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> outputs;
+    std::vector<Mat> tooLong = makeReverseSequenceInputs(MatShape{2, 3}, {4, 1}, CV_64S, CV_32F);
+    EXPECT_ANY_THROW(runLayer(layer, tooLong, outputs));   // L > nTimeStep
+
+    std::vector<Mat> negative = makeReverseSequenceInputs(MatShape{2, 3}, {-1, 1}, CV_64S, CV_32F);
+    EXPECT_ANY_THROW(runLayer(layer, negative, outputs));  // L < 0
+
+    // 3 batch elements, but only 2 sequence lengths.
+    std::vector<Mat> mismatch = makeReverseSequenceInputs(MatShape{3, 4}, {2, 4}, CV_64S, CV_32F);
+    EXPECT_ANY_THROW(runLayer(layer, mismatch, outputs));
+}
+
 TEST(Layer_Test_CausalConvWithState, RejectMismatchedWeightBiasAndState)
 {
     const int B = 2, C = 64, T = 8, K = 4;
@@ -4770,6 +5710,1539 @@ TEST(Layer_Test_CausalConvWithState, RejectMismatchedWeightBiasAndState)
     ASSERT_EQ(outputs.size(), (size_t)2);
     normAssert(ref, outputs[0], "output");
     normAssert(refState, outputs[1], "present_state");
+}
+
+typedef testing::TestWithParam<tuple<MatDepth, double> > Layer_Test_Hardmax;
+TEST_P(Layer_Test_Hardmax, RowsWithoutValueAboveLowest)
+{
+    const int depth = get<0>(GetParam());
+    const double lowest = get<1>(GetParam());
+
+    LayerParams lp;
+    lp.type = "Hardmax";
+    lp.name = "test_hardmax";
+    lp.set("axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // Every element is the lowest value of its type, so none is greater than lowest()
+    Mat input(2, 3, depth, Scalar::all(lowest));
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    // Ties go to the first element, so each row must be [1, 0, 0]
+    Mat ref(2, 3, depth, Scalar::all(0));
+    ref.col(0).setTo(1);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Hardmax, Values(
+    make_tuple(CV_8U, 0.0),
+    make_tuple(CV_8S, -128.0),
+    make_tuple(CV_32S, (double)INT_MIN),
+    make_tuple(CV_32F, -std::numeric_limits<double>::infinity()),
+    make_tuple(CV_64F, -std::numeric_limits<double>::infinity()),
+    make_tuple(CV_64S, (double)std::numeric_limits<int64_t>::min()),
+    make_tuple(CV_Bool, 0.0)
+));
+
+typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
+TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
+{
+    const int depth = GetParam();
+
+    LayerParams lp;
+    lp.type = "OneHot";
+    lp.name = "test_onehot";
+    lp.set("axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // indices {0, 2, 1}, depth 3, values {off = 0, on = 1}
+    std::vector<int64_t> idx = {0, 2, 1};
+    std::vector<int64_t> numClasses = {3};
+    Mat values;
+    Mat(std::vector<float>{0.f, 1.f}).convertTo(values, depth);
+
+    std::vector<Mat> inputs{Mat(idx).reshape(1, std::vector<int>{3}),
+                            Mat(numClasses).reshape(1, std::vector<int>{1}),
+                            values.reshape(1, std::vector<int>{2})}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    // Each row has `on` at its index and `off` everywhere else
+    Mat ref;
+    Mat(std::vector<float>{1, 0, 0,
+                           0, 0, 1,
+                           0, 1, 0}).reshape(1, 3).convertTo(ref, depth);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(outputs[0].depth(), depth);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_OneHot_ValuesDepth, Values(
+    CV_8U, CV_32S, CV_32F, CV_32U, CV_64U, CV_Bool
+));
+
+static void testClipMinGreaterThanMax(int depth, bool dynamic)
+{
+    const int total = 64;
+    Mat input(1, total, depth);
+    Mat ref(1, total, depth);
+
+    const double minVal = 5.0;
+    const double maxVal = 2.0;
+
+    if (depth == CV_32F)
+    {
+        float* inPtr = input.ptr<float>();
+        float* refPtr = ref.ptr<float>();
+        for (int i = 0; i < total; ++i)
+        {
+            inPtr[i] = (float)i * 0.5f - 15.0f;
+            refPtr[i] = (float)maxVal;
+        }
+    }
+    else // CV_64F
+    {
+        double* inPtr = input.ptr<double>();
+        double* refPtr = ref.ptr<double>();
+        for (int i = 0; i < total; ++i)
+        {
+            inPtr[i] = (double)i * 0.5 - 15.0;
+            refPtr[i] = maxVal;
+        }
+    }
+
+    LayerParams lp;
+    lp.type = "Clip";
+    lp.name = "ClipLayer";
+
+    std::vector<Mat> inputs = {input};
+    if (!dynamic)
+    {
+        lp.set("min", (float)minVal);
+        lp.set("max", (float)maxVal);
+    }
+    else
+    {
+        Mat minMat(1, 1, depth, Scalar(minVal));
+        Mat maxMat(1, 1, depth, Scalar(maxVal));
+        inputs.push_back(minMat);
+        inputs.push_back(maxMat);
+    }
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Clip", lp);
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), 1u);
+    normAssert(ref, outputs[0], "Clip min > max output mismatch");
+}
+
+TEST(Layer_Test_Clip, MinGreaterThanMax_Float32)
+{
+    testClipMinGreaterThanMax(CV_32F, false);
+}
+
+TEST(Layer_Test_Clip, MinGreaterThanMax_Float64)
+{
+    testClipMinGreaterThanMax(CV_64F, false);
+}
+
+TEST(Layer_Test_Clip, DynamicMinGreaterThanMax_Float32)
+{
+    testClipMinGreaterThanMax(CV_32F, true);
+}
+
+TEST(Layer_Test_Clip, DynamicMinGreaterThanMax_Float64)
+{
+    testClipMinGreaterThanMax(CV_64F, true);
+}
+
+typedef testing::TestWithParam<tuple<int, MatDepth> > Layer_Test_Cast_Unsigned;
+TEST_P(Layer_Test_Cast_Unsigned, FloatTruncates)
+{
+    const int onnxType = get<0>(GetParam());
+    const int depth = get<1>(GetParam());
+
+    LayerParams lp;
+    lp.type = "Cast2";
+    lp.name = "test_cast";
+    lp.set("to", onnxType);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // ONNX Cast truncates toward zero: 2.7 -> 2 and 5.9 -> 5, not rounded up
+    const float inVals[]   = {0.f, 1.2f, 2.7f, 5.9f};
+    const double refVals[] = {0, 1, 2, 5};
+    Mat input(1, 4, CV_32F, (void*)inVals), ref;
+    Mat(1, 4, CV_64F, (void*)refVals).convertTo(ref, depth);
+
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(depth, outputs[0].depth());
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Cast_Unsigned, Values(
+    make_tuple(12, CV_32U),  // ONNX UINT32
+    make_tuple(13, CV_64U)   // ONNX UINT64
+));
+
+static Mat runOneHot(const Mat& values)
+{
+    LayerParams lp;
+    lp.type = "OneHot";
+    lp.name = "test_onehot";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    CV_Assert(layer);
+
+    std::vector<int64_t> idx = {0, 2, 1};
+    std::vector<int64_t> depth = {3};
+    std::vector<Mat> inputs{Mat(idx).reshape(1, std::vector<int>{3}),
+                            Mat(depth).reshape(1, std::vector<int>{1}),
+                            values};
+    std::vector<Mat> outputs, internals;
+    layer->forward(inputs, outputs, internals);
+    return outputs[0];
+}
+
+TEST(Layer_Test_OneHot, Int8Values)
+{
+    std::vector<int8_t> v = {-1, 1};  // off, on
+    Mat out = runOneHot(Mat(v).reshape(1, std::vector<int>{2}));
+    EXPECT_EQ((int)out.at<int8_t>(0, 0), 1);
+    EXPECT_EQ((int)out.at<int8_t>(0, 1), -1);
+}
+
+TEST(Layer_Test_OneHot, UInt16Values)
+{
+    std::vector<uint16_t> v = {0, 300};  // off, on
+    Mat out = runOneHot(Mat(v).reshape(1, std::vector<int>{2}));
+    EXPECT_EQ((int)out.at<uint16_t>(0, 0), 300);
+    EXPECT_EQ((int)out.at<uint16_t>(0, 1), 0);
+}
+
+typedef testing::TestWithParam<tuple<MatDepth, double> > Layer_Test_Clip_Unsigned;
+TEST_P(Layer_Test_Clip_Unsigned, MinOnly)
+{
+    const int depth = get<0>(GetParam());
+    const double typeMax = get<1>(GetParam());
+
+    LayerParams lp;
+    lp.type = "Clip";
+    lp.name = "test_clip";
+    lp.set("min", 2.f);  // no "max": the upper bound is the largest value of the type
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // The largest value checks that the missing max does not clip anything
+    const double inVals[]  = {0, 1, 3, typeMax};
+    const double refVals[] = {2, 2, 3, typeMax};
+    Mat input, ref;
+    Mat(1, 4, CV_64F, (void*)inVals).convertTo(input, depth);
+    Mat(1, 4, CV_64F, (void*)refVals).convertTo(ref, depth);
+
+    std::vector<Mat> inputs{input}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(depth, outputs[0].depth());
+    EXPECT_EQ(0, cvtest::norm(outputs[0], ref, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Clip_Unsigned, Values(
+    make_tuple(CV_32U, (double)std::numeric_limits<uint32_t>::max()),
+    make_tuple(CV_64U, (double)std::numeric_limits<uint64_t>::max())
+));
+
+static void testEyeLikeUnsigned(int depth)
+{
+    LayerParams lp;
+    lp.type = "EyeLike";
+    lp.name = "testEyeLike";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("EyeLike", lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs(1, Mat(3, 3, depth, Scalar(0)));
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(depth, outputs[0].depth());
+
+    Mat ref = Mat::eye(3, 3, CV_64F);
+    Mat out64f;
+    outputs[0].convertTo(out64f, CV_64F);
+    EXPECT_EQ(0, cvtest::norm(ref, out64f, NORM_INF));
+}
+
+TEST(Layer_Test_EyeLike, Unsigned32)
+{
+    testEyeLikeUnsigned(CV_32U);
+}
+
+TEST(Layer_Test_EyeLike, Unsigned64)
+{
+    testEyeLikeUnsigned(CV_64U);
+}
+
+typedef testing::TestWithParam<int> Test_Col2Im_ShapeType;
+
+TEST_P(Test_Col2Im_ShapeType, EmptyInput)
+{
+    int shapeType = GetParam();
+    Mat image_shape(std::vector<int>{2}, shapeType);
+    Mat block_shape(std::vector<int>{2}, shapeType);
+    if (shapeType == CV_32S)
+    {
+        image_shape.at<int32_t>(0) = 4;
+        image_shape.at<int32_t>(1) = 4;
+        block_shape.at<int32_t>(0) = 2;
+        block_shape.at<int32_t>(1) = 2;
+    }
+    else
+    {
+        image_shape.at<int64_t>(0) = 4;
+        image_shape.at<int64_t>(1) = 4;
+        block_shape.at<int64_t>(0) = 2;
+        block_shape.at<int64_t>(1) = 2;
+    }
+
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_empty";
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    for (const int N : {0, 1})
+    {
+        const int C = (N == 0) ? 1 : 0;
+        Mat data(std::vector<int>{N, C * 4, 9}, CV_32F);
+        std::vector<Mat> inputs{data, image_shape, block_shape};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        ASSERT_EQ(shape(outputs[0]), MatShape({N, C, 4, 4}));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_Col2Im_ShapeType, testing::Values(CV_32S, CV_64S));
+
+TEST(Test_Col2Im, TypeValidation)
+{
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_types";
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<cv::dnn::MatType> outTypes, intTypes;
+    EXPECT_NO_THROW(layer->getTypes({CV_32F, CV_32S, CV_32S}, 1, 0, outTypes, intTypes));
+    EXPECT_EQ(outTypes, std::vector<cv::dnn::MatType>{CV_32F});
+    EXPECT_TRUE(intTypes.empty());
+
+    EXPECT_NO_THROW(layer->getTypes({CV_32F, CV_64S, CV_64S}, 1, 0, outTypes, intTypes));
+    EXPECT_EQ(outTypes, std::vector<cv::dnn::MatType>{CV_32F});
+    EXPECT_TRUE(intTypes.empty());
+
+    Mat image_shape(std::vector<int>{2}, CV_64S);
+    image_shape.at<int64_t>(0) = 4;
+    image_shape.at<int64_t>(1) = 4;
+    Mat block_shape(std::vector<int>{2}, CV_64S);
+    block_shape.at<int64_t>(0) = 2;
+    block_shape.at<int64_t>(1) = 2;
+
+    for (int badType : {CV_16F, CV_64F, CV_32S, CV_8U, CV_32FC2})
+    {
+        SCOPED_TRACE(typeToString(badType));
+        EXPECT_THROW(layer->getTypes({badType, CV_64S, CV_64S}, 1, 0, outTypes, intTypes), cv::Exception);
+
+        Mat badData(std::vector<int>{1, 4, 9}, badType, Scalar::all(1));
+        std::vector<Mat> inputs{badData, image_shape, block_shape}, outputs(1), internals;
+        EXPECT_THROW(layer->forward(inputs, outputs, internals), cv::Exception);
+    }
+
+    for (int badShapeType : {CV_32F, CV_16S, CV_32SC2})
+    {
+        SCOPED_TRACE(typeToString(badShapeType));
+        EXPECT_THROW(layer->getTypes({CV_32F, badShapeType, CV_64S}, 1, 0, outTypes, intTypes), cv::Exception);
+        EXPECT_THROW(layer->getTypes({CV_32F, CV_64S, badShapeType}, 1, 0, outTypes, intTypes), cv::Exception);
+
+        Mat data(std::vector<int>{1, 4, 9}, CV_32F, Scalar(1.0f));
+        Mat badShape(std::vector<int>{2}, badShapeType, Scalar::all(2));
+        std::vector<Mat> inputsImg{data, badShape, block_shape}, inputsBlk{data, image_shape, badShape}, outputs(1), internals;
+        EXPECT_THROW(layer->forward(inputsImg, outputs, internals), cv::Exception);
+        EXPECT_THROW(layer->forward(inputsBlk, outputs, internals), cv::Exception);
+    }
+}
+
+TEST(Test_Col2Im, OversizedShape)
+{
+    Mat data(std::vector<int>{1, 4, 9}, CV_32F, Scalar(1.0f));
+    Mat block_shape(std::vector<int>{2}, CV_64S);
+    block_shape.at<int64_t>(0) = 2;
+    block_shape.at<int64_t>(1) = 2;
+
+    Mat image_shape_oversized(std::vector<int>{2}, CV_64S);
+    image_shape_oversized.at<int64_t>(0) = (int64_t)std::numeric_limits<int>::max() + 100LL;
+    image_shape_oversized.at<int64_t>(1) = 4;
+
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_oversized_img";
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{data, image_shape_oversized, block_shape};
+    std::vector<Mat> outputs;
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+
+    Mat image_shape_valid(std::vector<int>{2}, CV_64S);
+    image_shape_valid.at<int64_t>(0) = 4;
+    image_shape_valid.at<int64_t>(1) = 4;
+
+    Mat block_shape_oversized(std::vector<int>{2}, CV_64S);
+    block_shape_oversized.at<int64_t>(0) = (int64_t)std::numeric_limits<int>::max() + 100LL;
+    block_shape_oversized.at<int64_t>(1) = 2;
+
+    inputs = {data, image_shape_valid, block_shape_oversized};
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+}
+
+TEST(Test_Col2Im, MalformedRank)
+{
+    Mat data(std::vector<int>{1, 4, 9}, CV_32F, Scalar(1.0f));
+    Mat block_shape_1d(std::vector<int>{2}, CV_32S, Scalar(2));
+    Mat image_shape_1d(std::vector<int>{2}, CV_32S, Scalar(4));
+
+    // 2-D shape tensor [1, 2] instead of required 1-D [2]
+    Mat shape_2d(std::vector<int>{1, 2}, CV_32S, Scalar(2));
+
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_malformed_rank";
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputsImg{data, shape_2d, block_shape_1d};
+    std::vector<Mat> inputsBlk{data, image_shape_1d, shape_2d};
+    std::vector<Mat> outputs;
+
+    EXPECT_THROW(runLayer(layer, inputsImg, outputs), cv::Exception);
+    EXPECT_THROW(runLayer(layer, inputsBlk, outputs), cv::Exception);
+}
+
+struct Col2ImMalformedCase
+{
+    const char* name;
+    std::vector<int> dataShape;
+    std::vector<int> imageShape;
+    std::vector<int> blockShape;
+    std::vector<int> strides;
+    std::vector<int> dilations;
+    std::vector<int> pads;
+};
+
+static std::ostream& operator<<(std::ostream& os, const Col2ImMalformedCase& tc)
+{
+    return os << tc.name;
+}
+
+typedef testing::TestWithParam<Col2ImMalformedCase> Test_Col2Im_Malformed;
+
+TEST_P(Test_Col2Im_Malformed, InvalidConfig)
+{
+    const Col2ImMalformedCase& tc = GetParam();
+    SCOPED_TRACE(tc.name);
+
+    Mat data(tc.dataShape, CV_32F, Scalar(1.0f));
+    Mat image_shape(std::vector<int>{(int)tc.imageShape.size()}, CV_32S);
+    for (size_t i = 0; i < tc.imageShape.size(); ++i)
+        image_shape.at<int32_t>((int)i) = tc.imageShape[i];
+    Mat block_shape(std::vector<int>{(int)tc.blockShape.size()}, CV_32S);
+    for (size_t i = 0; i < tc.blockShape.size(); ++i)
+        block_shape.at<int32_t>((int)i) = tc.blockShape[i];
+
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_malformed";
+    if (!tc.strides.empty())
+        lp.set("strides", DictValue::arrayInt(tc.strides.data(), (int)tc.strides.size()));
+    if (!tc.dilations.empty())
+        lp.set("dilations", DictValue::arrayInt(tc.dilations.data(), (int)tc.dilations.size()));
+    if (!tc.pads.empty())
+        lp.set("pads", DictValue::arrayInt(tc.pads.data(), (int)tc.pads.size()));
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs{data, image_shape, block_shape};
+    std::vector<Mat> outputs;
+    EXPECT_THROW(runLayer(layer, inputs, outputs), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_Col2Im_Malformed, testing::Values(
+    Col2ImMalformedCase{"zero_stride", {1, 4, 9}, {4, 4}, {2, 2}, {0, 1}, {}, {}},
+    Col2ImMalformedCase{"mismatched_strides_len", {1, 4, 9}, {4, 4}, {2, 2}, {1}, {}, {}},
+    Col2ImMalformedCase{"zero_dilation", {1, 4, 9}, {4, 4}, {2, 2}, {}, {0, 1}, {}},
+    Col2ImMalformedCase{"negative_dilation", {1, 4, 9}, {4, 4}, {2, 2}, {}, {-1, 1}, {}},
+    Col2ImMalformedCase{"mismatched_dilations_len", {1, 4, 9}, {4, 4}, {2, 2}, {}, {1}, {}},
+    Col2ImMalformedCase{"negative_pad", {1, 4, 9}, {4, 4}, {2, 2}, {}, {}, {-1, 0, 0, 0}},
+    Col2ImMalformedCase{"mismatched_pads_len", {1, 4, 9}, {4, 4}, {2, 2}, {}, {}, {0, 0}},
+    Col2ImMalformedCase{"spatial_dim_1d", {1, 2, 3}, {4}, {2}, {}, {}, {}},
+    Col2ImMalformedCase{"block_shape_len_mismatch", {1, 4, 9}, {4, 4}, {2, 2, 1}, {}, {}, {}},
+    Col2ImMalformedCase{"channel_not_divisible", {1, 5, 9}, {4, 4}, {2, 2}, {}, {}, {}}
+));
+
+TEST(Test_Col2Im, StaticAndDynamicShapeInference)
+{
+    // Constant image_shape and block_shape allow static output shape inference before forward().
+    Net netStatic = readNetFromONNX(findDataFile("dnn/onnx/models/col2im_spatial_4d.onnx"), ENGINE_OPENCV);
+    ASSERT_FALSE(netStatic.empty());
+    bool foundStaticLayer = false;
+    for (const String& lname : netStatic.getLayerNames())
+    {
+        Ptr<Layer> layer = netStatic.getLayer(lname);
+        if (layer && layer->type == "Col2Im")
+        {
+            foundStaticLayer = true;
+            EXPECT_FALSE(layer->dynamicOutputShapes());
+        }
+    }
+    EXPECT_TRUE(foundStaticLayer);
+
+    std::vector<MatShape> inShapes, outShapes;
+    netStatic.getLayerShapes(std::vector<MatShape>{MatShape{1, 16, 1}}, std::vector<int>{CV_32F}, 0, inShapes, outShapes);
+    ASSERT_EQ(inShapes.size(), (size_t)1);
+    EXPECT_EQ(inShapes[0], MatShape({1, 16, 1}));
+    ASSERT_EQ(outShapes.size(), (size_t)1);
+    EXPECT_EQ(outShapes[0], MatShape({1, 1, 2, 2, 2, 2}));
+
+    netStatic.getLayerShapes(std::vector<MatShape>{MatShape{2, 16, 1}}, std::vector<int>{CV_32F}, 0, inShapes, outShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)1);
+    EXPECT_EQ(outShapes[0], MatShape({2, 1, 2, 2, 2, 2}));
+
+    // Non-constant image_shape and block_shape remain dynamic.
+    Net netDynamic = readNetFromONNX(findDataFile("dnn/onnx/conformance/node/test_col2im/model.onnx"), ENGINE_OPENCV);
+    ASSERT_FALSE(netDynamic.empty());
+    bool foundDynamicLayer = false;
+    for (const String& lname : netDynamic.getLayerNames())
+    {
+        Ptr<Layer> layer = netDynamic.getLayer(lname);
+        if (layer && layer->type == "Col2Im")
+        {
+            foundDynamicLayer = true;
+            EXPECT_TRUE(layer->dynamicOutputShapes());
+        }
+    }
+    EXPECT_TRUE(foundDynamicLayer);
+
+    inShapes.clear();
+    outShapes.clear();
+    netDynamic.getLayerShapes(std::vector<MatShape>{}, std::vector<int>{}, 0, inShapes, outShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)1);
+    EXPECT_TRUE(outShapes[0].empty());
+}
+
+TEST(Test_Col2Im, Spatial4DWithAttributes)
+{
+    Net net = readNet(findDataFile("dnn/onnx/models/col2im_spatial_4d.onnx"));
+    ASSERT_FALSE(net.empty());
+
+    Mat data(std::vector<int>{1, 16, 1}, CV_32F);
+    for (int i = 0; i < 16; ++i)
+        data.at<float>(0, i, 0) = (float)(i + 1);
+
+    net.setInput(data, "data");
+    Mat out = net.forward();
+    ASSERT_EQ(out.dims, 6);
+    EXPECT_EQ(out.size[0], 1);
+    EXPECT_EQ(out.size[1], 1);
+    EXPECT_EQ(out.size[2], 2);
+    EXPECT_EQ(out.size[3], 2);
+    EXPECT_EQ(out.size[4], 2);
+    EXPECT_EQ(out.size[5], 2);
+
+    ASSERT_EQ(out.type(), CV_32F);
+    ASSERT_TRUE(out.isContinuous());
+    ASSERT_EQ(out.total(), (size_t)16);
+    const float* out_ptr = out.ptr<float>();
+    for (int i = 0; i < 16; ++i)
+        EXPECT_FLOAT_EQ(out_ptr[i], (float)(i + 1));
+}
+
+TEST(Test_Col2Im, FocusedCoordinateOverflow)
+{
+    // image_shape = [2, 1], block_shape = [2, 1]
+    // dilations = [INT_MAX, 1], pads = [INT_MAX, 0, 1, 0], strides = [1, 1]
+    // data shape = [1, 2, 3]
+    Mat data(std::vector<int>{1, 2, 3}, CV_32F, Scalar(1.0f));
+    Mat image_shape(std::vector<int>{2}, CV_32S);
+    image_shape.at<int32_t>(0) = 2;
+    image_shape.at<int32_t>(1) = 1;
+
+    Mat block_shape(std::vector<int>{2}, CV_32S);
+    block_shape.at<int32_t>(0) = 2;
+    block_shape.at<int32_t>(1) = 1;
+
+    LayerParams lp;
+    lp.type = "Col2Im";
+    lp.name = "test_col2im_coord_overflow";
+
+    const int s[2] = {1, 1};
+    lp.set("strides", DictValue::arrayInt(s, 2));
+
+    const int d[2] = {std::numeric_limits<int>::max(), 1};
+    lp.set("dilations", DictValue::arrayInt(d, 2));
+
+    const int p[4] = {std::numeric_limits<int>::max(), 0, 1, 0};
+    lp.set("pads", DictValue::arrayInt(p, 4));
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs{data, image_shape, block_shape};
+    std::vector<Mat> outputs;
+    EXPECT_NO_THROW(runLayer(layer, inputs, outputs));
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), MatShape({1, 1, 2, 1}));
+    const float* out_ptr = outputs[0].ptr<float>();
+    EXPECT_FLOAT_EQ(out_ptr[0], 1.0f);
+    EXPECT_FLOAT_EQ(out_ptr[1], 1.0f);
+}
+
+TEST(Test_Col2Im, TapRangeBoundaryAndStridedRows)
+{
+    struct CaseCfg
+    {
+        int N;
+        int C;
+        std::vector<int> imageShape;
+        std::vector<int> blockShape;
+        std::vector<int> strides;
+        std::vector<int> dilations;
+        std::vector<int> pads;
+    };
+
+    const CaseCfg cases[] = {
+        {2, 2, {2, 4}, {3, 3}, {1, 1}, {2, 1}, {4, 2, 1, 2}},
+        {2, 2, {3, 4, 5}, {2, 2, 2}, {1, 2, 2}, {1, 1, 2}, {1, 1, 1, 1, 1, 1}}
+    };
+
+    for (size_t caseIdx = 0; caseIdx < sizeof(cases) / sizeof(cases[0]); ++caseIdx)
+    {
+        const CaseCfg& tc = cases[caseIdx];
+        SCOPED_TRACE(cv::format("case_%zu", caseIdx));
+
+        const int D = (int)tc.imageShape.size();
+        int blockProd = 1;
+        for (int b : tc.blockShape)
+            blockProd *= b;
+
+        std::vector<int> outSpatial(D);
+        int L = 1;
+        size_t spatialSize = 1;
+        for (int d = 0; d < D; ++d)
+        {
+            int dimPadded = tc.imageShape[d] + tc.pads[d] + tc.pads[d + D];
+            int effKernel = (tc.blockShape[d] - 1) * tc.dilations[d] + 1;
+            outSpatial[d] = (dimPadded - effKernel) / tc.strides[d] + 1;
+            L *= outSpatial[d];
+            spatialSize *= (size_t)tc.imageShape[d];
+        }
+
+        Mat data(std::vector<int>{tc.N, tc.C * blockProd, L}, CV_32F);
+        float* dataPtr = data.ptr<float>();
+        for (size_t i = 0; i < data.total(); ++i)
+            dataPtr[i] = 0.25f * (float)((i % 29) + 1);
+
+        Mat image_shape(std::vector<int>{D}, CV_32S);
+        Mat block_shape(std::vector<int>{D}, CV_32S);
+        for (int d = 0; d < D; ++d)
+        {
+            image_shape.at<int32_t>(d) = tc.imageShape[d];
+            block_shape.at<int32_t>(d) = tc.blockShape[d];
+        }
+
+        LayerParams lp;
+        lp.type = "Col2Im";
+        lp.name = cv::format("test_col2im_tap_range_%zu", caseIdx);
+        lp.set("strides", DictValue::arrayInt(tc.strides.data(), D));
+        lp.set("dilations", DictValue::arrayInt(tc.dilations.data(), D));
+        lp.set("pads", DictValue::arrayInt(tc.pads.data(), 2 * D));
+
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs{data, image_shape, block_shape};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+
+        std::vector<int> refShape = {tc.N, tc.C};
+        refShape.insert(refShape.end(), tc.imageShape.begin(), tc.imageShape.end());
+        ASSERT_EQ(shape(outputs[0]), MatShape(refShape));
+
+        Mat ref(refShape, CV_32F, Scalar(0.0f));
+        std::vector<size_t> blockSteps(D, 1), outSteps(D, 1), imgSteps(D, 1);
+        for (int d = D - 2; d >= 0; --d)
+        {
+            blockSteps[d] = blockSteps[d + 1] * (size_t)tc.blockShape[d + 1];
+            outSteps[d] = outSteps[d + 1] * (size_t)outSpatial[d + 1];
+            imgSteps[d] = imgSteps[d + 1] * (size_t)tc.imageShape[d + 1];
+        }
+
+        float* refPtr = ref.ptr<float>();
+        for (int n = 0; n < tc.N; ++n)
+        {
+            for (int c = 0; c < tc.C; ++c)
+            {
+                size_t nc = (size_t)n * (size_t)tc.C + (size_t)c;
+                const float* srcNc = dataPtr + nc * (size_t)blockProd * (size_t)L;
+                float* dstNc = refPtr + nc * spatialSize;
+
+                for (int k = 0; k < blockProd; ++k)
+                {
+                    for (int l = 0; l < L; ++l)
+                    {
+                        size_t dstOff = 0;
+                        bool inBounds = true;
+                        for (int d = 0; d < D; ++d)
+                        {
+                            int k_d = static_cast<int>(((size_t)k / blockSteps[d]) % (size_t)tc.blockShape[d]);
+                            int l_d = static_cast<int>(((size_t)l / outSteps[d]) % (size_t)outSpatial[d]);
+                            int pos = l_d * tc.strides[d] + k_d * tc.dilations[d] - tc.pads[d];
+                            if (pos < 0 || pos >= tc.imageShape[d])
+                            {
+                                inBounds = false;
+                                break;
+                            }
+                            dstOff += (size_t)pos * imgSteps[d];
+                        }
+                        if (inBounds)
+                            dstNc[dstOff] += srcNc[(size_t)k * (size_t)L + (size_t)l];
+                    }
+                }
+            }
+        }
+
+        normAssert(ref, outputs[0], cv::format("tap_range_case_%zu", caseIdx).c_str());
+    }
+}
+
+static void testReduceUnsigned(int depth, const std::string& op, const std::vector<int>& axes,
+                               const Mat& input, const Mat& expectedRef)
+{
+    LayerParams lp;
+    lp.type = "Reduce2";
+    lp.name = "testReduce";
+    lp.set("reduce", op);
+    lp.set("keepdims", true);
+    if (!axes.empty())
+        lp.set("axes", DictValue::arrayInt(axes.data(), (int)axes.size()));
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Reduce2", lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs(1, input);
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(depth, outputs[0].depth());
+    EXPECT_EQ(shape(expectedRef), shape(outputs[0]));
+
+    Mat ref64, out64;
+    expectedRef.convertTo(ref64, CV_64F);
+    outputs[0].convertTo(out64, CV_64F);
+    EXPECT_EQ(0, cvtest::norm(ref64, out64, NORM_INF));
+}
+
+typedef testing::TestWithParam<MatDepth> Layer_Test_Reduce_Unsigned;
+
+TEST_P(Layer_Test_Reduce_Unsigned, MaxMinSum)
+{
+    const int depth = GetParam();
+
+    // Values > 2^31 verify unsigned comparison logic (not treated as negative int32)
+    const double inVals[2][3] = {
+        {1000000000.0, 3000000000.0, 2000000000.0},
+        {4000000000.0,  500000000.0, 2500000000.0}
+    };
+    Mat input(2, 3, CV_64F, (void*)inVals);
+    input.convertTo(input, depth);
+
+    // Max along axis 0: [4000000000, 3000000000, 2500000000]
+    {
+        const double refVals[1][3] = {
+            {4000000000.0, 3000000000.0, 2500000000.0}
+        };
+        Mat ref(1, 3, CV_64F, (void*)refVals);
+        ref.convertTo(ref, depth);
+        testReduceUnsigned(depth, "MAX", {0}, input, ref);
+    }
+
+    // Min along axis 1: [[1000000000], [500000000]]
+    {
+        const double refVals[2][1] = {
+            {1000000000.0},
+            { 500000000.0}
+        };
+        Mat ref(2, 1, CV_64F, (void*)refVals);
+        ref.convertTo(ref, depth);
+        testReduceUnsigned(depth, "MIN", {1}, input, ref);
+    }
+
+    // Sum along axis 0: [5000000000, 3500000000, 4500000000]
+    if (depth == CV_64U)
+    {
+        const double refVals[1][3] = {
+            {5000000000.0, 3500000000.0, 4500000000.0}
+        };
+        Mat ref(1, 3, CV_64F, (void*)refVals);
+        ref.convertTo(ref, depth);
+        testReduceUnsigned(depth, "SUM", {0}, input, ref);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Reduce_Unsigned, Values(
+    CV_32U,
+    CV_64U
+));
+
+TEST(Layer_Test_IsInf, NoDetection)
+{
+    LayerParams lp;
+    lp.type = "IsInf";
+    lp.name = "testIsInf";
+    lp.set("detect_positive", 0);
+    lp.set("detect_negative", 0);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("IsInf", lp);
+
+    const float inf = std::numeric_limits<float>::infinity();
+    float data[] = {1.f, inf, -inf, 0.f};
+    Mat input(1, 4, CV_32F, data);
+    std::vector<Mat> inputs = {input}, outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    for (int i = 0; i < 4; i++)
+        EXPECT_EQ(outputs[0].ptr<uchar>()[i], 0) << "index " << i;
+}
+
+TEST(Test_TensorScatter, DefaultWriteIndices)
+{
+    const int shape_past[] = {2, 3, 4};
+    const int shape_update[] = {2, 1, 4};
+    Mat past(3, shape_past, CV_32F);
+    Mat update(3, shape_update, CV_32F);
+    randu(past, -1.f, 1.f);
+    randu(update, 10.f, 20.f);
+
+    LayerParams lp;
+    lp.type = "TensorScatter";
+    lp.name = "test_ts_default_indices";
+    lp.set("axis", 1);
+    lp.set("mode", "linear");
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {past, update};
+    std::vector<Mat> outputs(1, Mat(3, shape_past, CV_32F));
+    std::vector<Mat> internals;
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+
+    for (int b = 0; b < 2; ++b)
+    {
+        for (int k = 0; k < 4; ++k)
+        {
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(b, 0, k), update.at<float>(b, 0, k));
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(b, 1, k), past.at<float>(b, 1, k));
+            EXPECT_FLOAT_EQ(outputs[0].at<float>(b, 2, k), past.at<float>(b, 2, k));
+        }
+    }
+}
+
+TEST(Test_TensorScatter, CircularWrapAround)
+{
+    const int shape_past[] = {1, 3, 2};
+    const int shape_update[] = {1, 2, 2};
+    Mat past(3, shape_past, CV_32F);
+    Mat update(3, shape_update, CV_32F);
+    randu(past, 0.f, 5.f);
+    randu(update, 100.f, 200.f);
+
+    int32_t indices_data[] = {2};
+    Mat indices(1, 1, CV_32S, indices_data);
+
+    LayerParams lp;
+    lp.type = "TensorScatter";
+    lp.name = "test_ts_circular";
+    lp.set("axis", 1);
+    lp.set("mode", "circular");
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {past, update, indices};
+    std::vector<Mat> outputs(1, Mat(3, shape_past, CV_32F));
+    std::vector<Mat> internals;
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+
+    for (int k = 0; k < 2; ++k)
+    {
+        EXPECT_FLOAT_EQ(outputs[0].at<float>(0, 2, k), update.at<float>(0, 0, k));
+        EXPECT_FLOAT_EQ(outputs[0].at<float>(0, 0, k), update.at<float>(0, 1, k));
+        EXPECT_FLOAT_EQ(outputs[0].at<float>(0, 1, k), past.at<float>(0, 1, k));
+    }
+
+    {
+        const int shape_past_multi[] = {1, 5, 2};
+        const int shape_update_multi[] = {1, 4, 2};
+        Mat past_multi(3, shape_past_multi, CV_32F);
+        Mat update_multi(3, shape_update_multi, CV_32F);
+        randu(past_multi, 0.f, 5.f);
+        randu(update_multi, 100.f, 200.f);
+
+        int32_t idx_multi_data[] = {3};
+        Mat idx_multi(1, 1, CV_32S, idx_multi_data);
+        std::vector<Mat> multi_inputs = {past_multi, update_multi, idx_multi};
+        std::vector<Mat> multi_outputs;
+        runLayer(layer, multi_inputs, multi_outputs);
+
+        for (int k = 0; k < 2; ++k)
+        {
+            EXPECT_FLOAT_EQ(multi_outputs[0].at<float>(0, 3, k), update_multi.at<float>(0, 0, k));
+            EXPECT_FLOAT_EQ(multi_outputs[0].at<float>(0, 4, k), update_multi.at<float>(0, 1, k));
+            EXPECT_FLOAT_EQ(multi_outputs[0].at<float>(0, 0, k), update_multi.at<float>(0, 2, k));
+            EXPECT_FLOAT_EQ(multi_outputs[0].at<float>(0, 1, k), update_multi.at<float>(0, 3, k));
+            EXPECT_FLOAT_EQ(multi_outputs[0].at<float>(0, 2, k), past_multi.at<float>(0, 2, k));
+        }
+    }
+}
+
+
+TEST(Test_TensorScatter, Int64MaxWriteIndexLinear)
+{
+    const int shape_past[] = {1, 4, 2};
+    const int shape_update[] = {1, 1, 2};
+    Mat past(3, shape_past, CV_32F);
+    Mat update(3, shape_update, CV_32F);
+    randu(past, 0.f, 1.f);
+    randu(update, 10.f, 20.f);
+
+    int64_t indices_data[] = {std::numeric_limits<int64_t>::max()};
+    Mat indices(1, 1, CV_64S, indices_data);
+
+    LayerParams lp;
+    lp.type = "TensorScatter";
+    lp.name = "test_ts_int64_max";
+    lp.set("axis", 1);
+    lp.set("mode", "linear");
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {past, update, indices};
+    std::vector<Mat> outputs(1, Mat(3, shape_past, CV_32F));
+    std::vector<Mat> internals;
+    layer->finalize(inputs, outputs);
+    EXPECT_THROW(layer->forward(inputs, outputs, internals), cv::Exception);
+}
+
+TEST(Test_TensorScatter, ZeroWorkDomain)
+{
+    LayerParams lp;
+    lp.type = "TensorScatter";
+    lp.name = "test_ts_zero_work";
+    lp.set("axis", 2);
+    lp.set("mode", "linear");
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // Case 1: Empty intermediate dimension (past=[1, 0, 4], update=[1, 0, 1], axis=2)
+    {
+        const int shape_past[] = {1, 0, 4};
+        const int shape_update[] = {1, 0, 1};
+        Mat past(3, shape_past, CV_32F);
+        Mat update(3, shape_update, CV_32F);
+        std::vector<Mat> inputs = {past, update};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        ASSERT_EQ(shape(outputs[0]), MatShape({1, 0, 4}));
+    }
+
+    // Case 2: Zero-batch tensor (past=[0, 2, 4], update=[0, 2, 1], axis=2)
+    {
+        const int shape_past[] = {0, 2, 4};
+        const int shape_update[] = {0, 2, 1};
+        Mat past(3, shape_past, CV_32F);
+        Mat update(3, shape_update, CV_32F);
+        std::vector<Mat> inputs = {past, update};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        ASSERT_EQ(shape(outputs[0]), MatShape({0, 2, 4}));
+    }
+
+    // Case 3: Zero sequence length (past=[2, 3, 4], update=[2, 0, 4], axis=1) preserves past_cache
+    {
+        LayerParams lp_seq0;
+        lp_seq0.type = "TensorScatter";
+        lp_seq0.name = "test_ts_zero_seq";
+        lp_seq0.set("axis", 1);
+        lp_seq0.set("mode", "linear");
+        Ptr<Layer> layer_seq0 = LayerFactory::createLayerInstance(lp_seq0.type, lp_seq0);
+        ASSERT_TRUE(layer_seq0);
+
+        const int shape_past[] = {2, 3, 4};
+        const int shape_update[] = {2, 0, 4};
+        Mat past(3, shape_past, CV_32F);
+        Mat update(3, shape_update, CV_32F);
+        randu(past, -5.f, 5.f);
+        std::vector<Mat> inputs = {past, update};
+        std::vector<Mat> outputs;
+        runLayer(layer_seq0, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        normAssert(past, outputs[0]);
+    }
+}
+
+
+TEST(Test_TensorScatter, ChunkedWorkDomain)
+{
+    const int shape_past[] = {4, 8, 16};
+    const int shape_update[] = {4, 2, 16};
+    Mat past(3, shape_past, CV_32F);
+    Mat update(3, shape_update, CV_32F);
+    randu(past, -1.f, 1.f);
+    randu(update, 10.f, 20.f);
+
+    int32_t indices_data[] = {1, 3, 0, 6};
+    Mat indices(1, 4, CV_32S, indices_data);
+
+    LayerParams lp;
+    lp.type = "TensorScatter";
+    lp.name = "test_ts_chunked";
+    lp.set("axis", 1);
+    lp.set("mode", "linear");
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {past, update, indices};
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), shape(past));
+
+    for (int b = 0; b < 4; ++b)
+    {
+        int write_offset = indices_data[b];
+        for (int s = 0; s < 8; ++s)
+        {
+            for (int k = 0; k < 16; ++k)
+            {
+                float expected = (s >= write_offset && s < write_offset + 2)
+                                     ? update.at<float>(b, s - write_offset, k)
+                                     : past.at<float>(b, s, k);
+                EXPECT_FLOAT_EQ(outputs[0].at<float>(b, s, k), expected);
+            }
+        }
+    }
+}
+
+TEST(Test_TensorScatter, FullOverwriteAndInplace)
+{
+    // Full overwrite (seq_len == max_seq_len) in linear mode (default write_indices)
+    {
+        const int shape_past[] = {2, 4, 3};
+        Mat past(3, shape_past, CV_32F);
+        Mat update(3, shape_past, CV_32F);
+        randu(past, -1.f, 1.f);
+        randu(update, 10.f, 20.f);
+
+        LayerParams lp;
+        lp.type = "TensorScatter";
+        lp.name = "test_ts_full_linear";
+        lp.set("axis", 1);
+        lp.set("mode", "linear");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs = {past, update};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        normAssert(update, outputs[0]);
+    }
+
+    // Full overwrite (seq_len == max_seq_len) in circular mode
+    {
+        const int shape_past[] = {1, 4, 3};
+        Mat past(3, shape_past, CV_32F);
+        Mat update(3, shape_past, CV_32F);
+        randu(past, -1.f, 1.f);
+        randu(update, 10.f, 20.f);
+
+        int32_t idx_val[] = {2};
+        Mat indices(1, 1, CV_32S, idx_val);
+
+        LayerParams lp;
+        lp.type = "TensorScatter";
+        lp.name = "test_ts_full_circular";
+        lp.set("axis", 1);
+        lp.set("mode", "circular");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs = {past, update, indices};
+        std::vector<Mat> outputs;
+        runLayer(layer, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+
+        for (int s = 0; s < 4; ++s)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                EXPECT_FLOAT_EQ(outputs[0].at<float>(0, (2 + s) % 4, k), update.at<float>(0, s, k));
+            }
+        }
+    }
+
+    // In-place aliased output buffer (past_cache and outputs[0] share data pointer)
+    {
+        const int shape_past[] = {1, 5, 2};
+        const int shape_update[] = {1, 2, 2};
+        Mat buf(3, shape_past, CV_32F);
+        randu(buf, -2.f, 2.f);
+        Mat orig = buf.clone();
+        Mat update(3, shape_update, CV_32F);
+        randu(update, 50.f, 60.f);
+
+        int32_t idx_val[] = {4};
+        Mat indices(1, 1, CV_32S, idx_val);
+
+        LayerParams lp;
+        lp.type = "TensorScatter";
+        lp.name = "test_ts_inplace";
+        lp.set("axis", 1);
+        lp.set("mode", "circular");
+        Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+        ASSERT_TRUE(layer);
+
+        std::vector<Mat> inputs = {buf, update, indices};
+        std::vector<Mat> outputs = {buf};
+        std::vector<Mat> internals;
+        layer->finalize(inputs, outputs);
+        layer->forward(inputs, outputs, internals);
+
+        for (int k = 0; k < 2; ++k)
+        {
+            EXPECT_FLOAT_EQ(buf.at<float>(0, 4, k), update.at<float>(0, 0, k));
+            EXPECT_FLOAT_EQ(buf.at<float>(0, 0, k), update.at<float>(0, 1, k));
+            EXPECT_FLOAT_EQ(buf.at<float>(0, 1, k), orig.at<float>(0, 1, k));
+            EXPECT_FLOAT_EQ(buf.at<float>(0, 2, k), orig.at<float>(0, 2, k));
+            EXPECT_FLOAT_EQ(buf.at<float>(0, 3, k), orig.at<float>(0, 3, k));
+        }
+    }
+}
+
+TEST(Test_TensorScatter, InplaceNewEngineGraph)
+{
+    const std::string model = findDataFile("dnn/onnx/models/tensorscatter_inplace.onnx");
+    Net net = readNetFromONNX(model, ENGINE_OPENCV);
+    ASSERT_FALSE(net.empty());
+    ASSERT_TRUE(net.getMainGraph());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+
+    const int shape_past[] = {1, 5, 2};
+    const int shape_update[] = {1, 2, 2};
+    Mat past(3, shape_past, CV_32F);
+    Mat update(3, shape_update, CV_32F);
+    randu(past, 1.f, 5.f);
+    randu(update, 10.f, 20.f);
+    int64_t idx_val[] = {4};
+    Mat indices(1, 1, CV_64S, idx_val);
+
+    net.setInput(past, "past");
+    net.setInput(update, "update");
+    net.setInput(indices, "indices");
+    Mat out = net.forward();
+
+    ASSERT_EQ(shape(out), MatShape({1, 5, 2}));
+    for (int k = 0; k < 2; ++k)
+    {
+        EXPECT_FLOAT_EQ(out.at<float>(0, 4, k), update.at<float>(0, 0, k));
+        EXPECT_FLOAT_EQ(out.at<float>(0, 0, k), update.at<float>(0, 1, k));
+        EXPECT_FLOAT_EQ(out.at<float>(0, 1, k), past.at<float>(0, 1, k));
+        EXPECT_FLOAT_EQ(out.at<float>(0, 2, k), past.at<float>(0, 2, k));
+        EXPECT_FLOAT_EQ(out.at<float>(0, 3, k), past.at<float>(0, 3, k));
+    }
+
+    auto extractBufId = [](const String& dumpStr, const String& argName) -> String {
+        String key = "\"" + argName + "\"";
+        size_t pos = dumpStr.find(key);
+        if (pos == String::npos) return String();
+        size_t bufPos = dumpStr.find("(buf #", pos);
+        size_t endPos = dumpStr.find(")", bufPos);
+        if (bufPos == String::npos || endPos == String::npos) return String();
+        return dumpStr.substr(bufPos, endPos - bufPos + 1);
+    };
+
+    String dumpStr = net.dump();
+    String pastBuf = extractBufId(dumpStr, "past_tmp");
+    String outBuf = extractBufId(dumpStr, "scattered");
+    ASSERT_FALSE(pastBuf.empty());
+    EXPECT_EQ(pastBuf, outBuf);
+}
+
+TEST(Layer_Test_Hardmax_Axis, coercedTail)
+{
+    LayerParams lp;
+    lp.set("axis", 1);
+    lp.set("coerced_2d", true);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance("Hardmax", lp);
+    ASSERT_TRUE(layer);
+    int dims[] = {2, 2, 3};
+    float data[] = {0, 9, 1, 2, 3, 4, 5, 0, 1, 2, 8, 3};
+    float expected[] = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+    std::vector<Mat> inputs{Mat(3, dims, CV_32F, data)}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, dims, CV_32F, expected), NORM_INF));
+}
+
+TEST(Layer_Test_Hardmax_Axis, keepsNegativeAxisAcrossRanks)
+{
+    LayerParams lp;
+    lp.type = "Hardmax";
+    lp.name = "test_hardmax";
+    lp.set("axis", -1);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    // The largest value in each group of 3 is at index 1 and index 0
+    float data[] = {0, 5, 1,
+                    9, 0, 0};
+    float expected[] = {0, 1, 0,
+                        1, 0, 0};
+
+    // First run: 2D input [2, 3], so axis -1 is index 1
+    std::vector<Mat> inputs{Mat(2, 3, CV_32F, data).clone()}, outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(2, 3, CV_32F, expected), NORM_INF));
+
+    // Second run on the same layer: 3D input [1, 2, 3], so axis -1 must now be index 2
+    int sz[] = {1, 2, 3};
+    inputs = {Mat(3, sz, CV_32F, data).clone()};
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, sz, CV_32F, expected), NORM_INF));
+}
+
+TEST(Layer_Test_Gather2, Int64IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "Gather2";
+    lp.name = "test_gather2";
+    lp.set("axis", 0);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {10.f, 20.f, 30.f, 40.f, 50.f, 60.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, 0, -1, 1};
+        int64_t idx64Vals[] = {-3, 0, -1, 1};
+        float expectedVals[] = {10.f, 20.f, 10.f, 20.f, 50.f, 60.f, 30.f, 40.f};
+        Mat expected(4, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(1, 4, CV_32S, idx32Vals)
+                                          : Mat(1, 4, CV_64S, idx64Vals);
+            int idxShape[] = {4};
+            idx = idx.reshape(1, 1, idxShape);
+            std::vector<Mat> inputs = {data, idx}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    // Out-of-range int64 indices, including values that wrap to 0 or -1 when truncated to int32
+    const int64_t oob64[] = {
+        3,
+        -4,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_64S);
+        idx.at<int64_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-range int32 indices
+    for (int32_t badIdx : {3, -4, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        int idxShape[] = {1};
+        Mat idx(1, idxShape, CV_32S);
+        idx.at<int32_t>(0) = badIdx;
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Multi-slice gather along axis=1 (verifies outer slices and negative indices)
+    {
+        LayerParams lp1;
+        lp1.type = "Gather2";
+        lp1.name = "test_gather2_axis1";
+        lp1.set("axis", 1);
+        Ptr<Layer> layer1 = LayerFactory::createLayerInstance(lp1.type, lp1);
+        ASSERT_TRUE(layer1);
+
+        int idxShape[] = {2};
+        int64_t idxVals[] = {-1, 0};
+        Mat idx(1, idxShape, CV_64S, idxVals);
+        float expectedVals[] = {20.f, 10.f, 40.f, 30.f, 60.f, 50.f};
+        std::vector<Mat> inputs = {data, idx}, outputs;
+        runLayer(layer1, inputs, outputs);
+        ASSERT_EQ(outputs.size(), (size_t)1);
+        EXPECT_EQ(0, cvtest::norm(outputs[0], Mat(3, 2, CV_32F, expectedVals), NORM_INF));
+    }
+}
+
+TEST(Layer_Test_LayerNorm2, OptionalMeanAndInvStdDevOutputs)
+{
+    // Input [2, 2, 4] with power-of-two normalization size (exact in float32 and float64):
+    // slice (0,0): [1, 2, 3, 4] -> mean = 2.5, var = 1.25
+    // slice (0,1): [2, 4, 6, 8] -> mean = 5.0, var = 5.0
+    // slice (1,0): [-3, -1, 1, 3] -> mean = 0.0, var = 5.0
+    // slice (1,1): [4, 4, 4, 4] -> mean = 4.0, var = 0.0
+    const int xDims[] = {2, 2, 4};
+    const int meanDims[] = {2, 2, 1};
+    const double xVals[] = {
+        1, 2, 3, 4,
+        2, 4, 6, 8,
+        -3, -1, 1, 3,
+        4, 4, 4, 4
+    };
+    const double scaleVals[] = {2.0, 0.5, 1.0, 1.5};
+    const double biasVals[] = {0.5, -1.0, 2.0, -0.25};
+    const float eps = 1e-5f;
+
+    const double refMean[] = {2.5, 5.0, 0.0, 4.0};
+    const double refVar[] = {1.25, 5.0, 5.0, 0.0};
+    double refInvStd[4];
+    double refYWithBias[16], refYNoBias[16];
+    for (int i = 0; i < 4; ++i)
+    {
+        refInvStd[i] = 1.0 / std::sqrt(refVar[i] + (double)eps);
+        for (int j = 0; j < 4; ++j)
+        {
+            double normVal = (xVals[i * 4 + j] - refMean[i]) * refInvStd[i] * scaleVals[j];
+            refYNoBias[i * 4 + j] = normVal;
+            refYWithBias[i * 4 + j] = normVal + biasVals[j];
+        }
+    }
+
+    auto makeMat = [](int dims, const int* sz, const double* vals, int type) {
+        Mat m64(dims, sz, CV_64F);
+        std::memcpy(m64.ptr<double>(), vals, m64.total() * sizeof(double));
+        if (type == CV_64F)
+            return m64;
+        Mat m32;
+        m64.convertTo(m32, CV_32F);
+        return m32;
+    };
+
+    for (int type : {CV_32F, CV_64F})
+    {
+        const double tol = (type == CV_64F) ? 1e-10 : 1e-5;
+        Mat x = makeMat(3, xDims, xVals, type);
+        Mat scale = makeMat(1, &xDims[2], scaleVals, type);
+        Mat bias = makeMat(1, &xDims[2], biasVals, type);
+        Mat expectedMean = makeMat(3, meanDims, refMean, type);
+        Mat expectedInvStd = makeMat(3, meanDims, refInvStd, type);
+
+        for (bool withBias : {false, true})
+        {
+            Mat expectedY = makeMat(3, xDims, withBias ? refYWithBias : refYNoBias, type);
+
+            for (int noutputs : {1, 2, 3})
+            {
+                SCOPED_TRACE(cv::format("type=%d withBias=%d noutputs=%d", type, (int)withBias, noutputs));
+                LayerParams lp;
+                lp.type = "LayerNormalization2";
+                lp.name = "test_layernorm2";
+                lp.set("axis", -1);
+                lp.set("epsilon", eps);
+                lp.blobs.push_back(scale);
+                if (withBias)
+                    lp.blobs.push_back(bias);
+
+                Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+                ASSERT_TRUE(layer);
+
+                std::vector<Mat> inputs = {x};
+                std::vector<MatShape> inpShapes = {shape(x)}, outShapes, intShapes;
+                std::vector<cv::dnn::MatType> inpTypes = {cv::dnn::MatType(type)}, outTypes, intTypes;
+                layer->getMemoryShapes(inpShapes, noutputs, outShapes, intShapes);
+                ASSERT_EQ(outShapes.size(), (size_t)noutputs);
+                layer->getTypes(inpTypes, noutputs, (int)intShapes.size(), outTypes, intTypes);
+
+                std::vector<Mat> outputs(noutputs), internals(intShapes.size());
+                for (int i = 0; i < noutputs; ++i)
+                {
+                    outputs[i].create(outShapes[i], outTypes[i]);
+                    outputs[i].setTo(Scalar(-999.0));
+                }
+                layer->finalize(inputs, outputs);
+                layer->forward(inputs, outputs, internals);
+
+                EXPECT_LE(cvtest::norm(outputs[0], expectedY, NORM_INF), tol);
+                if (noutputs >= 2)
+                {
+                    EXPECT_LE(cvtest::norm(outputs[1], expectedMean, NORM_INF), tol);
+                }
+                if (noutputs >= 3)
+                {
+                    EXPECT_LE(cvtest::norm(outputs[2], expectedInvStd, NORM_INF), tol);
+                }
+            }
+        }
+    }
+}
+
+TEST(Layer_Test_ScatterND, IndexBoundsCheck)
+{
+    LayerParams lp;
+    lp.type = "ScatterND";
+    lp.name = "test_scatternd_bounds";
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    float dataVals[] = {1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
+    Mat data(3, 2, CV_32F, dataVals);
+
+    // Valid positive and negative indices for both CV_32S and CV_64S
+    {
+        int32_t idx32Vals[] = {-3, -1};
+        int64_t idx64Vals[] = {-3, -1};
+        float updVals[] = {10.f, 20.f, 50.f, 60.f};
+        float expectedVals[] = {10.f, 20.f, 3.f, 4.f, 50.f, 60.f};
+        Mat updates(2, 2, CV_32F, updVals);
+        Mat expected(3, 2, CV_32F, expectedVals);
+
+        for (int idxType : {CV_32S, CV_64S})
+        {
+            SCOPED_TRACE(cv::format("valid idxType=%d", idxType));
+            Mat idx = (idxType == CV_32S) ? Mat(2, 1, CV_32S, idx32Vals)
+                                          : Mat(2, 1, CV_64S, idx64Vals);
+            std::vector<Mat> inputs = {data, idx, updates}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_EQ(0, cvtest::norm(outputs[0], expected, NORM_INF));
+        }
+    }
+
+    float oneUpdVals[] = {99.f, 88.f};
+    Mat oneUpdate(1, 2, CV_32F, oneUpdVals);
+
+    // Out-of-bounds int64 indices (including modulo wrap-around and 32-bit truncation)
+    const int64_t oob64[] = {
+        3,
+        4,
+        -4,
+        -6,
+        (int64_t)1 << 32,
+        ((int64_t)1 << 32) - 1,
+        -((int64_t)1 << 32),
+        std::numeric_limits<int64_t>::max(),
+        std::numeric_limits<int64_t>::min()
+    };
+    for (int64_t badIdx : oob64)
+    {
+        SCOPED_TRACE(cv::format("oob64=%lld", (long long)badIdx));
+        Mat idx(1, 1, CV_64S);
+        idx.at<int64_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int64 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
+
+    // Out-of-bounds int32 indices (including modulo wrap-around)
+    for (int32_t badIdx : {3, 4, -4, -6, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(cv::format("oob32=%d", badIdx));
+        Mat idx(1, 1, CV_32S);
+        idx.at<int32_t>(0, 0) = badIdx;
+        std::vector<Mat> inputs = {data, idx, oneUpdate}, outputs;
+        try
+        {
+            runLayer(layer, inputs, outputs);
+            FAIL() << "Expected StsOutOfRange for int32 index " << badIdx;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_EQ(e.code, Error::StsOutOfRange);
+        }
+    }
 }
 
 }} // namespace

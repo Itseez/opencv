@@ -1269,6 +1269,11 @@ TEST_P(Test_Reduce_Int, random)
     Backend backend = get<0>(backend_target);
     Target target = get<1>(backend_target);
 
+    const bool wideIntType = matType == CV_32U || matType == CV_64U;
+    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && wideIntType)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH); // OpenVINO carries a tensor type for 8-bit, signed 32/64-bit and float depths only
+    if (backend == DNN_BACKEND_CUDA && wideIntType)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CUDA); // The CUDA wrapper carries a tensor type for 8-bit, signed 32/64-bit and float depths only
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && matType == CV_64S)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH); // There is a problem with OpenVINO and custom int64 layers. After model compilation the output tensor type changes from int64 to int32
 
@@ -1276,9 +1281,9 @@ TEST_P(Test_Reduce_Int, random)
     Mat input(inShape, matType);
     if (matType == CV_64S && backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         cv::randu(input, 100000000, 100000100); // Looks like OpenVINO uses int32 internal values for int64 operations
-    else if (matType == CV_64S)
+    else if (matType == CV_64S || matType == CV_64U)
         cv::randu(input, 1000000000000000ll, 1000000000000100ll);
-    else if (matType == CV_32S)
+    else if (matType == CV_32S || matType == CV_32U)
         cv::randu(input, 100000000, 100000100);
     else if (matType == CV_8S)
         cv::randu(input, -25, 25);
@@ -1346,6 +1351,11 @@ TEST_P(Test_Reduce_Int, two_axes)
     Backend backend = get<0>(backend_target);
     Target target = get<1>(backend_target);
 
+    const bool wideIntType = matType == CV_32U || matType == CV_64U;
+    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && wideIntType)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH); // OpenVINO carries a tensor type for 8-bit, signed 32/64-bit and float depths only
+    if (backend == DNN_BACKEND_CUDA && wideIntType)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CUDA); // The CUDA wrapper carries a tensor type for 8-bit, signed 32/64-bit and float depths only
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH && matType == CV_64S)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH); // There is a problem with OpenVINO and custom int64 layers. After model compilation the output tensor type changes from int64 to int32
 
@@ -1353,9 +1363,9 @@ TEST_P(Test_Reduce_Int, two_axes)
     Mat input(inShape, matType);
     if (matType == CV_64S && backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         cv::randu(input, 100000000, 100000100); // Looks like OpenVINO uses int32 internal values for int64 operations
-    else if (matType == CV_64S)
+    else if (matType == CV_64S || matType == CV_64U)
         cv::randu(input, 1000000000000000ll, 1000000000000100ll);
-    else if (matType == CV_32S)
+    else if (matType == CV_32S || matType == CV_32U)
         cv::randu(input, 100000000, 100000100);
     else if (matType == CV_8S)
         cv::randu(input, -15, 15);
@@ -1414,7 +1424,7 @@ TEST_P(Test_Reduce_Int, two_axes)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_Reduce_Int, Combine(
-    testing::Values(CV_8U, CV_8S, CV_32S, CV_64S),
+    testing::Values(CV_8U, CV_8S, CV_32S, CV_64S, CV_32U, CV_64U),
     dnnBackendsAndTargets()
 ));
 
@@ -1501,6 +1511,49 @@ TEST_P(Test_Sign_Int, random)
 
 // Only the OpenCV backend implements the integer kernels.
 INSTANTIATE_TEST_CASE_P(/**/, Test_Sign_Int, Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S),
+    dnnBackendsAndTargets(false, false, true, false, false, false, false, false)
+));
+
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Test_ReLU_Int;
+TEST_P(Test_ReLU_Int, random)
+{
+    int matType = get<0>(GetParam());
+    tuple<Backend, Target> backend_target= get<1>(GetParam());
+    Backend backend = get<0>(backend_target);
+    Target target = get<1>(backend_target);
+
+    std::vector<int> inShape{2, 3, 4, 5};
+    Mat input(inShape, matType);
+    fillRandomSigned(input, matType, backend);
+    setValueAt(input, 0, minValueAt(matType));
+    setValueAt(input, 1, 0);
+
+    Net net;
+    LayerParams lp;
+    lp.type = "ReLU";
+    lp.name = "testLayer";
+    net.addLayerToPrev(lp.name, lp.type, lp);
+
+    net.setInput(input);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+
+    Mat re;
+    re = net.forward();
+    EXPECT_EQ(re.depth(), matType);
+    ASSERT_EQ(re.total(), input.total());
+
+    for (int i = 0; i < (int)input.total(); ++i)
+    {
+        int64_t value = getValueAt(input, i);
+        int64_t expected = value < 0 ? 0 : value;
+        EXPECT_EQ(getValueAt(re, i), expected) << "index " << i;
+    }
+}
+
+// Only the OpenCV backend implements the integer kernels.
+INSTANTIATE_TEST_CASE_P(/**/, Test_ReLU_Int, Combine(
     testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32U, CV_32S, CV_64U, CV_64S),
     dnnBackendsAndTargets(false, false, true, false, false, false, false, false)
 ));
