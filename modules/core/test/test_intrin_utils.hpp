@@ -1519,7 +1519,6 @@ template<typename R> struct TheTest
     TheTest & test_float_floor_ceil()
     {
         typedef typename V_RegTraits<R>::round_reg Ri;
-        typedef typename VTraits<R>::lane_type LaneType;
         // Exact integers and values close to them: floor/ceil must not be emulated
         // by rounding with an offset, which fails e.g. for odd integers >= 257 in float32
         const double values[] = { 257., 259., -257., 1001., 65535., 4194303., 256.75, -256.75,
