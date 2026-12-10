@@ -671,7 +671,7 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             left_win = local_window_size - 1;
 
         Mat structMask;
-        if (left_win >= 0 || right_win >= 0 || (is_causal && ragged) || has_seqlens || has_nonpad_kv) {
+        if (left_win >= 0 || right_win >= 0 || (is_causal && ragged) || (has_seqlens && !is_causal) || has_nonpad_kv) {
             structMask = buildStructuralMask(batch_size, seq_len_q, total_seq_kv, pastLen, validLen,
                                              has_seqlens || has_nonpad_kv, is_causal, left_win, right_win);
         }
