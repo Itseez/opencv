@@ -220,21 +220,33 @@ TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
     ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features2.descriptors.type());
 
     detail::BestOf2NearestMatcher matcher(false, 0.3f, 6, 6);
-    const auto initialRngState = cv::theRNG().state;
+
+    cv::RNG& rng = cv::theRNG();
+
+    struct RestoreRNGState
+    {
+        explicit RestoreRNGState(cv::RNG& rng_) : rng(rng_), state(rng_.state) {}
+        ~RestoreRNGState() { rng.state = state; }
+
+        cv::RNG& rng;
+        uint64 state;
+    } restoreRNGState(rng);
 
     detail::MatchesInfo expected;
+    const uint64 firstRngState = 0x0123456789abcdefULL;
+    rng.state = firstRngState;
     matcher(features1, features2, expected);
+    EXPECT_EQ(firstRngState, rng.state);
     ASSERT_GE(expected.matches.size(), 6u);
     ASSERT_GE(expected.num_inliers, 6);
-    EXPECT_EQ(initialRngState, cv::theRNG().state);
 
-    for (int i = 0; i < 4; ++i)
-    {
-        detail::MatchesInfo actual;
-        matcher(features1, features2, actual);
-        expectSameMatches(expected, actual);
-        EXPECT_EQ(initialRngState, cv::theRNG().state);
-    }
+    detail::MatchesInfo actual;
+    const uint64 secondRngState = 0xfedcba9876543210ULL;
+    rng.state = secondRngState;
+    matcher(features1, features2, actual);
+    EXPECT_EQ(secondRngState, rng.state);
+
+    expectSameMatches(expected, actual);
 
     std::vector<detail::ImageFeatures> features;
     features.push_back(features1);
@@ -243,7 +255,12 @@ TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
     features.push_back(features2);
 
     std::vector<detail::MatchesInfo> pairwiseMatches;
+    const uint64 firstVectorRngState = 0x0f1e2d3c4b5a6978ULL;
+    rng.state = firstVectorRngState;
     matcher(features, pairwiseMatches);
+    ASSERT_EQ(features.size() * features.size(), pairwiseMatches.size());
+    EXPECT_EQ(firstVectorRngState, rng.state);
+
     const detail::MatchesInfo expectedPair = pairwiseMatches[1];
     ASSERT_GE(expectedPair.matches.size(), 6u);
     ASSERT_GE(expectedPair.num_inliers, 6);
@@ -251,13 +268,16 @@ TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
     expectSameMatches(expectedPair, pairwiseMatches[3]);
     expectSameMatches(expectedPair, pairwiseMatches[2 * features.size() + 3]);
 
-    for (int i = 0; i < 4; ++i)
-    {
-        matcher(features, pairwiseMatches);
-        expectSameMatches(expectedPair, pairwiseMatches[1]);
-        expectSameMatches(expectedPair, pairwiseMatches[3]);
-        expectSameMatches(expectedPair, pairwiseMatches[2 * features.size() + 3]);
-    }
+    std::vector<detail::MatchesInfo> actualPairwiseMatches;
+    const uint64 secondVectorRngState = 0x89abcdef01234567ULL;
+    rng.state = secondVectorRngState;
+    matcher(features, actualPairwiseMatches);
+    ASSERT_EQ(features.size() * features.size(), actualPairwiseMatches.size());
+    EXPECT_EQ(secondVectorRngState, rng.state);
+    expectSameMatches(expectedPair, actualPairwiseMatches[1]);
+    expectSameMatches(expectedPair, actualPairwiseMatches[3]);
+    expectSameMatches(expectedPair, actualPairwiseMatches[2 * features.size() + 3]);
+
 }
 
 INSTANTIATE_TEST_CASE_P(DescriptorDepth, BestOf2NearestMatcherDeterministicTest,

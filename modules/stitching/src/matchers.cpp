@@ -72,6 +72,13 @@ struct MatchPairsBody : ParallelLoopBody
     void operator ()(const Range &r) const CV_OVERRIDE
     {
         cv::RNG rng = cv::theRNG(); // save entry rng state
+        struct RestoreRNGState
+        {
+            explicit RestoreRNGState(cv::RNG &rng_) : rng(rng_), state(rng_.state) {}
+            ~RestoreRNGState() { rng.state = state; }
+            cv::RNG &rng;
+            uint64 state;
+        } restoreRNGState(cv::theRNG());
         const int num_images = static_cast<int>(features.size());
         for (int i = r.start; i < r.end; ++i)
         {
