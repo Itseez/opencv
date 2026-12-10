@@ -37,7 +37,7 @@ int ipp_resize_prepare(int src_type, int src_width, int src_height, int dst_widt
 #else // IPP_CALLS_ENFORCED is not defined, results are strictly aligned to OpenCV implementation
 
     const char impl[CV_DEPTH_MAX][4][5] = {      /* N  L  C  S  Z */
-        /* 8U  */ {{0, 0, 1, 0, 1},{0, 0, 0, 0, 0},{0, 0, 1, 0, 1},{0, 0, 1, 0, 1}},
+        /* 8U  */ {{0, 1, 1, 0, 1},{0, 0, 0, 0, 0},{0, 1, 1, 0, 1},{0, 1, 1, 0, 1}},
         /* 8S  */ {{0, 0, 0, 0, 0},{0, 0, 0, 0, 0},{0, 0, 0, 0, 0},{0, 0, 0, 0, 0}},
         /* 16U */ {{0, 1, 1, 0, 1},{0, 0, 0, 0, 0},{0, 1, 1, 0, 1},{0, 1, 1, 0, 1}},
         /* 16S */ {{0, 1, 1, 0, 1},{0, 0, 0, 0, 0},{0, 1, 1, 0, 1},{0, 1, 1, 0, 1}},

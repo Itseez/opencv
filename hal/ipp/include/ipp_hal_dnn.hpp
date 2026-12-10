@@ -9,7 +9,7 @@
 #include <opencv2/core/base.hpp>
 #include "ipp_utils.hpp"
 
-// Older ICV packages (2026.0.0, Mac/ia32 pins) miss some of the required primitives (e.g. ippiCopy_*_C3R_L)
+// Uses IPP functions available since IPP 2026.1
 #if IPP_VERSION_X100 >= 202610
 
 int ipp_hal_blobFromImages(const uchar* const* src_data, const size_t* src_step, int nimages,

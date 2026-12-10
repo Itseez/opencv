@@ -357,7 +357,7 @@ static int ipp_blob_rows(const cv::Mat& img, uchar* dst, int r0, int r1, const i
             cv::Mat dstMat(nrows, width, CV_MAKETYPE(CV_32F, p.channels), dst0, dst_step[1]);
             if (p.depth == CV_8U)
             {
-                // There is no in-place 32F channel swap, so swap the 8U source before the conversion
+                // Swap R and B in the 8U source, before the conversion
                 cv::Mat src8u = rows;
                 if (p.swap)
                 {
@@ -433,6 +433,13 @@ int ipp_hal_blobFromImages(const uchar* const* src_data, const size_t* src_step,
                                cv::Point(offset_x, offset_y), dsize, g))
         return CV_HAL_ERROR_NOT_IMPLEMENTED;
     const bool needResize = g.rsize != cv::Size(width, height);
+
+#if !defined(IPP_CALLS_ENFORCED)
+    // Left to the OpenCV implementation: a single channel NCHW blob with mean or scale, and the LANCZOS4 resize
+    if ((layout == cv::DATA_LAYOUT_NCHW && channels == 1 && needMeanScale) ||
+        (needResize && (interpolation & cv::INTER_MAX) == cv::INTER_LANCZOS4))
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;
+#endif
 
     // All images have the same size and type, so the resize setup is the same for all of them: give up before any
     // work is done if the resize is not supported
