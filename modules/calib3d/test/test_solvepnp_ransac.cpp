@@ -41,6 +41,7 @@
 //M*/
 
 #include "test_precomp.hpp"
+#include "test_solvepnp_utils.hpp"
 #include "opencv2/core/utils/logger.hpp"
 
 namespace opencv_test { namespace {
@@ -2461,29 +2462,9 @@ TEST(Calib3d_SolvePnPRansac, regression_27098)
     std::vector<Point2f> projected;
     projectPoints(objectPoints, rvec, tvec, intrinsics, distCoeffs, projected);
     EXPECT_LE(cvtest::norm(projected, imagePoints, NORM_INF), 1.0);
-static std::vector<Point3d> pnpTestCube(double scale, const Point3d& offset)
-{
-    const double c[12][3] = {
-        {-.5, -.5, -.5}, {.5, -.5, -.5}, {.5, .5, -.5}, {-.5, .5, -.5},
-        {-.5, -.5,  .5}, {.5, -.5,  .5}, {.5, .5,  .5}, {-.5, .5,  .5},
-        {.1, .2, -.3}, {-.2, .1, .25}, {.3, -.15, .05}, {-.35, -.25, -.1}
-    };
-    std::vector<Point3d> pts;
-    for (int i = 0; i < 12; i++)
-        pts.push_back(Point3d(c[i][0]*scale, c[i][1]*scale, c[i][2]*scale) + offset);
-    return pts;
 }
 
-static double rotationDistanceInf(InputArray r1, InputArray r2)
-{
-    Mat R1, R2;
-    cv::Rodrigues(r1, R1);
-    cv::Rodrigues(r2, R2);
-    return cvtest::norm(R1, R2, NORM_INF);
-}
 
-// Finding F: ITERATIVE refinement stopped immediately when the object origin is far away,
-// because the LM stopping test is relative to ||(rvec, tvec)||.
 TEST(Calib3d_SolvePnP, iterative_guess_far_origin)
 {
     const Matx33d K(800, 0, 320, 0, 800, 240, 0, 0, 1);
@@ -2512,6 +2493,25 @@ TEST(Calib3d_SolvePnP, iterative_guess_far_origin)
     EXPECT_LE(rotationDistanceInf(rvec, rGT), 1e-6);
     projectPoints(obj, rvec, tvec, K, noArray(), proj);
     EXPECT_LE(cvtest::norm(proj, img, NORM_L2) / std::sqrt((double)proj.size()), 1e-3);
+}
+
+TEST(Calib3d_SolvePnP, iterative_far_origin_no_guess)
+{
+    const Matx33d K(800, 0, 320, 0, 800, 240, 0, 0, 1);
+    const Point3d offset(3e5, 9e5, 8e5);
+    const std::vector<Point3d> objectPoints = pnpTestCube(20.0, offset);
+    const Vec3d rGT(1.2, -0.4, 0.3);
+    Matx33d R;
+    cv::Rodrigues(rGT, R);
+    const Vec3d tGT = Vec3d(0.5, -0.3, 80.0) - R * Vec3d(offset);
+    std::vector<Point2d> imagePoints, projected;
+    projectPoints(objectPoints, rGT, tGT, K, noArray(), imagePoints);
+
+    Mat rvec, tvec;
+    ASSERT_TRUE(solvePnP(objectPoints, imagePoints, K, noArray(), rvec, tvec, false, SOLVEPNP_ITERATIVE));
+    EXPECT_LE(rotationDistanceInf(rvec, rGT), 1e-6);
+    projectPoints(objectPoints, rvec, tvec, K, noArray(), projected);
+    EXPECT_LE(cvtest::norm(projected, imagePoints, NORM_L2) / std::sqrt((double)projected.size()), 1e-3);
 }
 
 }} // namespace
