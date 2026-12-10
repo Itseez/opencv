@@ -72,10 +72,11 @@ public:
 
         double min, max;
         minMaxLoc(src, &min, &max);
-        float fmin = static_cast<float>(min);
-        float fmax = static_cast<float>(max);
         if(max - min > DBL_EPSILON) {
-            dst = (src - fmin) / (fmax - fmin);
+            // subtract first, so that the darkest pixel becomes exactly 0;
+            // a combined scale and shift can make it slightly negative and pow() turns it into NaN
+            subtract(src, Scalar::all(min), dst);
+            dst.convertTo(dst, CV_32F, 1.0 / (max - min));
         } else {
             src.copyTo(dst);
         }
