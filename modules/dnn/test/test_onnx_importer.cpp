@@ -3886,6 +3886,7 @@ TEST_P(Test_ONNX_layers, FusionWrongConstants)
     testONNXModels("normalize_numerator2_no_fusion");
     testONNXModels("mish_add2_no_fusion");
     testONNXModels("batch_norm_numerator2_no_fusion");
+    testONNXModels("mish_rank4_constant_no_fusion");  // [1,1,1,1] constant broadcasts the output
 }
 
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)

@@ -329,11 +329,8 @@ static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id
 // True if input `input_id` of node `node_id` is a scalar constant equal to `expected`.
 static bool isScalarConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id, float expected)
 {
-    Mat m = extractConstant(net, node_id, input_id);
-    if (m.total() != 1)
-        return false;
-    m.convertTo(m, CV_32F);
-    return m.at<float>(0) == expected;
+    float value;
+    return extractScalar(extractConstant(net, node_id, input_id), value) && value == expected;
 }
 
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
