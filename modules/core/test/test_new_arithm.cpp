@@ -542,4 +542,76 @@ TEST(Core_EW_AddSub, mixed_depth_s64_u64_exact)
     }
 }
 
+TEST(Core_EW_Compile, hal_exp_log_runtime_fallback)
+{
+    struct IPPStateGuard
+    {
+        bool prev;
+        IPPStateGuard() : prev(cv::ipp::useIPP()) {}
+        ~IPPStateGuard() { cv::ipp::setUseIPP(prev); }
+    } guard;
+
+    const TOp ops[] = { OP_EXP, OP_LOG };
+    const int depths[] = { CV_32F, CV_64F };
+    const bool ippSeq[] = { true, false, true };
+
+    for (int oi = 0; oi < 2; ++oi)
+    {
+        const TOp op = ops[oi];
+        for (int di = 0; di < 2; ++di)
+        {
+            const int depth = depths[di];
+            const double tol = (depth == CV_32F) ? 1e-4 : 1e-11;
+
+            // Compile expressions once with IPP enabled, then execute across runtime IPP toggles.
+            cv::ipp::setUseIPP(true);
+
+            TExpr exprMat;
+            int ia = exprMat.addInput(depth);
+            int io = exprMat.addOutput(depth);
+            exprMat.addInsn(op, ia, 0, 0, io);
+            exprMat.compile();
+
+            TExpr exprConst;
+            int ic = exprConst.addConst(depth, Scalar(2.25), 1);
+            int isrc = exprConst.addInput(depth); // shape driver (s0x==0 on ic row kernel)
+            int it = exprConst.addTemp(depth);
+            int ico = exprConst.addOutput(depth);
+            exprConst.addInsn(op, ic, 0, 0, it);
+            exprConst.addInsn(OP_ADD, it, isrc, 0, ico);
+            exprConst.compile();
+
+            Mat src(7, 13, depth);
+            theRNG().fill(src, RNG::UNIFORM, 0.5, 3.0);
+            Mat driver(7, 13, depth, Scalar::all(0.0));
+
+            const double cval = (op == OP_EXP) ? std::exp(2.25) : std::log(2.25);
+
+            for (int pi = 0; pi < 3; ++pi)
+            {
+                cv::ipp::setUseIPP(ippSeq[pi]);
+
+                Mat outMat(src.size(), depth, Scalar::all(-12345.0));
+                exprMat.exec(&src, &outMat);
+
+                Mat outConst(driver.size(), depth, Scalar::all(-12345.0));
+                exprConst.exec(&driver, &outConst);
+
+                for (int r = 0; r < src.rows; ++r)
+                {
+                    for (int c = 0; c < src.cols; ++c)
+                    {
+                        const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                        const double d = (depth == CV_32F) ? (double)outMat.at<float>(r, c) : outMat.at<double>(r, c);
+                        const double dc = (depth == CV_32F) ? (double)outConst.at<float>(r, c) : outConst.at<double>(r, c);
+                        const double ref = (op == OP_EXP) ? std::exp(s) : std::log(s);
+                        EXPECT_LE(std::fabs(d - ref), tol * std::max(1.0, std::fabs(ref)));
+                        EXPECT_LE(std::fabs(dc - cval), tol * std::max(1.0, std::fabs(cval)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 }} // namespace
