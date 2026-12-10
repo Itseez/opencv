@@ -461,8 +461,10 @@ int ipp_hal_blobFromImages(const uchar* const* src_data, const size_t* src_step,
     auto convertImages = [&](const cv::Mat* imgs, int first, int count, double srcBytes,
                              const std::function<bool(int, int, int)>& prepareRows) -> int
     {
-        const int threads = ippiSuggestThreadsNum(dst_width, (size_t)count * dst_height, dstPixelSize,
-                                                  1 + srcBytes / dstPixelSize);
+        // One thread per 256 KB read and written, up to all threads: a thread per L2 size of data leaves most
+        // cores idle on a typical blob. In double: the data of a batch can be over 4 GB.
+        const double opBytes = (double)dst_width * count * dst_height * (dstPixelSize + srcBytes);
+        const int threads = std::max(1, (int)std::min((double)cv::getNumThreads(), opBytes / (256 << 10)));
         int bandRows = threads == 1 && imageBytes <= (size_t)l2cache ? dst_height
                      : std::max(1, std::min(dst_height, (int)((128 << 10) / (dstPixelSize * dst_width))));
         if (threads > 1) // at least one band per thread
