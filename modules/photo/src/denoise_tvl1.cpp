@@ -45,8 +45,20 @@
 
 namespace cv{
 
-    void denoise_TVL1(const std::vector<Mat>& observations,Mat& result, double lambda, int niters){
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("fp-contract=off")
+#elif defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+#endif
 
+    void denoise_TVL1(const std::vector<Mat>& observations,Mat& result, double lambda, int niters){
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+
+        // Keep separate multiply and add operations in both scalar and SIMD paths.
         CV_Assert(observations.size()>0 && niters>0 && lambda>0);
 
         const double L2 = 8.0, tau = 0.02, sigma = 1./(L2*tau), theta = 1.0;
@@ -88,9 +100,9 @@ namespace cv{
                     const v_float64 current = vx_load(x_curr + x);
                     v_float64 px, py;
                     v_load_deinterleave((const double*)(p_curr + x), px, py);
-                    const v_float64 gx = v_fma(v_sub(vx_load(x_curr + x + 1), current), step, px);
-                    const v_float64 gy = v_fma(v_sub(vx_load(x_next + x), current), step, py);
-                    const v_float64 norm = v_sqrt(v_fma(gx, gx, v_mul(gy, gy)));
+                    const v_float64 gx = v_add(v_mul(v_sub(vx_load(x_curr + x + 1), current), step), px);
+                    const v_float64 gy = v_add(v_mul(v_sub(vx_load(x_next + x), current), step), py);
+                    const v_float64 norm = v_sqrt(v_add(v_mul(gx, gx), v_mul(gy, gy)));
                     const v_float64 reciprocal = v_div(one, v_max(norm, one));
                     v_store_interleave((double*)(p_curr + x), v_mul(gx, reciprocal), v_mul(gy, reciprocal));
                 }
@@ -130,10 +142,10 @@ namespace cv{
                     {
                         const v_int32 pixels =
                             v_reinterpret_as_s32(vx_load_expand_q(observed + column));
-                        v_float64 value = v_fma(v_cvt_f64(pixels), scale, vx_load(residual + column));
+                        v_float64 value = v_add(v_mul(v_cvt_f64(pixels), scale), vx_load(residual + column));
                         value = v_add(value, v_mul(step, vx_load(estimate + column)));
                         vx_store(residual + column, v_max(v_min(value, upper), lower));
-                        value = v_fma(v_cvt_f64_high(pixels), scale, vx_load(residual + column + lanes));
+                        value = v_add(v_mul(v_cvt_f64_high(pixels), scale), vx_load(residual + column + lanes));
                         value = v_add(value, v_mul(step, vx_load(estimate + column + lanes)));
                         vx_store(residual + column + lanes, v_max(v_min(value, upper), lower));
                     }
@@ -141,7 +153,7 @@ namespace cv{
                     for (; column < cols; ++column)
                     {
                         // Compute the observation update before adding the scaled estimate.
-                        double value = std::fma(-sigma / 255.0, (double)observed[column], residual[column]);
+                        double value = residual[column] + (-sigma / 255.0) * (double)observed[column];
                         const double scaled = sigma * estimate[column];
                         value = value + scaled;
                         residual[column] = std::max(std::min(value, clambda), -clambda);
@@ -170,7 +182,6 @@ namespace cv{
 #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
                 const int lanes = VTraits<v_float64>::vlanes();
                 const v_float64 step = vx_setall_f64(tau);
-                const v_float64 negativeStep = vx_setall_f64(-tau);
                 const v_float64 extrapolation = vx_setall_f64(theta);
                 // Seed the left neighbor of the first vector block.
                 v_float64 prevPx = vx_setall_f64(p_curr[0].x);
@@ -185,8 +196,8 @@ namespace cv{
                     for (int observation = 0; observation < (int)Rs.size(); ++observation)
                         sum = v_add(sum, vx_load(Rs[observation].ptr<double>(y) + x));
                     const v_float64 current = vx_load(x_curr + x);
-                    v_float64 updated = v_fma(divergence, step, current);
-                    updated = v_fma(sum, negativeStep, updated);
+                    v_float64 updated = v_add(current, v_mul(divergence, step));
+                    updated = v_sub(updated, v_mul(sum, step));
                     vx_store(x_curr + x, v_add(updated, v_mul(extrapolation, v_sub(updated, current))));
                     prevPx = px;
                 }
@@ -208,4 +219,9 @@ namespace cv{
         result.create(X.rows,X.cols,CV_8U);
         X.convertTo(result, CV_8U, 255);
     }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#elif defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(pop)
+#endif
 }
