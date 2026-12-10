@@ -109,6 +109,7 @@ TEST_P(Test_Int8_layers, Convolution1D)
 {
     testLayer("conv1d", "ONNX", 0.00302, 0.00909);
     testLayer("conv1d_bias", "ONNX", 0.00306, 0.00948);
+    testLayer("conv1d_same_pad_dilation", "ONNX", 0.0182, 0.0485);
 
     {
         SCOPED_TRACE("Per-tensor quantize");
@@ -142,6 +143,7 @@ TEST_P(Test_Int8_layers, Convolution2D)
         applyTestTag(CV_TEST_TAG_DNN_SKIP_TIMVX);
     testLayer("layer_convolution", "Caffe", 0.0174, 0.0758, 1, 1, true);
     testLayer("depthwise_conv2d", "TensorFlow", 0.0388, 0.169);
+    testLayer("conv2d_same_pad_dilation", "ONNX", 0.034, 0.1153);
 
     {
         SCOPED_TRACE("Per-tensor quantize");

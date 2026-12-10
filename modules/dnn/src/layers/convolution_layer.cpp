@@ -156,7 +156,7 @@ public:
             inpShape.push_back(inputs[0].size[i]);
             outShape.push_back(outputs[0].size[i]);
         }
-        getConvPoolPaddings(inpShape, kernel_size, strides, padMode, pads_begin, pads_end);
+        getConvPoolPaddings(inpShape, kernel_size, strides, dilations, padMode, pads_begin, pads_end);
         if (pads_begin.size() == 2) {
             pad = Size(pads_begin[1], pads_begin[0]);
         }
@@ -767,16 +767,16 @@ public:
         if (padMode == "SAME")
         {
             for (int i = 0; i < pads_begin.size(); i++) {
-                if (strides[i] <= kernel_size[i])
-                {
-                    int pads_at_i = kernel_size[i] - 1 - (shape_x[i+2] - 1 + strides[i]) % strides[i];
-                    pads_begin[i] = pads_at_i / 2;
-                    // if odd, add extra padding to the end for SAME_UPPER
-                    // or to the beginning for SAME_LOWER. Since here we cannot
-                    // identity SAME_UPPER and SAME_LOWER, extra padding is always
-                    // added to the end.
-                    pads_end[i] = pads_at_i - pads_begin[i];
-                }
+                const int kernel_extent = dilations[i] * (kernel_size[i] - 1) + 1;
+                const int stride = strides[i];
+                const int out = (shape_x[i+2] + stride - 1) / stride;
+                int pads_at_i = std::max((out - 1) * stride + kernel_extent - shape_x[i+2], 0);
+                pads_begin[i] = pads_at_i / 2;
+                // if odd, add extra padding to the end for SAME_UPPER
+                // or to the beginning for SAME_LOWER. Since here we cannot
+                // identity SAME_UPPER and SAME_LOWER, extra padding is always
+                // added to the end.
+                pads_end[i] = pads_at_i - pads_begin[i];
             }
         }
         op->set_attr_pads(ge::Operator::OpListInt(
