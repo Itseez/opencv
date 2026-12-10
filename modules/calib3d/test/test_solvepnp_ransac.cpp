@@ -2479,8 +2479,8 @@ static std::vector<Point3d> pnpTestCube(double scale, const Point3d& offset)
 static double rotationDistanceInf(InputArray r1, InputArray r2)
 {
     Mat R1, R2;
-    Rodrigues(r1, R1);
-    Rodrigues(r2, R2);
+    cv::Rodrigues(r1, R1);
+    cv::Rodrigues(r2, R2);
     return cvtest::norm(R1, R2, NORM_INF);
 }
 
@@ -2508,7 +2508,7 @@ TEST(Calib3d_SolvePnP, sqpnp_units_and_origin)
     const Point3d off(3e5, 9e5, 8e5);
     const std::vector<Point3d> far = pnpTestCube(20.0, off);
     Matx33d R;
-    Rodrigues(rGT, R);
+    cv::Rodrigues(rGT, R);
     const Vec3d t2 = Vec3d(0.5, -0.3, 80.0) - R * Vec3d(off);
     std::vector<Point2d> img2, proj;
     projectPoints(far, rGT, t2, K, noArray(), img2);
