@@ -436,14 +436,14 @@ TEST(Core_EW_AddSub, saturation_s64_u64)
 {
     {
         const int64_t mx = INT64_MAX, mn = INT64_MIN;
-        const int64_t a[]    = { mx, mn, mx, mn, 0,  -1,     mx,     mx, mn, 12345 };
-        const int64_t b[]    = { 1,  -1, mx, mn, mn, mx,     -1,     mn, mx, -54321 };
-        const int64_t rsum[] = { mx, mn, mx, mn, mn, mx - 1, mx - 1, -1, -1, -41976 };
-        const int64_t rdif[] = { mx - 1, mn + 1, 0, 0, mx, mn, mx, mx, mn, 66666 };
-        Mat A(1, 10, CV_64S, (void*)a), B(1, 10, CV_64S, (void*)b), sum, dif;
+        const int64_t a[]    = { mx, mn, mx, mn, 0,  -1,     mx,     mx, mn, 12345,  mx, mn, -12345, 0 };
+        const int64_t b[]    = { 1,  -1, mx, mn, mn, mx,     -1,     mn, mx, -54321, 0,  0,  0,      0 };
+        const int64_t rsum[] = { mx, mn, mx, mn, mn, mx - 1, mx - 1, -1, -1, -41976, mx, mn, -12345, 0 };
+        const int64_t rdif[] = { mx - 1, mn + 1, 0, 0, mx, mn, mx, mx, mn, 66666, mx, mn, -12345, 0 };
+        Mat A(1, 14, CV_64S, (void*)a), B(1, 14, CV_64S, (void*)b), sum, dif;
         cv::add(A, B, sum);
         cv::subtract(A, B, dif);
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i < 14; i++)
         {
             EXPECT_EQ(rsum[i], sum.at<int64_t>(i)) << "add s64 case " << i;
             EXPECT_EQ(rdif[i], dif.at<int64_t>(i)) << "sub s64 case " << i;
