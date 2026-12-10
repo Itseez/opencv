@@ -53,6 +53,33 @@
   ### See also:
   - @ref videoio_overview
   - Tutorials: @ref tutorial_table_of_content_app
+
+  ### Reading audio
+  cv::VideoCapture can also decode audio streams from media files and devices. Audio is currently
+  supported only by the Microsoft Media Foundation (cv::CAP_MSMF) and GStreamer (cv::CAP_GSTREAMER)
+  backends; the FFmpeg backend (cv::CAP_FFMPEG) does not support it and fails to open when audio
+  parameters are passed.
+
+  Audio is enabled with open parameters: cv::CAP_PROP_AUDIO_STREAM selects the audio stream
+  (default -1, i.e. disabled), cv::CAP_PROP_VIDEO_STREAM = -1 reads audio only, and
+  cv::CAP_PROP_AUDIO_DATA_DEPTH and cv::CAP_PROP_AUDIO_SAMPLES_PER_SECOND choose the sample format
+  and rate. After each cv::VideoCapture::grab(), the samples of audio channel `i` are fetched with
+  cv::VideoCapture::retrieve() using index `CAP_PROP_AUDIO_BASE_INDEX + i`:
+
+  @code{.cpp}
+  std::vector<int> params { CAP_PROP_AUDIO_STREAM, 0, CAP_PROP_VIDEO_STREAM, -1,
+                            CAP_PROP_AUDIO_DATA_DEPTH, CV_16S };
+  VideoCapture cap(filename, CAP_MSMF, params);
+  const int base = (int)cap.get(CAP_PROP_AUDIO_BASE_INDEX);
+  const int channels = (int)cap.get(CAP_PROP_AUDIO_TOTAL_CHANNELS);
+  Mat samples;
+  while (cap.grab())
+      for (int i = 0; i < channels; i++)
+          cap.retrieve(samples, base + i);  // 1xN row of samples for channel i
+  @endcode
+
+  See the samples videocapture_audio.cpp, videocapture_audio_combination.cpp and
+  audio_spectrogram.cpp / audio_spectrogram.py.
   @{
     @defgroup videoio_flags_base Flags for video I/O
     @defgroup videoio_flags_others Additional flags for video I/O API backends
