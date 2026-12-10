@@ -191,6 +191,8 @@ public:
     {
         if (backendId == DNN_BACKEND_CUDA)
         {
+            if (type == AVE && !avePoolPaddedArea && padMode == "SAME_LOWER")
+                return false;
             return type == MAX || type == AVE || type == ROI;
         }
 #ifdef HAVE_CANN
