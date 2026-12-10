@@ -188,7 +188,7 @@ TEST(Calib3d_RQDecomp3x3, large_scale)
                     0, 798.9, 251.2,
                     0, 0, 1);
     Matx33d Rtrue;
-    Rodrigues(Vec3d(0.3, -1.1, 0.4), Rtrue);
+    cv::Rodrigues(Vec3d(0.3, -1.1, 0.4), Rtrue);
     for (double scale : {1e7, 1e9, 1e12})
     {
         Matx33d M = scale*(K*Rtrue), R, Q;
