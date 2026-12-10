@@ -2607,21 +2607,24 @@ TEST_P(Test_ONNX_layers, Gemm_activations_repeated_forward)
     testONNXModelsRepeatedForward("gemm_gelu", true);
 }
 
-// the two forms of Gelu differ by up to 5e-4, which only shows without TF32
-TEST_P(Test_ONNX_layers, Gemm_activations_no_TF32)
+// the two forms of Gelu differ by up to 5e-4, which only shows without TF32; the first parameter picks the model
+typedef testing::TestWithParam<tuple<std::string, tuple<Backend, Target> > > Test_ONNX_Gemm_activations;
+TEST_P(Test_ONNX_Gemm_activations, no_TF32)
 {
+    const std::string name = get<0>(GetParam());
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
     if (target != DNN_TARGET_CUDA)
         throw SkipTestException("TF32 is only for FP32 on CUDA");
-    for (const char* name : {"gemm_relu", "gemm_gelu"})
-    {
-        Net net = readNetFromONNX(_tf(format("models/%s.onnx", name), required));
-        net.setPreferableBackend(backend);
-        net.setPreferableTarget(target);
-        net.enableTF32(false);
-        net.setInput(blobFromNPY(_tf(format("data/input_%s.npy", name))));
-        normAssert(blobFromNPY(_tf(format("data/output_%s.npy", name))), net.forward(), name, 1e-5, 1e-4);
-    }
+    Net net = readNetFromONNX(_tf(format("models/%s.onnx", name.c_str())));
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.enableTF32(false);
+    net.setInput(blobFromNPY(_tf(format("data/input_%s.npy", name.c_str()))));
+    normAssert(blobFromNPY(_tf(format("data/output_%s.npy", name.c_str()))), net.forward(), name.c_str(), 1e-5, 1e-4);
 }
+INSTANTIATE_TEST_CASE_P(/**/, Test_ONNX_Gemm_activations, testing::Combine(
+    testing::Values("gemm_relu", "gemm_gelu"), dnnBackendsAndTargets()));
 
 // forwardDouble cv::gemm delegation path.
 TEST_P(Test_ONNX_layers, Gemm_double)
