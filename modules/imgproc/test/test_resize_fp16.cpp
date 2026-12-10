@@ -164,6 +164,30 @@ TEST(Imgproc_ResizeHalf, integerDecimationAndPartialEdges)
             }
 }
 
+TEST(Imgproc_ResizeHalf, integerDecimationWideRows)
+{
+    RNG& rng = theRNG();
+    for (int cn : {1, 2, 3, 4, 5, 9})
+    {
+        Mat storage(129, 197, CV_16FC(cn));
+        Mat src = storage(Rect(1, 1, 193, 127));
+        Mat values(src.size(), CV_32FC(cn)), working;
+        rng.fill(values, RNG::UNIFORM, -100.f, 100.f);
+        values.convertTo(src, CV_16F);
+        src.convertTo(working, CV_32F);
+        for (const Size scale : {Size(2, 2), Size(2, 3), Size(3, 3), Size(4, 4),
+                                 Size(5, 3), Size(10, 10), Size(1, 4), Size(4, 1)})
+        {
+            SCOPED_TRACE(testing::Message() << "C" << cn << " / " << scale);
+            Mat ref32, ref, dst;
+            resize(working, ref32, Size(), 1. / scale.width, 1. / scale.height, INTER_AREA);
+            ref32.convertTo(ref, CV_16F);
+            resize(src, dst, Size(), 1. / scale.width, 1. / scale.height, INTER_AREA);
+            expectHalfReference(dst, ref);
+        }
+    }
+}
+
 TEST(Imgproc_ResizeHalf, subnormalValues)
 {
     Mat src(16, 32, CV_16F);

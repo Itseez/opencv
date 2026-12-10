@@ -61,6 +61,7 @@
 
 #include <iostream>
 #include <array>
+#include <type_traits>
 
 using namespace cv;
 
@@ -2601,25 +2602,86 @@ typedef ResizeAreaFastNoVec<float, float> ResizeAreaFastVec_SIMD_32f;
 
 #endif
 
+typedef void (*HalfAreaRowFunc)(const float*, float*, int, int, int);
+
+static void accumulateHalfAreaRowGeneric(const float* row, float* sum, int width, int scaleX, int cn)
+{
+    for (int x = 0; x < width; x += cn)
+        for (int c = 0; c < cn; ++c)
+        {
+            float value = 0.f;
+            const float* pixel = row + x * scaleX + c;
+            for (int k = 0; k < scaleX; ++k)
+                value += pixel[k * cn];
+            sum[x + c] += value;
+        }
+}
+
+// Fixed channel counts let the compiler combine adjacent channel accumulators.
+// Fixed small horizontal scales also expose independent output pixels to vectorization.
+template<int channels, int fixedScale = 0>
+static void accumulateHalfAreaRow(const float* row, float* sum, int width, int scaleX, int)
+{
+    const int sx = fixedScale ? fixedScale : scaleX;
+    for (int x = 0; x < width; x += channels)
+    {
+        const float* pixel = row + x * sx;
+        float values[channels] = {};
+        for (int k = 0; k < sx; ++k)
+            for (int c = 0; c < channels; ++c)
+                values[c] += pixel[k * channels + c];
+        for (int c = 0; c < channels; ++c)
+            sum[x + c] += values[c];
+    }
+}
+
+template<int channels>
+static HalfAreaRowFunc selectHalfAreaRow(int scaleX)
+{
+    switch (scaleX)
+    {
+    case 2: return accumulateHalfAreaRow<channels, 2>;
+    case 3: return accumulateHalfAreaRow<channels, 3>;
+    case 4: return accumulateHalfAreaRow<channels, 4>;
+    default: return accumulateHalfAreaRow<channels>;
+    }
+}
+
+static HalfAreaRowFunc selectHalfAreaRow(int cn, int scaleX)
+{
+    switch (cn)
+    {
+    case 1: return selectHalfAreaRow<1>(scaleX);
+    case 3: return selectHalfAreaRow<3>(scaleX);
+    case 4: return selectHalfAreaRow<4>(scaleX);
+    default: return accumulateHalfAreaRowGeneric;
+    }
+}
+
 struct ResizeAreaFastVec_16f
 {
-    const int cn, step, scaleX, scaleY;
+    const int cn, step, scaleX, scaleY, sourceWidth;
+    const bool fast2x, simd2x;
+    const float scale;
+    const HalfAreaRowFunc accumulate;
     AutoBuffer<float> buffer;
+    ResizeAreaFastVec_SIMD_32f vec2x;
 
-    ResizeAreaFastVec_16f(int sx, int sy, int channels, int sourceStep)
-        : cn(channels), step(sourceStep), scaleX(sx), scaleY(sy) {}
+    ResizeAreaFastVec_16f(int sx, int sy, int channels, int sourceStep, int width)
+        : cn(channels), step(sourceStep), scaleX(sx), scaleY(sy), sourceWidth(width * sx),
+          fast2x(sx == 2 && sy == 2),
+          simd2x(fast2x && sourceWidth <= INT_MAX / (int)sizeof(float)),
+          scale(1.f / (sx * sy)), accumulate(selectHalfAreaRow(channels, sx)),
+          buffer(static_cast<size_t>(sourceWidth) + width + (fast2x ? sourceWidth : 0)),
+          vec2x(2, 2, cn, simd2x ? sourceWidth * (int)sizeof(float) : 0)
+    {}
 
     int operator()(const hfloat* src, hfloat* dst, int width)
     {
         if (width == 0)
             return 0;
-        if (scaleX != 2 || scaleY != 2)
+        if (!fast2x)
         {
-            // Convert each source row once, including for larger integer scales.
-            // A scalar half-to-float conversion per sample is considerably slower
-            // on CPUs which provide hardware conversion through the HAL.
-            const int sourceWidth = width * scaleX;
-            buffer.allocate(static_cast<size_t>(sourceWidth) + width);
             float* row = buffer.data();
             float* sum = row + sourceWidth;
             std::fill(sum, sum + width, 0.f);
@@ -2628,32 +2690,21 @@ struct ResizeAreaFastVec_16f
                 const hfloat* source = reinterpret_cast<const hfloat*>(
                     reinterpret_cast<const uchar*>(src) + static_cast<size_t>(y) * step);
                 hal::cvt16f32f(source, row, sourceWidth);
-                for (int x = 0; x < width; x += cn)
-                    for (int c = 0; c < cn; ++c)
-                    {
-                        float value = 0.f;
-                        const float* pixel = row + x * scaleX + c;
-                        for (int k = 0; k < scaleX; ++k)
-                            value += pixel[k * cn];
-                        sum[x + c] += value;
-                    }
+                accumulate(row, sum, width, scaleX, cn);
             }
-            const float scale = 1.f / (scaleX * scaleY);
             for (int x = 0; x < width; ++x)
                 sum[x] *= scale;
             hal::cvt32f16f(sum, dst, width);
             return width;
         }
         // Two input rows and one output row, independent of image height.
-        buffer.allocate(static_cast<size_t>(width) * 5);
         float* first = buffer.data();
-        float* second = first + width * 2;
-        float* result = second + width * 2;
-        hal::cvt16f32f(src, first, width * 2);
+        float* second = first + sourceWidth;
+        float* result = second + sourceWidth;
+        hal::cvt16f32f(src, first, sourceWidth);
         hal::cvt16f32f(reinterpret_cast<const hfloat*>(reinterpret_cast<const uchar*>(src) + step),
-                      second, width * 2);
-        ResizeAreaFastVec_SIMD_32f vec(2, 2, cn, width * 2 * sizeof(float));
-        int x = vec(first, result, width);
+                      second, sourceWidth);
+        int x = simd2x ? vec2x(first, result, width) : 0;
         for (; x < width; ++x)
         {
             const int sx = (x / cn) * (2 * cn) + x % cn;
@@ -2783,7 +2834,15 @@ public:
         ssize.width *= cn;
         int dy, dx, k = 0;
 
-        VecOp vop(scale_x, scale_y, src.channels(), (int)src.step/*, area_ofs*/);
+        // The half path owns scratch storage for this stripe, not for each row.
+        VecOp vop = [&]()
+        {
+            if constexpr (std::is_same<VecOp, ResizeAreaFastVec_16f>::value)
+                return VecOp(scale_x, scale_y, cn, (int)src.step,
+                             range.start < ssize.height / scale_y ? dwidth1 : 0);
+            else
+                return VecOp(scale_x, scale_y, cn, (int)src.step);
+        }();
 
         for( dy = range.start; dy < range.end; dy++ )
         {
