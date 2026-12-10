@@ -19,11 +19,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template <class T>
     void transpose(const csl::Stream& stream, csl::Span<T> output, csl::View<T> input, std::size_t in_width, std::size_t out_width);
 
-    template <class T>
-    void scatter_attention_ctx_tile(const csl::Stream& stream,
-        csl::Span<T> output, csl::View<T> ctx_tile,
-        int B, int N, int S_q, int q_start, int qlen, int dV);
-
 }}}} /* namespace cv::dnn::cuda4dnn::kernels */
 
 #endif /* OPENCV_DNN_SRC_CUDA4DNN_KERNELS_PERMUTE_HPP */

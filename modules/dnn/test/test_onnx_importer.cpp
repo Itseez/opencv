@@ -4051,7 +4051,7 @@ TEST_P(Test_ONNX_layers, SDPA_TiledQ) {
     testSDPAModel("sdpa_tiled_q", 1e-4, 5e-4);
 }
 // Odd head dims (D=12 not a multiple of 8, D_v=13 not a multiple of 4) to exercise
-// the non-cuDNN Q-tiled fallback on FP16 and the scalar scatter path.
+// the non-cuDNN Q-tiled fallback on FP16.
 TEST_P(Test_ONNX_layers, SDPA_FallbackOddDim) {
     testSDPAModel("sdpa_fallback_odd_dim", 1e-4, 5e-4);
 }

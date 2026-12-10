@@ -469,7 +469,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
         SDPAGraph& operator=(const SDPAGraph&) = delete;
         SDPAGraph& operator=(SDPAGraph&&) = delete;
 
-        bool valid() const noexcept { return static_cast<bool>(executionPlan); }
         std::size_t get_workspace_size() const noexcept { return static_cast<std::size_t>(workspace_size); }
 
         bool tryBuild(const Handle& handle, const SDPAGraphParams& p) {

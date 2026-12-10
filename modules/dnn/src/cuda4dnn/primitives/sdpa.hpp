@@ -47,7 +47,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
      *  producing Y [B, Sq, H*Dv].
      *
      *  FP16 uses cuDNN 9+ Graph-API FlashAttention (O(S) memory, direct BSHD output);
-     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS + kernels::softmax + scatter.
+     *  FP32 (and FP16 shapes declined by cuDNN) uses Q-tiled cuBLAS + kernels::softmax into a [B,H,Sq,Dv]
+     *  context buffer, then one kernels::permute to Y.
      */
     template <class T>
     class SDPAOp final : public CUDABackendNode {
@@ -110,7 +111,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 CV_Assert(S_kv <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
                 CV_Assert(B * H * q_tile <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
                 builder.require<T>(B * H * q_tile * S_kv); // scores_tile
-                builder.require<T>(B * H * q_tile * D_v);  // ctx_tile
+                builder.require<T>(B * H * S_q * D_v);     // context [B,H,Sq,Dv]
             }
             scratch_mem_in_bytes = builder.required_workspace_size();
         }
@@ -158,7 +159,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 #endif
 
             auto scores_tile = allocator.get_span<T>(B * H * q_tile * S_kv);
-            auto ctx_tile = allocator.get_span<T>(B * H * q_tile * D_v);
+            const std::array<std::size_t, 4> ctx_shape = { B, H, S_q, D_v };
+            auto context = allocator.get_tensor_span<T>(ctx_shape.begin(), ctx_shape.end());
 
             for (std::size_t q_start = 0; q_start < S_q; q_start += q_tile) {
                 const std::size_t qlen = std::min(q_tile, S_q - q_start);
@@ -182,7 +184,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     stream, scores_span, scores_view,
                     static_cast<int>(S_kv), static_cast<int>(B * H * qlen), 1, false);
 
-                // scores_tile [B*H, qlen, S_kv] @ V [B*H, S_kv, D_v] -> ctx_tile [B*H, qlen, D_v]
+                // scores_tile [B*H, qlen, S_kv] @ V [B*H, S_kv, D_v] -> context[:, :, q_start:q_start+qlen, :]
                 csl::cublas::gemmStridedBatched<T>(
                     cublasHandle,
                     false, false,
@@ -191,15 +193,15 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                     V.get(), D_v, S_kv * D_v,
                     scores_tile.data(), S_kv, qlen * S_kv,
                     static_cast<T>(0.0),
-                    ctx_tile.data(), D_v, qlen * D_v,
+                    context.get() + q_start * D_v, D_v, S_q * D_v,
                     B * H);
-
-                csl::View<T> ctx_view(ctx_tile.data(), B * H * qlen * D_v);
-                kernels::scatter_attention_ctx_tile<T>(
-                    stream, csl::Span<T>(Y), ctx_view,
-                    static_cast<int>(B), static_cast<int>(H), static_cast<int>(S_q),
-                    static_cast<int>(q_start), static_cast<int>(qlen), static_cast<int>(D_v));
             }
+
+            // context [B, H, S_q, D_v] -> Y [B, S_q, H, D_v]
+            auto out4 = csl::TensorSpan<T>(Y);
+            while (out4.rank() < 4) out4.unsqueeze();
+            out4.reshape(B, S_q, H, D_v);
+            kernels::permute<T>(stream, out4, csl::TensorView<T>(context), { 0, 2, 1, 3 });
         }
 
         std::size_t get_workspace_memory_in_bytes() const noexcept override { return scratch_mem_in_bytes; }
