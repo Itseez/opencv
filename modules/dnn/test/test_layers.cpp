@@ -3468,6 +3468,32 @@ TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
     normAssert(outLowerStrideGtKernel, Mat(4, outSz, CV_32F, expectedLowerStrideGtKernel));
 }
 
+TEST(Layer_Test_PadMode, MaxPoolSAME_LOWER_NegativeInput)
+{
+    const int inSz[] = {1, 1, 1, 5};
+    float inData[] = {-1.f, -2.f, -3.f, -4.f, -5.f};
+    Mat input(4, inSz, CV_32F, inData);
+
+    LayerParams lp;
+    lp.name = "pool";
+    lp.type = "Pooling";
+    lp.set("pool", "max");
+    lp.set("kernel_h", 1);
+    lp.set("kernel_w", 2);
+    lp.set("stride_h", 1);
+    lp.set("stride_w", 4);
+    lp.set("pad_mode", "SAME_LOWER");
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    const int outSz[] = {1, 1, 1, 2};
+    float expected[] = {-1.f, -4.f};
+    normAssert(out, Mat(4, outSz, CV_32F, expected));
+}
+
 TEST(Layer_Test_TopK_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;

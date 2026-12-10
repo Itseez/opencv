@@ -142,9 +142,7 @@ public:
         setParamsFrom(params);
         ceilMode = params.get<bool>("ceil_mode", true);
         spatialScale = params.get<float>("spatial_scale", 1);
-        avePoolPaddedArea = params.has("ave_pool_padded_area")
-            ? params.get<bool>("ave_pool_padded_area")
-            : params.get<bool>("count_include_pad", true);
+        avePoolPaddedArea = params.get<bool>("ave_pool_padded_area", true);
     }
 
 #ifdef HAVE_OPENCL
@@ -195,7 +193,7 @@ public:
     {
         if (backendId == DNN_BACKEND_CUDA)
         {
-            if (type == AVE && !avePoolPaddedArea && padMode == "SAME_LOWER")
+            if (padMode == "SAME_LOWER" && (type == MAX || (type == AVE && !avePoolPaddedArea)))
                 return false;
             return type == MAX || type == AVE || type == ROI;
         }
@@ -407,7 +405,7 @@ public:
             config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
             config.strides.assign(std::begin(strides), std::end(strides));
 
-            if (padMode.empty() || padMode == "SAME_LOWER")
+            if (padMode.empty())
             {
                 config.padMode = MaxPoolingConfiguration::PaddingMode::MANUAL;
                 config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
@@ -589,8 +587,7 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID :
-                       (padMode == "SAME_LOWER" ? ov::op::PadType::SAME_LOWER : ov::op::PadType::SAME_UPPER);
+            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
 
         auto rounding_type = ceilMode ? ov::op::RoundingType::CEIL : ov::op::RoundingType::FLOOR;
         if (type == AVE) {
