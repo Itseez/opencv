@@ -108,6 +108,8 @@ public:
     virtual void reset();
     //! returns true if the filter holds no mutable state between calls (safe for concurrent tile-parallel invocation)
     virtual bool isStateless() const { return false; }
+    //! minimum ring-buffer row count requested by this filter; zero keeps the engine default
+    virtual int preferredBufRows() const { return 0; }
 
     int ksize;
     int anchor;
