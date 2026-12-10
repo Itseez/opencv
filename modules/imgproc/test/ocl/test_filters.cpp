@@ -429,6 +429,31 @@ OCL_TEST_P(GaussianBlur_multicols, Mat)
     }
 }
 
+PARAM_TEST_CASE(GaussianBlur5x5_8UC1_BorderRows, BorderType)
+{
+    int borderType;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        borderType = GET_PARAM(0);
+    }
+};
+
+OCL_TEST_P(GaussianBlur5x5_8UC1_BorderRows, Mat)
+{
+    Mat src(8, 12, CV_8UC1);
+    randu(src, 0, 256);
+
+    Mat cpuDst, oclDst;
+    UMat usrc = src.getUMat(ACCESS_READ), udst;
+
+    OCL_OFF(cv::GaussianBlur(src, cpuDst, Size(5, 5), 1.5, 1.5, borderType));
+    OCL_ON(cv::GaussianBlur(usrc, udst, Size(5, 5), 1.5, 1.5, borderType));
+
+    udst.copyTo(oclDst);
+    EXPECT_MAT_NEAR(cpuDst, oclDst, 1.0);
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
 
@@ -725,6 +750,9 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur_multicols, Combine(
                             Values(0.0), // not used
                             Bool(),
                             Values(1))); // not used
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur5x5_8UC1_BorderRows,
+                            FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED);
 
 OCL_INSTANTIATE_TEST_CASE_P(Filter, Erode, Combine(
                             Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4, CV_64FC1, CV_64FC4),
