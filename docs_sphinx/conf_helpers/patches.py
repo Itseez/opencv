@@ -8,6 +8,73 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
+from functools import lru_cache
+
+
+def _patch_breathe_index_lookup():
+    """Filter only candidate compounds for Breathe's index-only lookups."""
+    try:
+        import breathe
+        from breathe.finder import stack
+        from breathe.finder.index import DoxygenTypeSubItemFinder
+        from breathe.renderer.filter import FilterFactory
+    except ImportError:
+        return
+    # The filter predicates below are specific to this version.
+    if breathe.__version__ != "4.36.0":
+        return
+
+    @lru_cache(maxsize=1)
+    def index(root):
+        compounds = defaultdict(list)
+        members = defaultdict(list)
+        for i, compound in enumerate(root.get_compound()):
+            compounds[compound.kind, compound.name].append(i)
+            for key in {(member.kind, member.name) for member in compound.get_member()}:
+                members[key].append(i)
+        return compounds, members
+
+    def indexed(factory, lookup):
+        def make_filter(self, *args):
+            result = factory(self, *args)
+            result._opencv_candidates = lookup(*args)
+            return result
+        return make_filter
+
+    FilterFactory.create_compound_finder_filter = indexed(
+        FilterFactory.create_compound_finder_filter,
+        lambda name, kind: (0, ((kind, name),)))
+    FilterFactory.create_finder_filter = indexed(
+        FilterFactory.create_finder_filter,
+        lambda kind, name: (0, (((kind if kind in ("group", "page") else "namespace"), name),)))
+    FilterFactory.create_member_finder_filter = indexed(
+        FilterFactory.create_member_finder_filter,
+        lambda namespace, name, kind: (1, ((kind, name),)))
+    FilterFactory.create_function_and_all_friend_finder_filter = indexed(
+        FilterFactory.create_function_and_all_friend_finder_filter,
+        lambda namespace, name: (1, (("function", name), ("friend", name))))
+
+    original = DoxygenTypeSubItemFinder.filter_
+
+    def filter_(self, ancestors, query, matches):
+        candidates = getattr(query, "_opencv_candidates", None)
+        if candidates is None:
+            return original(self, ancestors, query, matches)
+        kind, keys = candidates
+        root = self.data_object
+        lookup = index(root)[kind]
+        compounds = root.get_compound()
+        parents = stack(root, ancestors)
+        # Use Breathe's predicates and overload resolution in the original XML order.
+        for i in sorted({i for key in keys for i in lookup.get(key, ())}):
+            finder = self.item_finder_factory.create_finder(compounds[i])
+            finder.filter_(parents, query, matches)
+
+    DoxygenTypeSubItemFinder.filter_ = filter_
+
+
+_patch_breathe_index_lookup()
 
 def _patch_cpp_xref_resolver():
     """Work around Sphinx 8.1.x parentSymbol assert in _resolve_xref_inner."""
@@ -173,6 +240,29 @@ def _silence_orphan_toctree_warning():
 _silence_orphan_toctree_warning()
 
 
+def _parent_index(toctree_includes):
+    parents = defaultdict(list)
+    for parent, children in toctree_includes.items():
+        for child in children:
+            parents[child].append(parent)
+    return parents
+
+
+def _section_ancestors(parents, docname):
+    def shared(parent, child):
+        for i, (a, b) in enumerate(zip(parent.split("/"), child.split("/"))):
+            if a != b:
+                return i
+        return min(parent.count("/"), child.count("/")) + 1
+
+    ancestors = []
+    current = docname
+    while current not in ancestors and parents.get(current):
+        ancestors.append(current)
+        current = max(parents[current], key=lambda parent: shared(parent, current))
+    return ancestors, current
+
+
 def _patch_sidebar_section_root():
     """Root the left sidebar at a page's own top-level section.
 
@@ -188,25 +278,7 @@ def _patch_sidebar_section_root():
 
     def _section_aware_ancestor(app, pagename, startdepth):
         ti = app.env.toctree_includes
-        cand: dict[str, list[str]] = {}
-        for _p, _children in ti.items():
-            for _c in _children:
-                cand.setdefault(_c, []).append(_p)
-
-        def _shared(parent: str, child: str) -> int:
-            a, b, i = parent.split("/"), child.split("/"), 0
-            while i < len(a) and i < len(b) and a[i] == b[i]:
-                i += 1
-            return i
-
-        ancestors: list[str] = []
-        d = pagename
-        while d not in ancestors:
-            ps = cand.get(d)
-            if not ps:
-                break
-            ancestors.append(d)
-            d = max(ps, key=lambda p: _shared(p, d))
+        ancestors, d = _section_ancestors(_parent_index(ti), pagename)
         try:
             out = ancestors[-startdepth]
         except IndexError:
@@ -232,7 +304,7 @@ def _patch_sidebar_section_root():
 _patch_sidebar_section_root()
 
 
-def _patch_sphinx_toctree_ancestors():
+def _patch_sphinx_toctree_ancestors(app):
     """Fix which branch the collapsed startdepth=0 sidebar auto-expands.
 
     Sphinx picks it via `_get_toctree_ancestors`, whose last-wins parent map
@@ -244,32 +316,18 @@ def _patch_sphinx_toctree_ancestors():
     except ImportError:
         return
 
-    def _section_aware(toctree_includes, docname):
-        cand: dict[str, list[str]] = {}
-        for _p, _children in toctree_includes.items():
-            for _c in _children:
-                cand.setdefault(_c, []).append(_p)
+    def prepare(app, env):
+        includes = env.toctree_includes
+        parents = _parent_index(includes)
 
-        def _shared(parent: str, child: str) -> int:
-            a, b, i = parent.split("/"), child.split("/"), 0
-            while i < len(a) and i < len(b) and a[i] == b[i]:
-                i += 1
-            return i
+        def _section_aware(toctree_includes, docname):
+            index = parents if toctree_includes is includes else _parent_index(toctree_includes)
+            ancestors, _ = _section_ancestors(index, docname)
+            return dict.fromkeys(ancestors).keys()
 
-        ancestors: list[str] = []
-        d = docname
-        while d not in ancestors:
-            ps = cand.get(d)
-            if not ps:
-                break
-            ancestors.append(d)
-            d = max(ps, key=lambda p: _shared(p, d))
-        return dict.fromkeys(ancestors).keys()
+        _st._get_toctree_ancestors = _section_aware
 
-    _st._get_toctree_ancestors = _section_aware
-
-
-_patch_sphinx_toctree_ancestors()
+    app.connect("env-updated", prepare)
 
 
 def register_global_sidebar(app):
@@ -280,6 +338,8 @@ def register_global_sidebar(app):
     force startdepth=0, connecting after the theme's html-page-context handler so
     it keeps its own template and we flip only this arg. This makes
     `_patch_sidebar_section_root` a no-op (its lookup only runs when startdepth != 0)."""
+    _patch_sphinx_toctree_ancestors(app)
+
     def _globalize(app, pagename, templatename, context, doctree):
         gen = context.get("generate_toctree_html")
         if not callable(gen):

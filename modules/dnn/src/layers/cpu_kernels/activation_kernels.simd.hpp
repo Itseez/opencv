@@ -561,13 +561,17 @@ static void activationSoftplus(const void* input, void* output, size_t len, cons
     const float* inp = (const float*)input; float* out = (float*)output; size_t i = 0;
 #if (CV_SIMD || CV_SIMD_SCALABLE)
     const int vlanes = VTraits<v_float32>::vlanes();
-    v_float32 one = vx_setall_f32(1.f);
+    const v_float32 one = vx_setall_f32(1.f), zero = vx_setzero_f32();
     for (; i + vlanes <= len; i += vlanes) {
         v_float32 x = vx_load(inp + i);
-        vx_store(out + i, v_log(v_add(one, v_exp(x))));
+        const v_float32 u = v_exp(v_sub(zero, v_abs(x)));
+        const v_float32 sum = v_add(one, u);
+        // Account for rounding in 1 + u when the negative tail is small.
+        const v_float32 correction = v_div(v_sub(u, v_sub(sum, one)), sum);
+        vx_store(out + i, v_add(v_max(x, zero), v_add(v_log(sum), correction)));
     }
 #endif
-    for (; i < len; i++) out[i] = logf(1.f + expf(inp[i]));
+    for (; i < len; i++) out[i] = std::max(inp[i], 0.f) + std::log1p(std::exp(-std::abs(inp[i])));
 }
 static void activationBNLL(const void* input, void* output, size_t len, const float*)
 {

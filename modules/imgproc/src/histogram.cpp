@@ -2486,9 +2486,11 @@ double cv::compareHist( const SparseMat& H1, const SparseMat& H2, int method )
         {
             CV_Assert(it.ptr != NULL);
             double v1 = it.value<float>();
+            if( fabs(v1) <= DBL_EPSILON )
+                continue;
             const SparseMat::Node* node = it.node();
             double v2 = PH2->value<float>(node->idx, (size_t*)&node->hashval);
-            if( !v2 )
+            if( fabs(v2) <= DBL_EPSILON )
                 v2 = 1e-10;
             result += v1 * std::log( v1 / v2 );
         }

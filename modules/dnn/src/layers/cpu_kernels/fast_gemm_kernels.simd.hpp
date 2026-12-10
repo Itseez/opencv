@@ -11,7 +11,6 @@
 
 #include <opencv2/core/hal/intrin.hpp>
 #include <opencv2/core/utility.hpp> // parallel_for_
-#include "fast_gemm.hpp" // FAST_GEMM_THIN_NEON_W
 
 #define FAST_GEMM_STORAGE (1<<20) // 2^20
 #define FAST_GEMM_MAX_STACKBUF (1 << 13)
@@ -34,6 +33,9 @@
 #if CV_RVV
 #define FAST_GEMM_F32_MR 8
 #define FAST_GEMM_F32_NR 16
+#elif CV_AVX2
+#define FAST_GEMM_F32_MR 6
+#define FAST_GEMM_F32_NR 16
 #elif CV_AVX
 #define FAST_GEMM_F32_MR 12
 #define FAST_GEMM_F32_NR 8
@@ -43,6 +45,18 @@
 #else // CV_NEON_AARCH64, CV_SIMD128
 #define FAST_GEMM_F32_MR 8
 #define FAST_GEMM_F32_NR 12
+#endif
+
+#if CV_AVX2
+#define FAST_GEMM_F32_ROWS_A 1
+#else
+#define FAST_GEMM_F32_ROWS_A 0
+#endif
+
+#if CV_AVX2
+#define FAST_GEMM_F32_MIN_SPLIT_NC 32
+#else
+#define FAST_GEMM_F32_MIN_SPLIT_NC (FAST_GEMM_F32_NR * 4)
 #endif
 
 #if CV_RVV
@@ -62,10 +76,15 @@ static void fast_gemm_pack##N##suffix( int m, int k, const void* A_, \
     for( int i = 0; i < m; i += N ) { \
         if (i + N-1 < m) { \
             const styp* a_ptr = A + lda0*i; \
-            for( int j = 0; j < k*lda1; packA += N, j += lda1 ) \
-            { \
-                FAST_GEMM_LOAD_TO_BUF_##N(styp); \
-                FAST_GEMM_PACK##suffix##_##N(buf, packA); \
+            if (lda0 == 1) { \
+                for( int j = 0; j < k*lda1; packA += N, j += lda1 ) \
+                    FAST_GEMM_PACK##suffix##_##N(a_ptr + j, packA); \
+            } else { \
+                for( int j = 0; j < k*lda1; packA += N, j += lda1 ) \
+                { \
+                    FAST_GEMM_LOAD_TO_BUF_##N(styp); \
+                    FAST_GEMM_PACK##suffix##_##N(buf, packA); \
+                } \
             } \
         } else { \
             const styp* a_ptr[N]; \
@@ -78,6 +97,16 @@ static void fast_gemm_pack##N##suffix( int m, int k, const void* A_, \
         } \
     } \
 }
+
+#define FAST_GEMM_LOAD_TO_BUF_6(styp) \
+    styp buf[] = { \
+        a_ptr[j], a_ptr[j+lda0], a_ptr[j+lda0*2], \
+        a_ptr[j+lda0*3], a_ptr[j+lda0*4], a_ptr[j+lda0*5] }
+
+#define FAST_GEMM_LOAD_TO_BUF_BORDERS_6(styp) \
+    styp buf[] = { \
+        a_ptr[0][j], a_ptr[1][j], a_ptr[2][j], \
+        a_ptr[3][j], a_ptr[4][j], a_ptr[5][j] }
 
 #define FAST_GEMM_LOAD_TO_BUF_8(styp) \
     styp buf[] = { \
@@ -117,6 +146,7 @@ static void fast_gemm_pack##N##suffix( int m, int k, const void* A_, \
 
 #define FAST_GEMM_PACK_COPY(src, dst, N) \
     memcpy((dst), (src), N*sizeof(src[0]))
+#define FAST_GEMM_PACK_f32_6(src, dst) FAST_GEMM_PACK_COPY((src), (dst), 6)
 #define FAST_GEMM_PACK_f32_8(src, dst) FAST_GEMM_PACK_COPY((src), (dst), 8)
 #define FAST_GEMM_PACK_f32_12(src, dst) FAST_GEMM_PACK_COPY((src), (dst), 12)
 #define FAST_GEMM_PACK_f32_16(src, dst) FAST_GEMM_PACK_COPY((src), (dst), 16)
@@ -160,13 +190,6 @@ void pagedAttnAVGemmKernel(
     size_t B, size_t T_a, size_t Nq, size_t N_k, size_t T_s, size_t D, size_t T_v,
     size_t esz, bool canonical_layout, size_t packed_stride
 );
-
-#if CV_NEON && CV_NEON_AARCH64
-// C = alpha * A * B + beta * C for up to 12 rows. B is packed by fastGemmThinPackB, or row-major
-// with row stride ldb and read in place.
-void fastGemmThinKernel(int M, int N, int K, float alpha, const float* A, int lda0, int lda1,
-                        const float* B, int ldb, bool packed, float beta, float* C, int ldc, bool multi_thread);
-#endif
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -249,91 +272,84 @@ static inline void fast_gemm8x16_f32(int k, const char *a_, const char *b_,
     }
 }
 
-#elif CV_NEON && CV_NEON_AARCH64 // AARCH64: 32 x 128-bit registers
+#elif CV_AVX2 // AVX2 (16 x 256-bit registers)
 
-FAST_GEMM_IMPLEMENT_PACK(8, _f32, float, float) // a packer
-FAST_GEMM_IMPLEMENT_PACK(12, _f32, float, float) // b packer
+FAST_GEMM_IMPLEMENT_PACK(6, _f32, float, float) // a packer
+FAST_GEMM_IMPLEMENT_PACK(16, _f32, float, float) // b packer
 
-static inline void fast_gemm8x12_f32(int k, const char *a_, const char *b_,
-                                     char *c_, int ldc, float alpha) {
-    const float* a = (const float*)a_;
+template<int ASTEP>
+static inline void fast_gemm6x16_f32_impl(int k, const float* r0, const float* r1, const float* r2,
+                                          const float* r3, const float* r4, const float* r5,
+                                          const char *b_, char *c_, int ldc, float alpha) {
     const float* b = (const float*)b_;
     float* c = (float*)c_;
 
-    float32x4_t s00 = vdupq_n_f32(0.f), s01 = s00, s02 = s00;
-    float32x4_t s10 = s00, s11 = s00, s12 = s00;
-    float32x4_t s20 = s00, s21 = s00, s22 = s00;
-    float32x4_t s30 = s00, s31 = s00, s32 = s00;
-    float32x4_t s40 = s00, s41 = s00, s42 = s00;
-    float32x4_t s50 = s00, s51 = s00, s52 = s00;
-    float32x4_t s60 = s00, s61 = s00, s62 = s00;
-    float32x4_t s70 = s00, s71 = s00, s72 = s00;
+    __m256 s00 = _mm256_setzero_ps(), s01 = s00,
+           s10 = s00, s11 = s00,
+           s20 = s00, s21 = s00,
+           s30 = s00, s31 = s00,
+           s40 = s00, s41 = s00,
+           s50 = s00, s51 = s00;
+    for (int p = 0, q = 0; p < k; p++, q += ASTEP, b += FAST_GEMM_F32_NR) {
+        __m256 b0 = _mm256_loadu_ps(b), b1 = _mm256_loadu_ps(b + 8);
 
-    for(int p = 0; p < k; p++, a += FAST_GEMM_F32_MR, b += FAST_GEMM_F32_NR)
-    {
-        float32x4_t a0 = vld1q_f32(a);
-        float32x4_t b0 = vld1q_f32(b), b1 = vld1q_f32(b + 4), b2 = vld1q_f32(b + 8);
+        __m256 a0 = _mm256_set1_ps(r0[q]);
+        s00 = _mm256_fmadd_ps(b0, a0, s00);
+        s01 = _mm256_fmadd_ps(b1, a0, s01);
+        __m256 a1 = _mm256_set1_ps(r1[q]);
+        s10 = _mm256_fmadd_ps(b0, a1, s10);
+        s11 = _mm256_fmadd_ps(b1, a1, s11);
 
-        s00 = vfmaq_laneq_f32(s00, b0, a0, 0);
-        s01 = vfmaq_laneq_f32(s01, b1, a0, 0);
-        s02 = vfmaq_laneq_f32(s02, b2, a0, 0);
-        s10 = vfmaq_laneq_f32(s10, b0, a0, 1);
-        s11 = vfmaq_laneq_f32(s11, b1, a0, 1);
-        s12 = vfmaq_laneq_f32(s12, b2, a0, 1);
+        a0 = _mm256_set1_ps(r2[q]);
+        s20 = _mm256_fmadd_ps(b0, a0, s20);
+        s21 = _mm256_fmadd_ps(b1, a0, s21);
+        a1 = _mm256_set1_ps(r3[q]);
+        s30 = _mm256_fmadd_ps(b0, a1, s30);
+        s31 = _mm256_fmadd_ps(b1, a1, s31);
 
-        s20 = vfmaq_laneq_f32(s20, b0, a0, 2);
-        s21 = vfmaq_laneq_f32(s21, b1, a0, 2);
-        s22 = vfmaq_laneq_f32(s22, b2, a0, 2);
-        s30 = vfmaq_laneq_f32(s30, b0, a0, 3);
-        s31 = vfmaq_laneq_f32(s31, b1, a0, 3);
-        s32 = vfmaq_laneq_f32(s32, b2, a0, 3);
-
-        a0 = vld1q_f32(a + 4);
-
-        s40 = vfmaq_laneq_f32(s40, b0, a0, 0);
-        s41 = vfmaq_laneq_f32(s41, b1, a0, 0);
-        s42 = vfmaq_laneq_f32(s42, b2, a0, 0);
-        s50 = vfmaq_laneq_f32(s50, b0, a0, 1);
-        s51 = vfmaq_laneq_f32(s51, b1, a0, 1);
-        s52 = vfmaq_laneq_f32(s52, b2, a0, 1);
-
-        s60 = vfmaq_laneq_f32(s60, b0, a0, 2);
-        s61 = vfmaq_laneq_f32(s61, b1, a0, 2);
-        s62 = vfmaq_laneq_f32(s62, b2, a0, 2);
-        s70 = vfmaq_laneq_f32(s70, b0, a0, 3);
-        s71 = vfmaq_laneq_f32(s71, b1, a0, 3);
-        s72 = vfmaq_laneq_f32(s72, b2, a0, 3);
+        a0 = _mm256_set1_ps(r4[q]);
+        s40 = _mm256_fmadd_ps(b0, a0, s40);
+        s41 = _mm256_fmadd_ps(b1, a0, s41);
+        a1 = _mm256_set1_ps(r5[q]);
+        s50 = _mm256_fmadd_ps(b0, a1, s50);
+        s51 = _mm256_fmadd_ps(b1, a1, s51);
     }
 
-    float32x4_t c0, c1, c2, c3, c4, c5, v_alpha = vdupq_n_f32(alpha);
-#define FAST_GEMM_FINALE(row0, row1)         \
-    c0 = vld1q_f32(c + row0 * ldc);          \
-    c1 = vld1q_f32(c + row0 * ldc + 4);      \
-    c2 = vld1q_f32(c + row0 * ldc + 8);      \
-    c3 = vld1q_f32(c + row1 * ldc);          \
-    c4 = vld1q_f32(c + row1 * ldc + 4);      \
-    c5 = vld1q_f32(c + row1 * ldc + 8);      \
-    c0 = vfmaq_f32(c0, s##row0##0, v_alpha); \
-    c1 = vfmaq_f32(c1, s##row0##1, v_alpha); \
-    c2 = vfmaq_f32(c2, s##row0##2, v_alpha); \
-    c3 = vfmaq_f32(c3, s##row1##0, v_alpha); \
-    c4 = vfmaq_f32(c4, s##row1##1, v_alpha); \
-    c5 = vfmaq_f32(c5, s##row1##2, v_alpha); \
-    vst1q_f32(c + row0 * ldc, c0);           \
-    vst1q_f32(c + row0 * ldc + 4, c1);       \
-    vst1q_f32(c + row0 * ldc + 8, c2);       \
-    vst1q_f32(c + row1 * ldc, c3);           \
-    vst1q_f32(c + row1 * ldc + 4, c4);       \
-    vst1q_f32(c + row1 * ldc + 8, c5);
+    __m256 c0, c1, c2, c3, v_alpha = _mm256_set1_ps(alpha);
+#define FAST_GEMM_FINALE(row0, row1)                \
+    c0 = _mm256_loadu_ps(c + row0 * ldc);           \
+    c1 = _mm256_loadu_ps(c + row0 * ldc + 8);       \
+    c2 = _mm256_loadu_ps(c + row1 * ldc);           \
+    c3 = _mm256_loadu_ps(c + row1 * ldc + 8);       \
+    c0 = _mm256_fmadd_ps(s##row0##0, v_alpha, c0);  \
+    c1 = _mm256_fmadd_ps(s##row0##1, v_alpha, c1);  \
+    c2 = _mm256_fmadd_ps(s##row1##0, v_alpha, c2);  \
+    c3 = _mm256_fmadd_ps(s##row1##1, v_alpha, c3);  \
+    _mm256_storeu_ps(c + row0 * ldc, c0);           \
+    _mm256_storeu_ps(c + row0 * ldc + 8, c1);       \
+    _mm256_storeu_ps(c + row1 * ldc, c2);           \
+    _mm256_storeu_ps(c + row1 * ldc + 8, c3);
 
     FAST_GEMM_FINALE(0, 1);
     FAST_GEMM_FINALE(2, 3);
     FAST_GEMM_FINALE(4, 5);
-    FAST_GEMM_FINALE(6, 7);
 #undef FAST_GEMM_FINALE
 }
 
-#elif CV_AVX // AVX and AVX2 (16 x 256-bit registers)
+static inline void fast_gemm6x16_f32(int k, const char *a_, const char *b_, char *c_, int ldc, float alpha) {
+    const float* a = (const float*)a_;
+    fast_gemm6x16_f32_impl<FAST_GEMM_F32_MR>(k, a, a + 1, a + 2, a + 3, a + 4, a + 5, b_, c_, ldc, alpha);
+}
+
+static inline void fast_gemm6x16_f32_rows(int k, const float* a, int lda, int mr,
+                                          const char *b_, char *c_, int ldc, float alpha) {
+    const float* r[FAST_GEMM_F32_MR];
+    for (int i = 0; i < FAST_GEMM_F32_MR; i++)
+        r[i] = a + (size_t)(i < mr ? i : 0) * lda;
+    fast_gemm6x16_f32_impl<1>(k, r[0], r[1], r[2], r[3], r[4], r[5], b_, c_, ldc, alpha);
+}
+
+#elif CV_AVX // AVX (16 x 256-bit registers)
 
 FAST_GEMM_IMPLEMENT_PACK(8, _f32, float, float) // a packer
 FAST_GEMM_IMPLEMENT_PACK(12, _f32, float, float) // b packer
@@ -511,7 +527,7 @@ static inline void fast_gemm12x16_f32(int k, const char *a_, const char *b_, cha
 #undef FAST_GEMM_FINALE
 }
 
-#elif CV_SIMD128 // armv7: 16 x 128-bit registers
+#elif CV_SIMD128 // armv7, AArch64: 128-bit registers
 
 FAST_GEMM_IMPLEMENT_PACK(8, _f32, float, float) // a packer
 FAST_GEMM_IMPLEMENT_PACK(12, _f32, float, float) // b packer
@@ -603,7 +619,7 @@ static inline void fast_gemm8x12_f32(int k, const char *a_, const char *b_,
 
 static inline void fast_gemm_macro_kernel(int m, int n, int k,
                                           const char *packed_A, const char *packed_B,
-                                          float alpha, char *c, int ldc0, int esz) {
+                                          float alpha, char *c, int ldc0, int esz, int lda = 0) {
     int ldc0_esz = ldc0 * esz;
 
     double tempC[FAST_GEMM_F32_MR * FAST_GEMM_F32_NR]; // make sure the buffer is big enough
@@ -626,8 +642,12 @@ static inline void fast_gemm_macro_kernel(int m, int n, int k,
 
 #if CV_RVV
             fast_gemm8x16_f32(k, packed_A + i * k * esz, packed_B + j * k * esz, cptr, ldc, alpha);
-#elif CV_NEON && CV_NEON_AARCH64
-            fast_gemm8x12_f32(k, packed_A + i * k * esz, packed_B + j * k * esz, cptr, ldc, alpha);
+#elif CV_AVX2
+            if (lda > 0)
+                fast_gemm6x16_f32_rows(k, (const float*)packed_A + (size_t)i * lda, lda, mr,
+                                       packed_B + j * k * esz, cptr, ldc, alpha);
+            else
+                fast_gemm6x16_f32(k, packed_A + i * k * esz, packed_B + j * k * esz, cptr, ldc, alpha);
 #elif CV_AVX
             fast_gemm12x8_f32(k, packed_A + i * k * esz, packed_B + j * k * esz, cptr, ldc, alpha);
 #elif CV_LASX
@@ -682,7 +702,7 @@ static void fast_gemm_plan_tiles(size_t M, size_t N, size_t want, bool packed,
     subs = 1;
     if (m_tiles * n_tiles >= want)
         return;
-    sub_nc = fast_gemm_split(N, NC, (want + m_tiles - 1) / m_tiles, NR, NR * 4);
+    sub_nc = fast_gemm_split(N, NC, (want + m_tiles - 1) / m_tiles, NR, FAST_GEMM_F32_MIN_SPLIT_NC);
     if (packed) {
         subs = (NC + sub_nc - 1) / sub_nc;
         size_t last_nc = N - (n_tiles - 1) * NC;
@@ -712,8 +732,8 @@ void fastGemmPackBKernel(const char *B, char *packed_B, size_t N, size_t K, size
             size_t step = (k * ldb0 + j0 * ldb1) * esz;
 #if CV_RVV
             fast_gemm_pack16_f32(nc, kc, B + step, ldb1, ldb0, packed_B);
-#elif CV_NEON && CV_NEON_AARCH64
-            fast_gemm_pack12_f32(nc, kc, B + step, ldb1, ldb0, packed_B);
+#elif CV_AVX2
+            fast_gemm_pack16_f32(nc, kc, B + step, ldb1, ldb0, packed_B);
 #elif CV_AVX
             fast_gemm_pack8_f32(nc, kc, B + step, ldb1, ldb0, packed_B);
 #elif CV_LASX
@@ -748,6 +768,7 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
     size_t buff_size = KC * (MC + NC) * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
     size_t total_tiles = m_tiles * n_tiles;
+    const bool rows_a = FAST_GEMM_F32_ROWS_A && lda1 == 1;
 
     auto fn = [&](const Range &r) {
         char* packed_a = (char*)(use_stackbuff ? alloca(buff_size) : malloc(buff_size));
@@ -780,8 +801,9 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
                 // pack a
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, A + (i0 * lda0 + k0 * lda1) * esz, lda0, lda1, packed_a);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, A + (i0 * lda0 + k0 * lda1) * esz, lda0, lda1, packed_a);
+#elif CV_AVX2
+                if (!rows_a)
+                    fast_gemm_pack6_f32(mc, kc, A + (i0 * lda0 + k0 * lda1) * esz, lda0, lda1, packed_a);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, A + (i0 * lda0 + k0 * lda1) * esz, lda0, lda1, packed_a);
 #elif CV_LASX
@@ -792,8 +814,8 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
                 // pack b
 #if CV_RVV
                 fast_gemm_pack16_f32(nc, kc, B + (k0 * ldb0 + j0 * ldb1) * esz, ldb1, ldb0, packed_b);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack12_f32(nc, kc, B + (k0 * ldb0 + j0 * ldb1) * esz, ldb1, ldb0, packed_b);
+#elif CV_AVX2
+                fast_gemm_pack16_f32(nc, kc, B + (k0 * ldb0 + j0 * ldb1) * esz, ldb1, ldb0, packed_b);
 #elif CV_AVX
                 fast_gemm_pack8_f32(nc, kc, B +  (k0 * ldb0 + j0 * ldb1) * esz, ldb1, ldb0, packed_b);
 #elif CV_LASX
@@ -803,7 +825,8 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b, alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, rows_a ? A + (i0 * lda0 + k0) * esz : packed_a, packed_b, alpha,
+                                       c_block, ldc_block, esz, rows_a ? (int)lda0 : 0);
             }
         }
 
@@ -840,6 +863,7 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
     size_t buff_size = KC * MC * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
     size_t total_tiles = m_tiles * n_tiles;
+    const bool rows_a = FAST_GEMM_F32_ROWS_A && lda1 == 1;
 
     auto fn = [&](const Range &r) {
         char* packed_a = (char*)(use_stackbuff ? alloca(buff_size) : malloc(buff_size)); // TODO: use AutoBuffer
@@ -881,8 +905,9 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
                 // pack a
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, A + step_a, lda0, lda1, packed_a);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, A + step_a, lda0, lda1, packed_a);
+#elif CV_AVX2
+                if (!rows_a)
+                    fast_gemm_pack6_f32(mc, kc, A + step_a, lda0, lda1, packed_a);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, A + step_a, lda0, lda1, packed_a);
 #elif CV_LASX
@@ -892,8 +917,8 @@ void fastGemmKernel(size_t M, size_t N, size_t K,
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b_ + (j0 - jb) * kc * esz,
-                                       alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, rows_a ? A + step_a : packed_a, packed_b_ + (j0 - jb) * kc * esz,
+                                       alpha, c_block, ldc_block, esz, rows_a ? (int)lda0 : 0);
                 packed_b_ += _nc * kc;
             }
         }
@@ -930,6 +955,7 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
     size_t buff_size = KC * (MC + NC) * esz;
     bool use_stackbuff = buff_size <= FAST_GEMM_MAX_STACKBUF;
     size_t total_tiles = m_tiles * n_tiles;
+    const bool rows_a = FAST_GEMM_F32_ROWS_A && lda1 == 1;
 
     auto fn = [&](const Range &r) {
         char* packed_a = (char*)(use_stackbuff ? alloca(buff_size) : malloc(buff_size));
@@ -971,8 +997,9 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
                 // pack a
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, a_block + step_a, lda0, lda1, packed_a);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, a_block + step_a, lda0, lda1, packed_a);
+#elif CV_AVX2
+                if (!rows_a)
+                    fast_gemm_pack6_f32(mc, kc, a_block + step_a, lda0, lda1, packed_a);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, a_block + step_a, lda0, lda1, packed_a);
 #elif CV_LASX
@@ -984,8 +1011,8 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
                 // pack b
 #if CV_RVV
                 fast_gemm_pack16_f32(nc, kc, b_block + step_b, ldb1, ldb0, packed_b);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack12_f32(nc, kc, b_block + step_b, ldb1, ldb0, packed_b);
+#elif CV_AVX2
+                fast_gemm_pack16_f32(nc, kc, b_block + step_b, ldb1, ldb0, packed_b);
 #elif CV_AVX
                 fast_gemm_pack8_f32(nc, kc, b_block + step_b, ldb1, ldb0, packed_b);
 #elif CV_LASX
@@ -995,7 +1022,8 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b, alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, rows_a ? a_block + step_a : packed_a, packed_b, alpha,
+                                       c_block, ldc_block, esz, rows_a ? (int)lda0 : 0);
             }
         }
 
@@ -1027,6 +1055,7 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
 
     size_t buff_size = KC * MC * esz;
     size_t total_tiles = m_tiles * n_tiles;
+    const bool rows_a = FAST_GEMM_F32_ROWS_A && lda1 == 1;
 
     auto fn = [&](const Range &r) {
         cv::AutoBuffer<char, FAST_GEMM_MAX_STACKBUF> packed_a_buff;
@@ -1078,8 +1107,9 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
                 // pack a
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, a_block + step, lda0, lda1, packed_a);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, a_block + step, lda0, lda1, packed_a);
+#elif CV_AVX2
+                if (!rows_a)
+                    fast_gemm_pack6_f32(mc, kc, a_block + step, lda0, lda1, packed_a);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, a_block + step, lda0, lda1, packed_a);
 #elif CV_LASX
@@ -1089,8 +1119,8 @@ void fastGemmBatchKernel(size_t batch, const size_t *A_offsets, const size_t *B_
 #endif
 
                 // run kernel
-                fast_gemm_macro_kernel(mc, nc, kc, packed_a, packed_b + (j0 - jb) * kc * esz,
-                                       alpha, c_block, ldc_block, esz);
+                fast_gemm_macro_kernel(mc, nc, kc, rows_a ? a_block + step : packed_a, packed_b + (j0 - jb) * kc * esz,
+                                       alpha, c_block, ldc_block, esz, rows_a ? (int)lda0 : 0);
                 packed_b += _nc * kc;
             }
         }
@@ -1193,8 +1223,8 @@ void pagedAttnQKGemmKernel(
                 size_t step_q = (i0 * ldq0 + k0) * esz;
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, q_block + step_q, ldq0, 1, packed_q);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, q_block + step_q, ldq0, 1, packed_q);
+#elif CV_AVX2
+                fast_gemm_pack6_f32(mc, kc, q_block + step_q, ldq0, 1, packed_q);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, q_block + step_q, ldq0, 1, packed_q);
 #elif CV_LASX
@@ -1311,8 +1341,8 @@ void pagedAttnAVGemmKernel(
                 // pack
 #if CV_RVV
                 fast_gemm_pack8_f32(mc, kc, a_block + k0 * esz, T_v, 1, packed_a);
-#elif CV_NEON && CV_NEON_AARCH64
-                fast_gemm_pack8_f32(mc, kc, a_block + k0 * esz, T_v, 1, packed_a);
+#elif CV_AVX2
+                fast_gemm_pack6_f32(mc, kc, a_block + k0 * esz, T_v, 1, packed_a);
 #elif CV_AVX
                 fast_gemm_pack12_f32(mc, kc, a_block + k0 * esz, T_v, 1, packed_a);
 #elif CV_LASX
@@ -1344,177 +1374,6 @@ void pagedAttnAVGemmKernel(
     parallel_for_(Range(0, total), fn, nstripes);
 }
 
-#if CV_NEON && CV_NEON_AARCH64
-// fastGemmThinKernel: one call computes up to 5 rows x 16 columns, or 2 rows x 32 columns.
-static constexpr int FAST_GEMM_THIN_NEON_MAX_ROWS = 5;
-static constexpr int FAST_GEMM_THIN_NEON_TASK_MACS = 1 << 16;
-
-template<int MR, int NV, int Q>
-static inline void fast_gemm_thin_neon_step(float32x4_t (&acc)[MR][NV], const float32x4_t (&a)[MR], const float* b) {
-    float32x4_t bv[NV];
-    for (int v = 0; v < NV; v++)
-        bv[v] = vld1q_f32(b + v * 4);
-    for (int r = 0; r < MR; r++)
-        for (int v = 0; v < NV; v++)
-            acc[r][v] = vfmaq_laneq_f32(acc[r][v], bv[v], a[r], Q);
-}
-
-// C(MR x cols) = alpha * A * B + beta * C, cols <= 4*NV, summed in increasing k like the generic strip.
-// A rows are contiguous; B rows are ldb floats apart and readable for 4*NV columns.
-template<int MR, int NV>
-static void fast_gemm_thin_neon_block(int K, const float* A, int lda, const float* b, int ldb,
-                                      float alpha, float beta, float* c, int ldc, int cols) {
-    float32x4_t acc[MR][NV];
-    for (int r = 0; r < MR; r++)
-        for (int v = 0; v < NV; v++)
-            acc[r][v] = vdupq_n_f32(0.f);
-
-    int k = 0;
-    for (; k + 4 <= K; k += 4, b += 4 * ldb) {
-        float32x4_t a[MR];
-        for (int r = 0; r < MR; r++)
-            a[r] = vld1q_f32(A + r * lda + k);
-        fast_gemm_thin_neon_step<MR, NV, 0>(acc, a, b);
-        fast_gemm_thin_neon_step<MR, NV, 1>(acc, a, b + ldb);
-        fast_gemm_thin_neon_step<MR, NV, 2>(acc, a, b + 2 * ldb);
-        fast_gemm_thin_neon_step<MR, NV, 3>(acc, a, b + 3 * ldb);
-    }
-    for (; k < K; k++, b += ldb) {
-        float32x4_t a[MR];
-        for (int r = 0; r < MR; r++)
-            a[r] = vdupq_n_f32(A[r * lda + k]);
-        fast_gemm_thin_neon_step<MR, NV, 0>(acc, a, b);
-    }
-
-    const float32x4_t va = vdupq_n_f32(alpha), vb = vdupq_n_f32(beta);
-    if (cols == NV * 4) {
-        for (int i = 0; i < MR * NV; i++) {
-            const int r = i / NV, v = i % NV;
-            float* cv = c + r * ldc + v * 4;
-            float32x4_t res = vmulq_f32(acc[r][v], va);
-            if (beta == 1.f)
-                res = vfmaq_f32(vld1q_f32(cv), acc[r][v], va);
-            else if (beta != 0.f)
-                res = vfmaq_f32(vmulq_f32(vld1q_f32(cv), vb), acc[r][v], va);
-            vst1q_f32(cv, res);
-        }
-    } else {
-        for (int r = 0; r < MR; r++) {
-            float* cr = c + r * ldc;
-            float t[NV * 4];
-            for (int v = 0; v < NV; v++)
-                vst1q_f32(t + v * 4, acc[r][v]);
-            for (int j = 0; j < cols; j++)
-                cr[j] = beta == 0.f ? alpha * t[j] : beta * cr[j] + alpha * t[j];
-        }
-    }
-}
-
-// Picks the kernel for mr rows: 1..5 rows of 4 or 16 columns, or 1..2 rows of 32 columns.
-static void fast_gemm_thin_neon_rows(int mr, int W, int K, const float* A, int lda, const float* b, int ldb,
-                                     float alpha, float beta, float* c, int ldc, int cols) {
-    if (W == 32) {
-        if (mr == 1) fast_gemm_thin_neon_block<1, 8>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols);
-        else         fast_gemm_thin_neon_block<2, 8>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols);
-        return;
-    }
-    if (W == 4) {
-        switch (mr) {
-            case 1: fast_gemm_thin_neon_block<1, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-            case 2: fast_gemm_thin_neon_block<2, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-            case 3: fast_gemm_thin_neon_block<3, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-            case 4: fast_gemm_thin_neon_block<4, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-            default: fast_gemm_thin_neon_block<5, 1>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-        }
-        return;
-    }
-    switch (mr) {
-        case 1: fast_gemm_thin_neon_block<1, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-        case 2: fast_gemm_thin_neon_block<2, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-        case 3: fast_gemm_thin_neon_block<3, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-        case 4: fast_gemm_thin_neon_block<4, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-        default: fast_gemm_thin_neon_block<5, 4>(K, A, lda, b, ldb, alpha, beta, c, ldc, cols); break;
-    }
-}
-
-// All M rows for one block of W columns of B, in even passes of at most max_rows rows;
-// the B block stays in cache between the passes.
-static void fast_gemm_thin_neon_cols(int M, int max_rows, int W, int K, const float* A, int lda,
-                                     const float* b, int ldb, float alpha, float beta,
-                                     float* C, int ldc, int cols) {
-    const int passes = (M + max_rows - 1) / max_rows;
-    for (int q = 0, r0 = 0; q < passes; q++) {
-        const int mr = (M - r0) / (passes - q);
-        fast_gemm_thin_neon_rows(mr, W, K, A + r0 * lda, lda, b, ldb, alpha, beta, C + r0 * ldc, ldc, cols);
-        r0 += mr;
-    }
-}
-
-// Same for row-major B, read in place 32, 16 or 4 columns at a time (at most W).
-// Only the last 1-3 columns are copied, zero-padded to 4 to keep the loads in bounds.
-static void fast_gemm_thin_neon_rowmajor(int M, int max_rows, int W, int K, const float* A, int lda,
-                                         const float* B, int ldb, float alpha, float beta,
-                                         float* C, int ldc, int cols) {
-    int c = 0;
-    for (int w : {32, 16, 4})
-        for (; w <= W && c + w <= cols; c += w)
-            fast_gemm_thin_neon_cols(M, max_rows, w, K, A, lda, B + c, ldb, alpha, beta, C + c, ldc, w);
-    if (c < cols) {
-        AutoBuffer<float> tail((size_t)K * 4);
-        for (int k = 0; k < K; k++)
-            for (int i = 0; i < 4; i++)
-                tail[(size_t)k * 4 + i] = c + i < cols ? B[(size_t)k * ldb + c + i] : 0.f;
-        fast_gemm_thin_neon_cols(M, max_rows, 4, K, A, lda, tail.data(), 4, alpha, beta, C + c, ldc, cols - c);
-    }
-}
-
-// Columns are split into tasks of at least 64K multiply-adds, about 4 per thread.
-void fastGemmThinKernel(int M, int N, int K, float alpha, const float* A, int lda0, int lda1,
-                        const float* B, int ldb, bool packed, float beta, float* C, int ldc, bool multi_thread) {
-    if (M <= 0 || N <= 0)
-        return; // empty C; with K == 0 the kernel below already writes beta * C
-    AutoBuffer<float> a_buf;
-    if (lda1 != 1) {
-        // Transposed A: copy the few rows once so they are contiguous.
-        a_buf.allocate((size_t)M * K);
-        for (int m = 0; m < M; m++)
-            for (int k = 0; k < K; k++)
-                a_buf[(size_t)m * K + k] = A[m * lda0 + k * lda1];
-        A = a_buf.data();
-        lda0 = K;
-    }
-
-    // With 1-2 rows and row-major B, 32 columns per block read whole 128-byte cache lines.
-    const int W = !packed && M <= 2 ? 32 : FAST_GEMM_THIN_NEON_W;
-    const int max_rows = W == 32 ? 2 : FAST_GEMM_THIN_NEON_MAX_ROWS;
-    const int n_blocks = (N + W - 1) / W;
-    const int nthreads = multi_thread ? getNumThreads() : 1;
-    const double by_work = std::max(1., (double)M * N * K / FAST_GEMM_THIN_NEON_TASK_MACS);
-    int n_tasks = (int)std::min(std::min((double)(nthreads > 1 ? 4 * nthreads : 1), by_work), (double)n_blocks);
-    const int blocks_per_task = (n_blocks + n_tasks - 1) / n_tasks;
-    n_tasks = (n_blocks + blocks_per_task - 1) / blocks_per_task;
-
-    auto fn = [&](const Range& r) {
-        for (int t = r.start; t < r.end; t++) {
-            const int blk0 = t * blocks_per_task, blk1 = std::min(n_blocks, blk0 + blocks_per_task);
-            if (packed) {
-                for (int blk = blk0; blk < blk1; blk++)
-                    fast_gemm_thin_neon_cols(M, max_rows, W, K, A, lda0, B + (size_t)blk * W * K, W,
-                                             alpha, beta, C + blk * W, ldc, std::min(W, N - blk * W));
-            } else {
-                const int j0 = blk0 * W;
-                fast_gemm_thin_neon_rowmajor(M, max_rows, W, K, A, lda0, B + j0, ldb,
-                                             alpha, beta, C + j0, ldc, std::min(blk1 * W, N) - j0);
-            }
-        }
-    };
-    if (n_tasks > 1)
-        parallel_for_(Range(0, n_tasks), fn, n_tasks);
-    else
-        fn(Range(0, 1));
-}
-#endif // CV_NEON && CV_NEON_AARCH64
-
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
 CV_CPU_OPTIMIZATION_NAMESPACE_END
@@ -1523,6 +1382,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_END
 
 #undef FAST_GEMM_STORAGE
 #undef FAST_GEMM_MAX_STACKBUF
+#undef FAST_GEMM_MIN_TILE_MACS
 #ifdef FAST_GEMM_F32_MC
 #undef FAST_GEMM_F32_MC
 #endif
@@ -1538,7 +1398,11 @@ CV_CPU_OPTIMIZATION_NAMESPACE_END
 #ifdef FAST_GEMM_F32_PACKED_STRIDE_K
 #undef FAST_GEMM_F32_PACKED_STRIDE_K
 #endif
+#undef FAST_GEMM_F32_ROWS_A
+#undef FAST_GEMM_F32_MIN_SPLIT_NC
 #undef FAST_GEMM_IMPLEMENT_PACK
+#undef FAST_GEMM_LOAD_TO_BUF_6
+#undef FAST_GEMM_LOAD_TO_BUF_BORDERS_6
 #undef FAST_GEMM_LOAD_TO_BUF_8
 #undef FAST_GEMM_LOAD_TO_BUF_BORDERS_8
 #undef FAST_GEMM_LOAD_TO_BUF_12
@@ -1546,6 +1410,7 @@ CV_CPU_OPTIMIZATION_NAMESPACE_END
 #undef FAST_GEMM_LOAD_TO_BUF_16
 #undef FAST_GEMM_LOAD_TO_BUF_BORDERS_16
 #undef FAST_GEMM_PACK_COPY
+#undef FAST_GEMM_PACK_f32_6
 #undef FAST_GEMM_PACK_f32_8
 #undef FAST_GEMM_PACK_f32_12
 #undef FAST_GEMM_PACK_f32_16

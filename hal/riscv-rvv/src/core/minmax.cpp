@@ -146,6 +146,8 @@ inline int minMaxIdxReadTwice(const uchar* src_data, size_t src_step, int width,
             }
         }
     }
+    if (val_min > val_max)  // mask selected nothing
+        val_min = val_max = 0;
     if (minVal)
     {
         *minVal = val_min;
@@ -156,6 +158,23 @@ inline int minMaxIdxReadTwice(const uchar* src_data, size_t src_step, int width,
     }
 
     return CV_HAL_ERROR_OK;
+}
+
+inline bool maskSelectsAny(const uchar* mask, size_t mask_step, int width, int height)
+{
+    for (int i = 0; i < height; i++)
+    {
+        const uchar* mask_row = mask + i * mask_step;
+        int vl;
+        for (int j = 0; j < width; j += vl)
+        {
+            vl = __riscv_vsetvl_e8m8(width - j);
+            auto vec_mask = __riscv_vle8_v_u8m8(mask_row + j, vl);
+            if (__riscv_vfirst(__riscv_vmsne(vec_mask, 0, vl), vl) >= 0)
+                return true;
+        }
+    }
+    return false;
 }
 
 template<typename VEC_T, typename BOOL_T, typename IDX_T, typename T = typename VEC_T::ElemType>
@@ -249,6 +268,12 @@ inline int minMaxIdxReadOnce(const uchar* src_data, size_t src_step, int width, 
         vec_minpos = __riscv_vslidedown(vec_minpos, 1, vlmax);
         vec_maxpos = __riscv_vslidedown(vec_maxpos, 1, vlmax);
     }
+    const bool found_min = val_min < std::numeric_limits<T>::max();
+    const bool found_max = val_max > std::numeric_limits<T>::lowest();
+    if (!found_min && !found_max && mask && !maskSelectsAny(mask, mask_step, width, height))
+        val_min = val_max = 0;  // mask selected nothing, indices are already -1
+    else if (!found_min || !found_max)
+        return CV_HAL_ERROR_NOT_IMPLEMENTED;  // all NaN or at the type limit, use the generic code
     if (minVal)
     {
         *minVal = val_min;
@@ -266,6 +291,10 @@ int minMaxIdx(const uchar* src_data, size_t src_step, int width, int height, int
 {
     if (!mask_step)
         mask_step = src_step;
+    if (minIdx)
+        minIdx[0] = minIdx[1] = -1;
+    if (maxIdx)
+        maxIdx[0] = maxIdx[1] = -1;
 
     switch (depth)
     {

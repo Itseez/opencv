@@ -450,25 +450,45 @@ class aruco_objdetect_test(NewOpenCVTests):
 
     def test_draw_detected_charuco(self):
         detected_points = [[[10, 10], [50, 10], [50, 50], [10, 50]]]
+
+        def check_painted(corners, charuco_ids=None):
+            img = np.zeros((60, 60), dtype=np.uint8)
+            img = cv.aruco.drawDetectedCornersCharuco(img, corners, charucoIds=charuco_ids, cornerColor=255)
+
+            # check that the 4 charuco corners are painted
+            contours, _ = cv.findContours(img, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+            self.assertEqual(len(contours), 4)
+            for contour in contours:
+                center_x = round(np.average(contour[:, 0, 0]))
+                center_y = round(np.average(contour[:, 0, 1]))
+                center = [center_x, center_y]
+                self.assertTrue(center in detected_points[0])
+
+        # legacy (N, 1, 2) shape and 5.x (N, 2) shape (both int32 and float32)
+        check_painted(np.array(detected_points).reshape(-1, 1, 2))
+        check_painted(np.array(detected_points).reshape(-1, 2))
+        check_painted(np.array(detected_points, dtype=np.float32).reshape(-1, 2))
+
+        # non-continuous (N, 2) slice
+        padded = np.zeros((4, 3), dtype=np.float32)
+        padded[:, :2] = np.array(detected_points, dtype=np.float32).reshape(-1, 2)
+        check_painted(padded[:, :2])
+
+        # end-to-end detectBoard -> drawDetectedCornersCharuco
+        aruco_dict = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_250)
+        board = cv.aruco.CharucoBoard((3, 3), 1.0, .8, aruco_dict)
+        board_img = board.generateImage((300, 300))
+        charuco_corners, charuco_ids, _, _ = cv.aruco.CharucoDetector(board).detectBoard(board_img)
+        self.assertEqual(charuco_corners.shape, (4, 2))
+        vis = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners)
+        self.assertFalse(np.array_equal(vis, board_img))
+        vis_with_ids = cv.aruco.drawDetectedCornersCharuco(board_img.copy(), charuco_corners, charuco_ids)
+        self.assertFalse(np.array_equal(vis_with_ids, vis))
+
+        # invalid shapes must throw Exception
         img = np.zeros((60, 60), dtype=np.uint8)
-
-        # add extra dimension in Python to create Nx1 Mat with 2 channels
-        points = np.array(detected_points).reshape(-1, 1, 2)
-        img = cv.aruco.drawDetectedCornersCharuco(img, points, cornerColor=255)
-
-        # check that the 4 charuco corners are painted
-        contours, _ = cv.findContours(img, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
-        self.assertEqual(len(contours), 4)
-        for contour in contours:
-            center_x = round(np.average(contour[:, 0, 0]))
-            center_y = round(np.average(contour[:, 0, 1]))
-            center = [center_x, center_y]
-            self.assertTrue(center in detected_points[0])
-
-        # must throw Exception without extra dimension
-        points2 = np.array(detected_points)
-        with self.assertRaises(Exception):
-            img = cv.aruco.drawDetectedCornersCharuco(img, points2, borderColor=255)
+        with self.assertRaises(cv.error):
+            cv.aruco.drawDetectedCornersCharuco(img, np.zeros((4, 3), dtype=np.float32), cornerColor=255)
 
     def test_draw_detected_diamonds(self):
         detected_points = [[[10, 10], [50, 10], [50, 50], [10, 50]]]
@@ -515,6 +535,45 @@ class aruco_objdetect_test(NewOpenCVTests):
         self.assertEqual(2, len(dictIndices))
         self.assertEqual(0, dictIndices[0])
         self.assertEqual(1, dictIndices[1])
+
+    def test_nested_markers(self):
+        # nest marker 1 of DICT_4X4_50, half a cell wide, in the top left cell of marker 0 (a white cell)
+        binary = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_50)
+        cell, margin = 120, 120
+        outer = cv.aruco.generateImageMarker(binary, 0, 6 * cell)
+        inner = cv.aruco.generateImageMarker(binary, 1, cell // 2)
+        outer[5 * cell // 4:7 * cell // 4, 5 * cell // 4:7 * cell // 4] = inner
+
+        # the cell ratio dictionary of both markers is built from the composed image
+        rows = [cv.aruco.Dictionary.getRatioListFromCellRatios(cv.aruco.Dictionary.getCellRatiosFromImage(m, 4))
+                for m in (outer, inner)]
+        dictionary = cv.aruco.Dictionary(np.concatenate(rows), 4, 0, cv.aruco.DICT_ENCODING_CELL_RATIO)
+        self.assertEqual(cv.aruco.DICT_ENCODING_CELL_RATIO, dictionary.dictEncoding)
+
+        img = np.pad(outer, pad_width=margin, mode='constant', constant_values=255)
+        params = cv.aruco.DetectorParameters()
+        params.detectNestedMarkers = True
+        corners, ids, _ = cv.aruco.ArucoDetector(dictionary, params).detectMarkers(img)
+        self.assertEqual(sorted(ids.ravel().tolist()), [0, 1])
+
+        # the corners of the nested marker are where it was pasted
+        inner_corners = corners[ids.ravel().tolist().index(1)].reshape(4, 2)
+        first, last = margin + 5 * cell // 4, margin + 7 * cell // 4
+        expected = np.array([[first, first], [last, first], [last, last], [first, last]], np.float32)
+        self.assertLess(np.abs(inner_corners - expected).max(), 2.)
+
+    def test_cell_ratio_dictionary_helpers(self):
+        binary = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_50)
+        expected = (binary.getMarkerBits(0) * 100).astype(np.uint8)
+        marker = cv.aruco.generateImageMarker(binary, 0, 101)
+        measured = cv.aruco.Dictionary.getCellRatiosFromImage(marker, 4)
+        np.testing.assert_array_equal(expected, measured)
+
+        # a dictionary built from the measured ratios identifies the marker and its rotation
+        ratios = cv.aruco.Dictionary.getRatioListFromCellRatios(measured)
+        custom = cv.aruco.Dictionary(ratios, 4, 0, cv.aruco.DICT_ENCODING_CELL_RATIO)
+        self.assertEqual(cv.aruco.DICT_ENCODING_CELL_RATIO, custom.dictEncoding)
+        self.assertEqual((True, 0, 1), custom.identify(binary.getMarkerBits(0, 1), 0., 0.49))
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()

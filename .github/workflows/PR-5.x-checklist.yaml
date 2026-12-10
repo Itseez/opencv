@@ -1,0 +1,89 @@
+name: PR:5.x checklist
+
+on:
+  pull_request:
+    branches: [5.x]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+concurrency:
+  group: PR-5.x-checklist-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checklist:
+    name: PR readiness checklist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the PR description against the base template
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const title = 'Pull Request Readiness Checklist';
+
+            function readChecklist(markdown) {
+              const sections = [];
+              let rows;
+              let fence;
+              let current;
+              for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+                const marker = line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+                if (fence) {
+                  if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+                    fence = undefined;
+                  }
+                  continue;
+                }
+                if (marker) {
+                  fence = marker[1];
+                  current = undefined;
+                  continue;
+                }
+                const heading = line.match(/^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+                if (heading) {
+                  rows = heading[1] === title ? [] : undefined;
+                  if (rows) sections.push(rows);
+                  current = undefined;
+                  continue;
+                }
+                if (!rows) continue;
+                const item = line.match(/^ {0,3}[-+*][ \t]+\[([ xX])\][ \t]+(\S.*)$/);
+                if (item) {
+                  current = { checked: item[1] !== ' ', text: item[2] };
+                  rows.push(current);
+                } else if (current && /^(?: {2,}|\t)[ \t]*\S/.test(line)) {
+                  current.text += ' ' + line.trim();
+                } else {
+                  current = undefined;
+                }
+              }
+              if (sections.length !== 1) return [];
+              return sections[0].map(row => ({ ...row, text: row.text.trim().replace(/\s+/g, ' ') }));
+            }
+
+            const pr = context.payload.pull_request;
+            const { data } = await github.rest.repos.getContent({
+              ...context.repo,
+              path: '.github/PULL_REQUEST_TEMPLATE.md',
+              ref: pr.base.sha,
+            });
+            const template = Buffer.from(data.content, 'base64').toString('utf8');
+            const expected = readChecklist(template);
+            const actual = readChecklist(pr.body ?? '');
+
+            if (!expected.length) {
+              core.setFailed('The base PR template has no readiness checklist.');
+              return;
+            }
+            if (actual.length !== expected.length || expected.some((row, i) => row.text !== actual[i].text)) {
+              core.setFailed('Keep one Pull Request Readiness Checklist with the same items, wording and order as the base PR template.');
+              return;
+            }
+            if (expected.some((row, i) => row.checked && !actual[i].checked)) {
+              core.setFailed('Please review and acknowledge the required license items in the PR readiness checklist.');
+              return;
+            }
+            core.info('The PR readiness checklist matches the template and includes the required acknowledgments.');

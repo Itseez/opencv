@@ -66,7 +66,7 @@ bool buildMSTKruskal(int numNodes,
     for (const auto &e : sortedEdges)
     {
         int u = e.source, v = e.target;
-        if (u >= numNodes || v >= numNodes)
+        if (u < 0 || v < 0 || u >= numNodes || v >= numNodes)
             return false;
         if (u == v)
             continue;
@@ -90,7 +90,7 @@ bool buildMSTPrim(int numNodes,
     for (const auto& e : edges)
     {
         int u = e.source, v = e.target;
-        if (u >= numNodes || v >= numNodes)
+        if (u < 0 || v < 0 || u >= numNodes || v >= numNodes)
             return false;
         if (u == v)
             continue;

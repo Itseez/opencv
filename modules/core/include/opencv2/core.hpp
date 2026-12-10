@@ -415,6 +415,8 @@ The function can also be emulated with a matrix expression, for example:
     ...
     A.row(0) = A.row(1)*2 + A.row(2);
 @endcode
+@note CV_Bool inputs are not supported: scaling a logical value is not meaningful. Convert the
+inputs to another type first.
 @param src1 first input array.
 @param alpha scale factor for the first array.
 @param src2 second input array of the same size and type as src1.
@@ -858,10 +860,10 @@ extremums are searched across the whole array or, if mask is not an empty array,
 array region. In case of a sparse matrix, the minimum is found among non-zero elements
 only. Multi-channel input is supported without mask and extremums indexes (should be nullptr).
 @note When minIdx is not NULL, it must have at least 2 elements (as well as maxIdx), even if src is
-a single-row or single-column matrix. In OpenCV (following MATLAB) each array has at least 2
-dimensions, i.e. single-column matrix is Mx1 matrix (and therefore minIdx/maxIdx will be
-(i1,0)/(i2,0)) and single-row matrix is 1xN matrix (and therefore minIdx/maxIdx will be
-(0,j1)/(0,j2)).
+a single-row, single-column or 1D matrix. A single-column matrix is an Mx1 matrix (and therefore
+minIdx/maxIdx will be (i1,0)/(i2,0)), a single-row matrix is a 1xN matrix (and therefore
+minIdx/maxIdx will be (0,j1)/(0,j2)), and a 1D matrix gives (j1,0)/(j2,0). If no element is found
+(for example, the mask is all zeros), every index is set to -1.
 @note NaN handling is left unspecified, see patchNaNs() and finiteMask().
 @param src input single-channel array.
 @param minVal pointer to the returned minimum value; NULL is used if not required.
@@ -1649,14 +1651,6 @@ or array and a scalar:
 @sa max, compare, inRange, minMaxLoc
 */
 CV_EXPORTS_W void min(InputArray src1, InputArray src2, OutputArray dst);
-/** @overload
-needed to avoid conflicts with const _Tp& std::min(const _Tp&, const _Tp&, _Compare)
-*/
-CV_EXPORTS void min(const Mat& src1, const Mat& src2, Mat& dst);
-/** @overload
-needed to avoid conflicts with const _Tp& std::min(const _Tp&, const _Tp&, _Compare)
-*/
-CV_EXPORTS void min(const UMat& src1, const UMat& src2, UMat& dst);
 
 /** @brief Calculates per-element maximum of two arrays or an array and a scalar.
 
@@ -1670,14 +1664,6 @@ or array and a scalar:
 @sa  min, compare, inRange, minMaxLoc, @ref MatrixExpressions
 */
 CV_EXPORTS_W void max(InputArray src1, InputArray src2, OutputArray dst);
-/** @overload
-needed to avoid conflicts with const _Tp& std::min(const _Tp&, const _Tp&, _Compare)
-*/
-CV_EXPORTS void max(const Mat& src1, const Mat& src2, Mat& dst);
-/** @overload
-needed to avoid conflicts with const _Tp& std::min(const _Tp&, const _Tp&, _Compare)
-*/
-CV_EXPORTS void max(const UMat& src1, const UMat& src2, UMat& dst);
 
 /** @brief Calculates a square root of array elements.
 
@@ -1842,9 +1828,9 @@ CV_EXPORTS_W bool checkRange(InputArray a, bool quiet = true, CV_OUT Point* pos 
 /** @brief Replaces NaNs (Not-a-Number values) in a matrix with the specified value.
 
 This function modifies the input matrix in-place.
-The input matrix must be of type `CV_16F`, `CV_16BF`, `CV_32F` or `CV_64F`; other types are not supported.
+The input matrix must be of type `CV_16F`, `CV_16BF`, `CV_32F`, `CV_64F`, `CV_8F_E4M3FN` or `CV_8F_E4M3FNUZ`; other types are not supported.
 
-@param a Input/output matrix (CV_16F, CV_16BF, CV_32F or CV_64F type).
+@param a Input/output matrix (CV_16F, CV_16BF, CV_32F, CV_64F, CV_8F_E4M3FN or CV_8F_E4M3FNUZ type).
 @param val Value used to replace NaNs (defaults to 0).
 */
 CV_EXPORTS_W void patchNaNs(InputOutputArray a, double val = 0);
@@ -1852,7 +1838,7 @@ CV_EXPORTS_W void patchNaNs(InputOutputArray a, double val = 0);
 /** @brief Generates a mask of finite float values, i.e. not NaNs nor Infs.
 
 An element is set to 255 (all 1-bits) if all channels are finite.
-@param src Input matrix, should contain CV_16F, CV_16BF, CV_32F or CV_64F elements of 1 to 4 channels
+@param src Input matrix, should contain CV_16F, CV_16BF, CV_32F, CV_64F, CV_8F_E4M3FN or CV_8F_E4M3FNUZ elements of 1 to 4 channels
 @param mask Output matrix of the same size as input of type CV_8UC1
 */
 CV_EXPORTS_W void finiteMask(InputArray src, OutputArray mask);

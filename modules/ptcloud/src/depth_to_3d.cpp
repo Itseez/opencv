@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "depth_to_3d.hpp"
+#include "opencv2/core/hal/intrin.hpp"
 
 namespace cv
 {
@@ -125,9 +126,36 @@ static void depthTo3dMask(const cv::Mat& depth, const cv::Mat& K, const cv::Mat&
     points3d = points3d.reshape(4, 1);
 }
 
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+// One row of the dense no-mask path, with a scalar tail.
+template<typename T>
+static void depthTo3dRowVec(const T* x_cache, const T* z, T y_val, Vec<T, 4>* point, int n)
+{
+    typedef decltype(vx_load(static_cast<const T*>(nullptr))) VT;
+    const int vl = VTraits<VT>::vlanes();
+    const VT yv = v_setall_<VT>(y_val);
+    const VT zero = v_setzero_<VT>();
+    int i = 0;
+    for (; i + vl <= n; i += vl)
+    {
+        VT zv = vx_load(z + i);
+        VT xv = vx_load(x_cache + i);
+        v_store_interleave(reinterpret_cast<T*>(point + i), v_mul(xv, zv), v_mul(yv, zv), zv, zero);
+    }
+    for (; i < n; ++i)
+    {
+        T zz = z[i];
+        point[i][0] = x_cache[i] * zz;
+        point[i][1] = y_val * zz;
+        point[i][2] = zz;
+        point[i][3] = 0;
+    }
+}
+#endif
+
 /**
  * @param K
- * @param depth the depth image
+ * @param in_depth the depth image
  * @param points3d the resulting 3d points
  */
 template<typename T>
@@ -147,27 +175,39 @@ void depthTo3dNoMask(const cv::Mat& in_depth, const cv::Mat_<T>& K, cv::Mat& poi
 
     // Pre-compute some constants
     cv::Mat_<T> x_cache(1, in_depth.cols), y_cache(in_depth.rows, 1);
-    T* x_cache_ptr = x_cache[0], * y_cache_ptr = y_cache[0];
-    for (int x = 0; x < in_depth.cols; ++x, ++x_cache_ptr)
-        *x_cache_ptr = (x - ox) * inv_fx;
-    for (int y = 0; y < in_depth.rows; ++y, ++y_cache_ptr)
-        *y_cache_ptr = (y - oy) * inv_fy;
+    for (int x = 0; x < in_depth.cols; ++x)
+        x_cache(0, x) = (x - ox) * inv_fx;
+    for (int y = 0; y < in_depth.rows; ++y)
+        y_cache(y, 0) = (y - oy) * inv_fy;
 
-    y_cache_ptr = y_cache[0];
-    for (int y = 0; y < in_depth.rows; ++y, ++y_cache_ptr)
+    parallel_for_(Range(0, in_depth.rows), [&](const Range& range)
     {
-        cv::Vec<T, 4>* point = points3d.ptr<cv::Vec<T, 4> >(y);
-        const T* x_cache_ptr_end = x_cache[0] + in_depth.cols;
-        const T* depth = z_mat[y];
-        for (x_cache_ptr = x_cache[0]; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
+        for (int y = range.start; y < range.end; ++y)
         {
-            T z = *depth;
-            (*point)[0] = (*x_cache_ptr) * z;
-            (*point)[1] = (*y_cache_ptr) * z;
-            (*point)[2] = z;
-            (*point)[3] = 0;
+            cv::Vec<T, 4>* point = points3d.ptr<cv::Vec<T, 4> >(y);
+            const T* depth = z_mat[y];
+            const T* x_cache_ptr = x_cache[0];
+            const T* y_cache_ptr = y_cache[y];
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            if constexpr (sizeof(T) == 4)
+            {
+                depthTo3dRowVec(x_cache_ptr, depth, *y_cache_ptr, point, in_depth.cols);
+            }
+            else
+#endif
+            {
+                const T* x_cache_ptr_end = x_cache_ptr + in_depth.cols;
+                for (; x_cache_ptr != x_cache_ptr_end; ++x_cache_ptr, ++point, ++depth)
+                {
+                    T z = *depth;
+                    (*point)[0] = (*x_cache_ptr) * z;
+                    (*point)[1] = (*y_cache_ptr) * z;
+                    (*point)[2] = z;
+                    (*point)[3] = 0;
+                }
+            }
         }
-    }
+    }, in_depth.total() / static_cast<double>(1 << 16));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

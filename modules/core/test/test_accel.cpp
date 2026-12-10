@@ -6,6 +6,7 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/core/private/accel_backend.hpp"
+#include "opencv2/core/utils/configuration.private.hpp"
 
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
@@ -1033,6 +1034,51 @@ TEST_F(Core_Accel, mat_calls_are_not_affected)
     EXPECT_EQ(0u, emu().transferred());
 }
 
+void checkFlipTransposeEveryElementSize(const accel::Device& d)
+{
+    for (int bytes : { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 })
+        for (bool oddOffset : { false, true })
+        {
+            SCOPED_TRACE(cv::format("bytes=%d oddOffset=%d", bytes, oddOffset));
+            const Mat src = randomMat(Size(37, 37), CV_8UC(bytes));
+            UMat u, storage;
+            if (oddOffset)
+            {
+                // The odd row step misaligns the view; the column offset remains a whole element
+                // so UMat::ndoffset() can describe it without rounding away a byte offset.
+                storage.createOn(d, Size(38 * bytes + 1, 39), CV_8UC1);
+                u = storage(Rect(bytes, 1, 37 * bytes, 37)).reshape(bytes);
+                src.copyTo(u);
+            }
+            else
+                u = src.upload(d);
+            for (int code = -1; code <= 1; ++code)
+            {
+                UMat output;
+                Mat expected;
+                cv::flip(src, expected, code);
+                cv::flip(u, output, code);
+                EXPECT_TRUE(output.u->hostCopyObsolete());
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+                cv::flip(u, u, code);
+                EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF));
+                src.copyTo(u);
+            }
+            UMat output;
+            cv::transpose(u, output);
+            EXPECT_TRUE(output.u->hostCopyObsolete());
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+            cv::transpose(u, u);
+            EXPECT_EQ(0, cvtest::norm(src.t(), toHost(u), NORM_INF));
+        }
+}
+
+TEST_F(Core_Accel, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_DISCRETE));
+    checkFlipTransposeEveryElementSize(emuDevice(EMU_SHARED));
+}
+
 #if defined(HAVE_CUDA) || defined(HAVE_HIP)
 
 accel::Device gpuDevice(const std::string& backend)
@@ -1052,6 +1098,62 @@ bool writtenByDevice(const UMat& m)
 }
 
 typedef testing::TestWithParam<std::string> Core_Accel_GPU;
+
+TEST_P(Core_Accel_GPU, kernels_are_launched)
+{
+    const accel::Device device = gpuDevice(GetParam());
+    accel::CoreOps* ops = device.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    Mat src = randomMat(Size(97, 129), CV_8UC4), expected;
+    UMat input = src.upload(device), flipped, transposed;
+    flipped.createOn(device, src.size(), src.type());
+    transposed.createOn(device, Size(src.rows, src.cols), src.type());
+    // The direct backend result is true only after a successful GPU launch. UMat flags
+    // alone cannot distinguish a launch from fallback on a shared-memory APU.
+    ASSERT_TRUE(ops->flip(input, flipped, 1, device.threadStream()));
+    ASSERT_TRUE(ops->transpose(input, transposed, device.threadStream()));
+    accel::synchronize(device);
+    cv::flip(src, expected, 1);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(flipped), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(src.t(), toHost(transposed), NORM_INF));
+}
+
+TEST_P(Core_Accel_GPU, flip_transpose_every_element_size)
+{
+    checkFlipTransposeEveryElementSize(gpuDevice(GetParam()));
+}
+
+TEST_P(Core_Accel_GPU, failed_jit_runs_on_the_cpu)
+{
+#ifndef OPENCV_TEST_ACCEL_CUDA_JIT
+    if (GetParam() == "cuda") throw SkipTestException("CUDA HAL uses AOT in this build");
+#endif
+#ifndef OPENCV_TEST_ACCEL_HIP_JIT
+    if (GetParam() == "hip") throw SkipTestException("HIP HAL uses AOT in this build");
+#endif
+    const char* key = GetParam() == "hip" ? "OPENCV_ACCEL_HIPRTC_LIBRARY" : "OPENCV_ACCEL_NVRTC_LIBRARY";
+    const String path = utils::getConfigurationParameterString(key, "");
+    if (path.find("/nonexistent/") != 0)
+        throw SkipTestException("run in a fresh JIT-enabled process with a /nonexistent/ compiler library override");
+    const accel::Device d = gpuDevice(GetParam());
+    const Mat src = randomMat(Size(31, 29), CV_8UC3);
+    UMat u = src.upload(d);
+    // Call the real GPU operation directly: it must decline before any launch, not throw.
+    accel::CoreOps* ops = d.ops<accel::CoreOps>("core");
+    ASSERT_TRUE(ops != 0);
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        UMat output;
+        output.createOn(d, src.size(), src.type());
+        EXPECT_FALSE(ops->flip(u, output, 1, d.threadStream()));
+        Mat expected;
+        cv::flip(src, expected, 1);
+        EXPECT_NO_THROW(cv::flip(u, output, 1));
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(output), NORM_INF));
+        EXPECT_NO_THROW(cv::transpose(u, output));
+        EXPECT_EQ(0, cvtest::norm(src.t(), toHost(output), NORM_INF));
+    }
+}
 
 TEST_P(Core_Accel_GPU, flip_and_transpose)
 {

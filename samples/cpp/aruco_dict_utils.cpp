@@ -324,6 +324,10 @@ int main(int argc, char *argv[])
             cerr << "Invalid dictionary file" << endl;
             return 0;
         }
+        if (dictionary.dictEncoding != aruco::DICT_ENCODING_BINARY) {
+            cerr << "aruco_dict_utils requires a binary ArUco dictionary" << endl;
+            return 1;
+        }
     }
     else if (outputFile.empty() || nMarkers == 0 || markerSize == 0) {
         cerr << "Dictionary not specified" << endl;

@@ -19,7 +19,9 @@ ocv_add_dispatched_file("layers/cpu_kernels/activation_kernels" AVX AVX2 NEON NE
 ocv_add_dispatched_file("layers/cpu_kernels/flash_attention" AVX2)
 # no AVX: below AVX2 the intrinsics are 128-bit and the baseline copy runs faster
 ocv_add_dispatched_file("layers/cpu_kernels/fast_gemm_thin" AVX2 NEON RVV LASX)
+ocv_add_dispatched_file("layers/cpu_kernels/matmulnbits_kernels" AVX2 AVX512_SKX NEON)
 ocv_add_dispatched_file_force_all("layers/cpu_kernels/gridsample_kernels" AVX AVX2 NEON RVV LASX)
+ocv_add_dispatched_file_force_all("dnn_utils" AVX AVX2 AVX512_SKX AVX512_ICL NEON RVV LASX)
 
 ocv_add_module(dnn opencv_core opencv_imgproc opencv_geometry OPTIONAL opencv_imgcodecs WRAP python java objc js)
 
@@ -136,7 +138,7 @@ if(WITH_ONNXRUNTIME)
   if(DOWNLOAD_ONNXRUNTIME OR DOWNLOAD_ONNXRUNTIME_GPU)
     set(_ort_download_requested ON)
     set(_ort_download_forced ON)
-  elseif(NOT HAVE_ONNXRUNTIME)
+  elseif(NOT HAVE_ONNX)
     set(_ort_download_requested ON)
     message(STATUS "DNN: ONNX Runtime was not found in system paths, attempting to download prebuilt package")
   endif()

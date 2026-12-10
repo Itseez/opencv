@@ -36,6 +36,14 @@ TEST(CommandLineParser, testFailure)
     EXPECT_FALSE(parser.check());
 }
 
+TEST(CommandLineParser, testMalformedKeyDescription)
+{
+    const char* argv[] = {"<bin>"};
+    const int argc = 1;
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a }"), cv::Exception);
+    EXPECT_THROW(cv::CommandLineParser(argc, argv, "{ a | 1 }"), cv::Exception);
+}
+
 TEST(CommandLineParser, testHas_noValues)
 {
     const char* argv[] = {"<bin>", "-h", "--info"};

@@ -7,6 +7,7 @@
 #include "../op_cuda.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
+#include "cpu_kernels/gemm_select.hpp"
 #include "cpu_kernels/flash_attention.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
@@ -18,12 +19,9 @@
 namespace cv { namespace dnn {
 
 static void packWeight(size_t num_heads, size_t head_size, size_t input_hidden_size,
-                       const float *weight_data, size_t hidden_size, std::vector<float> &packed_weight, const FastGemmOpt &opt) {
+                       const float *weight_data, size_t hidden_size, float *packed_weight_data, const FastGemmOpt &opt) {
     // num_heads * pack(head_size, input_hidden_size)
     size_t pack_size = fastGemmPackBSize(head_size, input_hidden_size, opt);
-    size_t packed_weight_size = num_heads * pack_size;
-    packed_weight.resize(packed_weight_size, 0.f);
-    auto *packed_weight_data = packed_weight.data();
     for (size_t i = 0; i < num_heads; i++) {
         fastGemmPackB(false, head_size, input_hidden_size, weight_data, hidden_size, packed_weight_data, opt);
         packed_weight_data += pack_size;
@@ -156,7 +154,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         qkv_head_sizes[0] = static_cast<size_t>(qkv_hidden_sizes[0] / num_heads);
         qkv_head_sizes[1] = static_cast<size_t>(qkv_hidden_sizes[1] / num_heads);
 
-        scale = 1.f / params.get<float>("scale", sqrt(qkv_head_sizes[0]));
+        scale = 1.f / params.get<float>("scale", std::sqrt(qkv_head_sizes[0]));
 
         output_ndims = params.get<int>("output_ndims", 3);
 
@@ -351,10 +349,17 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         qkv_head_sizes[2] = static_cast<size_t>(qkv_hidden_sizes[2] / num_heads);
 
         const auto *weight_data = weight.ptr<const float>();
+        const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
+        if (gemmEngineEnabled()) {
+            // Engine packs: one slice per head, heads are column blocks of the weight.
+            for (int q = 0; q < 3; q++)
+                engine_weight[q].pack(weight_data + col_ofs[q], hidden_size * sizeof(float), (int)qkv_head_sizes[q],
+                                      (int)input_hidden_size, false, (int)num_heads, qkv_head_sizes[q]);
+            return;
+        }
 #ifdef HAVE_MLAS
         // One MLAS-packed [input_hidden_size, head_size] slice per (Q/K/V, head).
         if (mlasAvailable() && !opt.use_rvv) {
-            const size_t col_ofs[3] = {0, qkv_hidden_sizes[0], qkv_hidden_sizes[0] + qkv_hidden_sizes[1]};
             size_t total = 0;
             bool sizes_ok = true;
             for (int t = 0; t < 3; t++) {
@@ -373,22 +378,28 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
                                             weight_data + col_ofs[t] + h * qkv_head_sizes[t], (int)hidden_size,
                                             packed_qkv_mlas.ptr() + packed_qkv_ofs[t] + h * packed_qkv_step[t]);
                 if (ok) {
-                    packed_weight_q.clear();
-                    packed_weight_k.clear();
-                    packed_weight_v.clear();
+                    packed_weight.clear();
                     return;
                 }
             }
         }
         packed_qkv_mlas.release();
 #endif
-        packWeight(num_heads, qkv_head_sizes[0], input_hidden_size, weight_data,                                             hidden_size, packed_weight_q, opt);
-        packWeight(num_heads, qkv_head_sizes[1], input_hidden_size, weight_data + qkv_hidden_sizes[0],                       hidden_size, packed_weight_k, opt);
-        packWeight(num_heads, qkv_head_sizes[2], input_hidden_size, weight_data + qkv_hidden_sizes[0] + qkv_hidden_sizes[1], hidden_size, packed_weight_v, opt);
+        // The fastGemm-packed slices share one buffer too, so one fastGemmBatch can cover Q, K and V.
+        size_t total = 0;
+        for (int t = 0; t < 3; t++) {
+            packed_weight_ofs[t] = total;
+            packed_weight_step[t] = fastGemmPackBSize(qkv_head_sizes[t], input_hidden_size, opt);
+            total += packed_weight_step[t] * num_heads;
+        }
+        packed_weight.resize(total, 0.f);
+        for (int t = 0; t < 3; t++)
+            packWeight(num_heads, qkv_head_sizes[t], input_hidden_size, weight_data + col_ofs[t], hidden_size,
+                       packed_weight.data() + packed_weight_ofs[t], opt);
     }
 
     bool qkvPacked() const {
-        return !packed_weight_q.empty() || !packed_qkv_mlas.empty();
+        return !packed_weight.empty() || !packed_qkv_mlas.empty() || !engine_weight[0].empty();
     }
 
     // Dynamic weights (blobs empty) aren't available yet; forward() packs those.
@@ -441,8 +452,6 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         else if (!qkvPacked())
             packQKV(blobs.front());
 
-        float *packed_weights[3] = {packed_weight_q.data(), packed_weight_k.data(), packed_weight_v.data()};
-        size_t packed_weights_size[3] = {packed_weight_q.size() / num_heads, packed_weight_k.size() / num_heads, packed_weight_v.size() / num_heads};
         CV_Assert(internals.size() == 3 + (do_rotary ? 1 : 0));
 
         if (do_rotary)
@@ -491,17 +500,16 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
                     rotationKernel(taskOutput(i), rope_table.ptr<const float>(), seq_len, qkv_head_sizes[i % 3]);
             };
 
-            opt.multi_thread = false;
+            parallel_for_(Range(0, (int)loops), [&](const Range &r) {
+                for (int i = r.start; i < r.end; i++)
+                    fillBias(i);
+            });
+            // All per-head GEMMs go in one batch, which also splits each GEMM across threads.
+            // Q, K and V go in separate batches only if their head sizes differ.
+            const bool same_size = qkv_head_sizes[0] == qkv_head_sizes[1] && qkv_head_sizes[1] == qkv_head_sizes[2];
             bool projected = false;
 #ifdef HAVE_MLAS
             if (!packed_qkv_mlas.empty()) {
-                parallel_for_(Range(0, (int)loops), [&](const Range &r) {
-                    for (int i = r.start; i < r.end; i++)
-                        fillBias(i);
-                });
-                // All per-head GEMMs in one MLAS batch, which also splits each GEMM across threads.
-                // Q, K and V go in separate batches only if their head sizes differ.
-                const bool same_size = qkv_head_sizes[0] == qkv_head_sizes[1] && qkv_head_sizes[1] == qkv_head_sizes[2];
                 std::vector<const float*> A;
                 std::vector<const void*> B;
                 std::vector<float*> C;
@@ -519,33 +527,55 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
                                                      A.data(), (int)input_hidden_size, B.data(), 1.f, C.data(), N);
                     CV_Assert(projected);
                 }
-                if (do_rotary) {
-                    parallel_for_(Range(0, (int)loops), [&](const Range &r) {
-                        for (int i = r.start; i < r.end; i++)
-                            applyRotary(i);
-                    });
-                }
             }
 #endif
-            if (!projected) {
+            if (!projected && !engine_weight[0].empty()) {
+                // One task per (batch, head, Q/K/V) and block of rows, about four tasks per thread.
+                const int M = (int)seq_len;
+                const int chunks = std::max(1, std::min((4 * getNumThreads() + (int)loops - 1) / (int)loops, (M + 31) / 32));
+                const int rows = (M + chunks - 1) / chunks;
                 double nstripes = loops * seq_len * qkv_head_sizes[0] * input_hidden_size * (1 / 1024.0);
-                parallel_for_(Range(0, (int)loops), [&](const Range &r) {
-                    for (int i = r.start; i < r.end; i++) {
-                        fillBias(i);
-                        const size_t head_size = qkv_head_sizes[i % 3];
-                        auto *packed_weight = packed_weights[i % 3] + packed_weights_size[i % 3] * ((i / 3) % num_heads);
-                        // Single-threaded gemm; outer parallel_for_ already partitions over (batch, head, qkv).
-                        fastGemm(false, seq_len, head_size, input_hidden_size,
-                                1.f, taskInput(i), input_hidden_size,
-                                packed_weight, 1.f, taskOutput(i), head_size, opt);
-                        applyRotary(i);
+                parallel_for_(Range(0, (int)loops * chunks), [&](const Range &r) {
+                    for (int t = r.start; t < r.end; t++) {
+                        const int i = t / chunks, r0 = t % chunks * rows, mr = std::min(rows, M - r0);
+                        if (mr <= 0)
+                            continue;
+                        const size_t N = qkv_head_sizes[i % 3];
+                        engine_weight[i % 3].gemm((int)((i / 3) % num_heads), taskInput(i) + (size_t)r0 * input_hidden_size,
+                                                  input_hidden_size * sizeof(float), false, taskOutput(i) + (size_t)r0 * N,
+                                                  N * sizeof(float), mr, 1.f, 1.f, false);
                     }
                 }, nstripes);
+                projected = true;
+            }
+            if (!projected) {
+                // Same batches with fastGemm; A, B and C are offsets from input_data, packed_weight and Q.
+                std::vector<size_t> A, B, C;
+                for (size_t t = 0; t < (same_size ? 1u : 3u); t++) {
+                    A.clear(); B.clear(); C.clear();
+                    for (size_t i = 0; i < loops; i++) {
+                        if (!same_size && i % 3 != t)
+                            continue;
+                        A.push_back(taskInput(i) - input_data);
+                        B.push_back(packed_weight_ofs[i % 3] + ((i / 3) % num_heads) * packed_weight_step[i % 3]);
+                        C.push_back(taskOutput(i) - Q);
+                    }
+                    const int N = (int)qkv_head_sizes[t];
+                    fastGemmBatch(A.size(), A.data(), B.data(), C.data(), (int)seq_len, N, (int)input_hidden_size, 1.f,
+                                  input_data, (int)input_hidden_size, 1, packed_weight.data(), 1.f, Q, N, opt);
+                }
+            }
+            if (do_rotary) {
+                parallel_for_(Range(0, (int)loops), [&](const Range &r) {
+                    for (int i = r.start; i < r.end; i++)
+                        applyRotary(i);
+                });
             }
         }
 
-        // MLAS flash attention has no mask input.
-        if (mlasAvailable() && !hasMask(inputs.size()))
+        // MLAS flash attention has no mask input. When flashAttentionEnabled(), flashAttention() below
+        // runs on the core GEMM engine instead.
+        if (mlasAvailable() && !hasMask(inputs.size()) && !flashAttentionEnabled())
         {
             const int B   = (int)batch_size;
             const int H   = (int)num_heads;
@@ -655,11 +685,11 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
 
     bool do_rotary;
     std::vector<int> qkv_batch, qkv_seq;  // token grouping from the attention fusion
-    std::vector<float> packed_weight_q;
-    std::vector<float> packed_weight_k;
-    std::vector<float> packed_weight_v;
-    Mat packed_qkv_mlas;  // used instead of packed_weight_q/k/v when MLAS is available
+    std::vector<float> packed_weight;  // fastGemm-packed Q, K and V heads
+    size_t packed_weight_ofs[3] = {0, 0, 0}, packed_weight_step[3] = {0, 0, 0};
+    Mat packed_qkv_mlas;  // used instead of packed_weight when MLAS is available
     size_t packed_qkv_ofs[3] = {0, 0, 0}, packed_qkv_step[3] = {0, 0, 0};
+    EngineGemmB engine_weight[3];  // Q, K, V projections packed for the core GEMM engine (Arm)
     std::vector<unsigned char> flash_scratch;
 
     FastGemmOpt opt;

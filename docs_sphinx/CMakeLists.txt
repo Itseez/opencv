@@ -234,8 +234,9 @@ if(NOT SPHINX_JOBS)
 endif()
 set(_SPHINX_WARNINGS "${CMAKE_CURRENT_BINARY_DIR}/sphinx-warnings.log")
 # opencv.js (JS Try-it): download once into the build dir, bundled into html output.
+option(SPHINX_STAGE_OPENCV_JS "Include opencv.js during the Sphinx build" ON)
 set(_OPENCV_JS "${CMAKE_CURRENT_BINARY_DIR}/opencv.js")
-if(NOT EXISTS "${_OPENCV_JS}")
+if(SPHINX_STAGE_OPENCV_JS AND NOT EXISTS "${_OPENCV_JS}")
   message(STATUS "docs_sphinx: downloading opencv.js (one-time)")
   file(DOWNLOAD "https://docs.opencv.org/5.x/js_tutorials/opencv.js" "${_OPENCV_JS}"
        SHOW_PROGRESS STATUS _DL_STATUS)
@@ -246,7 +247,7 @@ if(NOT EXISTS "${_OPENCV_JS}")
     set(_OPENCV_JS "")
   endif()
 endif()
-if(_OPENCV_JS)
+if(SPHINX_STAGE_OPENCV_JS AND _OPENCV_JS)
   list(APPEND _SPHINX_ENV "OPENCV_JS_PATH=${_OPENCV_JS}")
 endif()
 
@@ -255,6 +256,7 @@ add_custom_target(sphinx
   COMMAND ${CMAKE_COMMAND} -E env ${_SPHINX_ENV}
           ${SPHINX_BUILD} -j ${SPHINX_JOBS} --keep-going
                           -c ${_SPHINX_CONFDIR}
+                          -d ${CMAKE_CURRENT_BINARY_DIR}/.doctrees
                           ${_SPHINX_INPUT_ROOT}
                           ${_SPHINX_OUTDIR}
   WORKING_DIRECTORY ${_SPHINX_CONFDIR}

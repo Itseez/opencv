@@ -779,6 +779,11 @@ MatAllocator* Mat::getStdAllocator()
 void setSize( Mat& m, int _dims, const int* _sz, const size_t* _steps, bool autoSteps)
 {
     CV_Assert( 0 <= _dims && _dims <= CV_MAX_DIM && _dims <= MatShape::MAX_DIMS);
+    if (_sz)
+    {
+        for (int i = 0; i < _dims; i++)
+            CV_Assert( _sz[i] >= 0 );
+    }
 
     m.dims = _dims;
     m.size = MatShape(_dims, _sz);

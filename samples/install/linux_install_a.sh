@@ -1,5 +1,6 @@
 #!/bin/bash
 # This file contains documentation snippets for Linux installation tutorial
+set -e
 if [ "$1" = "--check" ] ; then
 sudo()
 {
@@ -32,7 +33,8 @@ mv opencv-5.x opencv
 # [download]
 
 # [prepare]
-mkdir -p build && cd build
+mkdir -p build
+cd build
 # [prepare]
 
 # [configure]

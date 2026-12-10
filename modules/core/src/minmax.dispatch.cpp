@@ -42,6 +42,9 @@ static void ofs2idx(const Mat& a, size_t ofs, int* idx)
         for( i = d-1; i >= 0; i-- )
             idx[i] = -1;
     }
+
+    if( d == 1 )
+        idx[1] = idx[0] < 0 ? -1 : 0;
 }
 
 #ifdef HAVE_OPENCL
@@ -291,6 +294,12 @@ bool ocl_minMaxIdx( InputArray _src, double* minVal, double* maxVal, int* minLoc
          needMaxLoc ? maxLoc ? maxLoc : locTemp : maxLoc,
          groupnum, src.cols, maxVal2);
 
+    if (src.dims == 1)
+    {
+        if (minLoc) std::swap(minLoc[0], minLoc[1]);
+        if (maxLoc) std::swap(maxLoc[0], maxLoc[1]);
+    }
+
     return true;
 }
 
@@ -462,20 +471,10 @@ void cv::minMaxLoc( InputArray _img, double* minVal, double* maxVal,
     CV_CheckLE(dims, 2, "");
 
     minMaxIdx(_img, minVal, maxVal, (int*)minLoc, (int*)maxLoc, mask);
-    if( minLoc) {
-        if (dims == 2)
-            std::swap(minLoc->x, minLoc->y);
-        else {
-            minLoc->y = 0;
-        }
-    }
-    if( maxLoc) {
-        if (dims == 2)
-            std::swap(maxLoc->x, maxLoc->y);
-        else {
-            maxLoc->y = 0;
-        }
-    }
+    if( minLoc && dims == 2 )
+        std::swap(minLoc->x, minLoc->y);
+    if( maxLoc && dims == 2 )
+        std::swap(maxLoc->x, maxLoc->y);
 }
 
 enum class ReduceMode

@@ -533,7 +533,11 @@ public class Mat extends CleanableMat {
 
     // javadoc: Mat::release()
     public void release() {
-        n_release(nativeObj);
+        try {
+            n_release(nativeObj);
+        } finally {
+            CleanableMat.reachabilityFence(this);
+        }
     }
 
     //

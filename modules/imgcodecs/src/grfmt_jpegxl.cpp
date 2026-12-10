@@ -638,6 +638,17 @@ bool JpegXLEncoder::write(const Mat& img, const std::vector<int>& params)
             JxlEncoderFrameSettingsSetOption(frame_settings, JXL_ENC_FRAME_SETTING_DECODING_SPEED, speed);
         }
     }
+
+    // JXL_ENC_FRAME_SETTING_STRIP_ALPHA is supported with libjxl 0.13.0 and later.
+    // Default setting drops the alpha channel for uniform opaque alpha.
+    // See https://github.com/libjxl/libjxl/pull/4981
+#if JPEGXL_MAJOR_VERSION > 0 || JPEGXL_MINOR_VERSION >= 13
+    if (JXL_ENC_SUCCESS != JxlEncoderFrameSettingsSetOption(frame_settings, JXL_ENC_FRAME_SETTING_STRIP_ALPHA, 0))
+    {
+        CV_LOG_WARNING(nullptr, "Failed to set stripping alpha channel option; uniform opaque alpha channel may be dropped (libjxl 0.13.0+)");
+    }
+#endif
+
     if (JXL_ENC_SUCCESS !=
         JxlEncoderAddImageFrame(frame_settings, &format,
             static_cast<const void*>(image.ptr<uint8_t>()),

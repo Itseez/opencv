@@ -357,6 +357,42 @@ TEST(Imgcodecs_JpegXL, imencode_regression27382_2)
 #endif
 }
 
+enum AlphaState { ALPHA_TRANSPARENT, ALPHA_OPAQUE };
+CV_ENUM(AlphaStateEnum, ALPHA_TRANSPARENT, ALPHA_OPAQUE)
+
+using JxlAlphaTuple = std::tuple<perf::MatType, AlphaStateEnum, int /*quality*/>;
+
+class Imgcodecs_JpegXL_Alpha : public testing::TestWithParam<JxlAlphaTuple> {};
+
+TEST_P(Imgcodecs_JpegXL_Alpha, imencode_preserve_channels)
+{
+    const int type = std::get<0>(GetParam());
+    const AlphaStateEnum alphaState = std::get<1>(GetParam());
+    const int quality = std::get<2>(GetParam());
+
+    const double maxAlpha = (type == CV_32FC4) ? 1.0 : (type == CV_16UC4) ? 65535.0 : 255.0;
+    const double alphaVal = (alphaState == ALPHA_OPAQUE) ? maxAlpha : 0.0;
+    const cv::Mat image(cv::Size(160, 120), type, cv::Scalar(1, 0, 1, alphaVal));
+
+    std::vector<uchar> buffer;
+    EXPECT_NO_THROW(cv::imencode(".jxl", image, buffer, {cv::IMWRITE_JPEGXL_QUALITY, quality}));
+
+    const cv::Mat decoded = cv::imdecode(buffer, cv::IMREAD_UNCHANGED);
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(image.depth(), decoded.depth());
+    EXPECT_EQ(image.channels(), decoded.channels()) << "Do not drop the alpha channel for uniform opaque alpha";
+}
+
+INSTANTIATE_TEST_CASE_P(
+    /**/,
+    Imgcodecs_JpegXL_Alpha,
+    testing::Combine(
+        testing::Values(perf::MatType(CV_8UC4), CV_16UC4, CV_32FC4),
+        AlphaStateEnum::all(),
+        testing::Values(95, 100)
+    )
+);
+
 
 #endif  // HAVE_JPEGXL
 

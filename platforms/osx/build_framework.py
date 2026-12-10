@@ -17,7 +17,9 @@ MACOSX_DEPLOYMENT_TARGET='10.12'  # default, can be changed via command line opt
 class OSXBuilder(Builder):
 
     def checkCMakeVersion(self):
-        assert get_cmake_version() >= (3, 17), "CMake 3.17 or later is required. Current version is {}".format(get_cmake_version())
+        cmake_version = get_cmake_version()
+        if cmake_version < (3, 17):
+            raise RuntimeError("CMake 3.17 or later is required. Current version is {}".format(cmake_version))
 
     def getObjcTarget(self, target):
         # Obj-C generation target

@@ -11,8 +11,9 @@
 namespace cv { namespace dnn {
 
 
+// pos_ids is BxT; when it is null, every batch uses the positions start, start + 1, ...
 static void gather(
-    const uchar* data,  const int64_t* pos_ids,
+    const uchar* data,  const int64_t* pos_ids, const int64_t start,
     const int batch_size, const int seq_len, const int seq_len_max,
     const int dhalf, const int elem_size,
     uchar* out
@@ -26,7 +27,7 @@ static void gather(
         const int t = i % seq_len;
         const int b = i / seq_len;
 
-        int64_t pos_id = pos_ids[b * seq_len + t];
+        int64_t pos_id = pos_ids ? pos_ids[b * seq_len + t] : start + t;
         if (pos_id < 0 || pos_id >= seq_len_max)
         {
             outOfRangeIdx = true;
@@ -230,10 +231,6 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
             x_input_shape.dims == 3 || x_input_shape.dims == 4,
             "RotaryEmbeddingLayer: input must have 3 or 4 dimensions"
         );
-        CV_CheckTrue(
-            x_input_shape.dims == 4 || num_heads > -1,
-            "RotaryEmbeddingLayer: input must have 4 dimensions or num_heads must be specified"
-        );
         const MatShape& cos_cache_shape = inputs[1];
         const MatShape& sin_cache_shape = inputs[2];
         CV_CheckTrue(
@@ -259,18 +256,19 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         outputs.assign(1, inputs[0]);
 
         const bool do_gather = inputs.size() > 3;
+        const bool start_only = do_gather && isStartPosition(inputs[3]);
         if (do_gather)
         {
             CV_CheckTrue(
-                inputs[3].dims == 2,
-                "RotaryEmbeddingLayer: position_ids must have 2 dimensions (BxT)"
+                inputs[3].dims == 2 || start_only,
+                "RotaryEmbeddingLayer: position_ids must have 2 dimensions (BxT) or hold one start position"
             );
             CV_CheckTrue(
                 inputs[1].dims == 2 && inputs[2].dims == 2,
                 "RotaryEmbeddingLayer: when using position_ids, sin_cache and cos_cache must have 2 dimensions (TxD)"
             );
-            const int batch_size = static_cast<int>(inputs[3][0]);
-            const int seq_len = static_cast<int>(inputs[3][1]);
+            const int batch_size = start_only ? x_input_shape[0] : static_cast<int>(inputs[3][0]);
+            const int seq_len = start_only ? x_input_shape[x_input_shape.dims - 2] : static_cast<int>(inputs[3][1]);
             const int d_half = static_cast<int>(cos_cache_shape[cos_cache_shape.dims - 1]);
             // cos
             internals.push_back(MatShape{batch_size, seq_len, d_half});
@@ -289,22 +287,22 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
                 "RotaryEmbeddingLayer: head size must be even");
             CV_CheckTrue(num_heads <= 0 || num_heads == x_input_shape[1],
                 "RotaryEmbeddingLayer: num_heads must match the input's second dimension for 4d input");
-        } else if( x_input_shape.dims == 3 ) {
-            CV_CheckTrue(num_heads > 0, "RotaryEmbeddingLayer: num_heads must be provided for 3d input");
-            CV_CheckTrue(x_input_shape[2] % num_heads == 0,
-                "RotaryEmbeddingLayer: input's last dimension must be divisible by num_heads");
         }
+        const int n_heads = x_input_shape.dims == 4 ? x_input_shape[1] : heads3d(x_input_shape, cos_cache_shape);
 
         // forward() strides the caches by rotary_dim / 2 and indexes them by the input's (batch, seq)
-        const int dim_head = x_input_shape.dims == 4 ? x_input_shape[3] : x_input_shape[2] / num_heads;
+        const int dim_head = x_input_shape.dims == 4 ? x_input_shape[3] : x_input_shape[2] / n_heads;
         const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
         CV_CheckLE(rotary_dim, dim_head, "RotaryEmbeddingLayer: rotary_embedding_dim must not exceed head size");
         CV_CheckEQ(cos_cache_shape[cos_cache_shape.dims - 1], rotary_dim / 2,
             "RotaryEmbeddingLayer: last dimension of sin_cache and cos_cache must be rotary_dim / 2");
         const int seq_len = x_input_shape.dims == 4 ? x_input_shape[2] : x_input_shape[1];
-        const MatShape& bt_shape = do_gather ? inputs[3] : cos_cache_shape;
-        CV_CheckEQ(bt_shape[0], x_input_shape[0], "RotaryEmbeddingLayer: batch size of position_ids or caches must match input");
-        CV_CheckEQ(bt_shape[1], seq_len, "RotaryEmbeddingLayer: sequence length of position_ids or caches must match input");
+        if (!start_only)
+        {
+            const MatShape& bt_shape = do_gather ? inputs[3] : cos_cache_shape;
+            CV_CheckEQ(bt_shape[0], x_input_shape[0], "RotaryEmbeddingLayer: batch size of position_ids or caches must match input");
+            CV_CheckEQ(bt_shape[1], seq_len, "RotaryEmbeddingLayer: sequence length of position_ids or caches must match input");
+        }
         return true;
     }
 
@@ -322,8 +320,7 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         const Mat& sin_cache = do_gather ? internals[1] : inputs[2];
 
         const bool is_data_4d = input.dims == 4;
-        // getMemoryShapes requires num_heads for 3d input and checks it against 4d input
-        const int n_heads = is_data_4d ? input.size[1] : num_heads;
+        const int n_heads = is_data_4d ? input.size[1] : heads3d(shape(input), shape(inputs[1]));
         const int dim_head = is_data_4d ? input.size[3] : (input.size[2] / n_heads);
         const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
         CV_CheckTrue(rotary_dim % 2 == 0, "RotaryEmbeddingLayer: rotary_dim must be even");
@@ -332,14 +329,18 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         if (do_gather)
         {
             const Mat& position_ids = inputs[3];
-            const int batch_size = position_ids.size[0];
+            const int batch_size = input.size[0];
+            // A single value is the start position; gather() derives the rest from it.
+            const bool start_only = isStartPosition(shape(position_ids));
+            const int64_t* pos_ptr = start_only ? nullptr : position_ids.ptr<int64_t>();
+            const int64_t start = start_only ? position_ids.ptr<int64_t>()[0] : 0;
             const int seq_len_max = inputs[1].size[0];
             const int dhalf = rotary_dim / 2;
             const Mat* caches[2] = { &inputs[1], &inputs[2] };
             for (int i = 0; i < 2; ++i)
             {
                 gather(
-                    caches[i]->ptr<uchar>(), position_ids.ptr<int64_t>(),
+                    caches[i]->ptr<uchar>(), pos_ptr, start,
                     batch_size, seq_len, seq_len_max,
                     dhalf, sizeof(float),
                     internals[i].ptr<uchar>()
@@ -368,6 +369,27 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
     }
 
  private:
+    // com.microsoft allows a single position_ids value: the first token's position, shared by all batches.
+    static bool isStartPosition(const MatShape& pos)
+    {
+        return pos.dims <= 1 && pos.total() == 1;
+    }
+
+    // A 3d input without num_heads (com.microsoft writes 0) uses the full cache width as head size.
+    int heads3d(const MatShape& x, const MatShape& cos_cache) const
+    {
+        if (num_heads > 0)
+        {
+            CV_CheckEQ(x[2] % num_heads, 0, "RotaryEmbeddingLayer: input's last dimension must be divisible by num_heads");
+            return num_heads;
+        }
+        CV_CheckLE(rotary_embedding_dim, 0, "RotaryEmbeddingLayer: num_heads must be provided with rotary_embedding_dim for 3d input");
+        const int dim_head = 2 * cos_cache[cos_cache.dims - 1];
+        CV_CheckGT(dim_head, 0, "RotaryEmbeddingLayer: cos_cache must not be empty");
+        CV_CheckEQ(x[2] % dim_head, 0, "RotaryEmbeddingLayer: input's last dimension must be a multiple of the cache width * 2");
+        return x[2] / dim_head;
+    }
+
     int num_heads = -1;
     int interleaved;
     int rotary_embedding_dim = -1;
