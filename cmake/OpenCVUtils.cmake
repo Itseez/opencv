@@ -113,6 +113,24 @@ macro(ocv_update VAR)
   endif()
 endmacro()
 
+# Architecture part of a plugin file name on Windows. Must stay in sync with librarySuffix()
+# in modules/core/include/opencv2/core/utils/plugin_loader.private.hpp.
+# CMAKE_SYSTEM_PROCESSOR is the host on Windows, not the target, so it is only a fallback for
+# toolchains that leave the architecture id unset. ARM64EC is x64-ABI and keeps "_64".
+function(ocv_get_plugin_arch_suffix out_var)
+  set(res "")
+  if(WIN32)
+    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(ARM64|arm64|AARCH64|aarch64)$"
+        OR (NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID
+            AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|AARCH64|arm64|ARM64)$"))
+      set(res "_arm64")
+    elseif(CMAKE_CXX_SIZEOF_DATA_PTR EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 8)
+      set(res "_64")
+    endif()
+  endif()
+  set(${out_var} "${res}" PARENT_SCOPE)
+endfunction()
+
 function(_ocv_access_removed_variable VAR ACCESS)
   if(ACCESS STREQUAL "MODIFIED_ACCESS")
     set(OPENCV_SUPPRESS_MESSAGE_REMOVED_VARIABLE_${VAR} 1 PARENT_SCOPE)

@@ -111,7 +111,10 @@ std::string librarySuffix()
 #if defined(_WIN32)
     const char* suffix = ""
         CVAUX_STR(CV_MAJOR_VERSION) CVAUX_STR(CV_MINOR_VERSION) CVAUX_STR(CV_SUBMINOR_VERSION)
-    #if (defined _MSC_VER && defined _M_X64) || (defined __GNUC__ && defined __x86_64__)
+    // ARM64EC defines _M_X64 and not _M_ARM64, so it keeps the x64 suffix
+    #if (defined _MSC_VER && defined _M_ARM64) || (defined __GNUC__ && defined __aarch64__)
+        "_arm64"
+    #elif (defined _MSC_VER && defined _M_X64) || (defined __GNUC__ && defined __x86_64__)
         "_64"
     #endif
     #if defined(_DEBUG) && defined(DEBUG_POSTFIX)

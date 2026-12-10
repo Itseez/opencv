@@ -185,7 +185,11 @@ std::string getDecoderDisabledCodecs(AVDictionary *dict)
         return disabled_codecs;
 
     // some default values (FFMPEG_DECODE_DISABLE_CODECS)
-#ifdef _WIN32
+#if defined(_WIN32) && (defined(_M_ARM64) || defined(_M_ARM64EC) || defined(__aarch64__))
+    // Adreno advertises AV1_VLD, then removes the D3D11 device mid-decode: _ANY yields
+    // duplicated frames instead of the documented software fallback.
+    return "av1.d3d11va";
+#elif defined(_WIN32)
     return "none";
 #else
     return "av1.vaapi,av1_qsv,vp8.vaapi,vp8_qsv";  // "vp9_qsv"
