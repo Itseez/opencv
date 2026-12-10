@@ -1877,6 +1877,89 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic8U, testing::Combine(
     testing::Values(1, 3, 4),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_TRANSPARENT)));
 
+enum { PARITY_AFFINE, PARITY_PERSPECTIVE, PARITY_REMAP, PARITY_REMAP_INTERLEAVED, PARITY_REMAP_RELATIVE };
+
+typedef testing::TestWithParam<tuple<perf::MatDepth, int, int, int>> Imgproc_WarpLinear_ChannelParity;
+
+// A channel must get the same value whatever the channel count of the image.
+TEST_P(Imgproc_WarpLinear_ChannelParity, matches_3_channels)
+{
+    const int depth = get<0>(GetParam()), cn = get<1>(GetParam());
+    const int transform = get<2>(GetParam()), borderType = get<3>(GetParam());
+    const Size ssize(83, 67), dsize(79, 41);
+    const double borderValue[] = {10, 20, 30, 40};
+
+    Mat map1(dsize, CV_32FC1), map2(dsize, CV_32FC1);
+    for (int y = 0; y < dsize.height; y++)
+    {
+        for (int x = 0; x < dsize.width; x++)
+        {
+            const bool relative = transform == PARITY_REMAP_RELATIVE;
+            map1.at<float>(y, x) = 0.93f*x + 0.12f*y - 20.3f - (relative ? x : 0);
+            map2.at<float>(y, x) = -0.08f*x + 1.07f*y - 12.1f - (relative ? y : 0);
+        }
+    }
+    Mat interleaved;
+    merge(std::vector<Mat>{map1, map2}, interleaved);
+
+    auto warp = [&](const Mat& src, Mat& dst, const Scalar& border) {
+        const Matx23d affine(0.93, 0.12, -20.3, -0.08, 1.07, -12.1);
+        const Matx33d perspective(0.93, 0.12, -20.3, -0.08, 1.07, -12.1, 1e-3, -5e-4, 1);
+        if (transform == PARITY_AFFINE)
+            warpAffine(src, dst, affine, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_PERSPECTIVE)
+            warpPerspective(src, dst, perspective, dsize, INTER_LINEAR | WARP_INVERSE_MAP, borderType, border);
+        else if (transform == PARITY_REMAP_INTERLEAVED)
+            remap(src, dst, interleaved, noArray(), INTER_LINEAR, borderType, border);
+        else
+            remap(src, dst, map1, map2,
+                  INTER_LINEAR | (transform == PARITY_REMAP_RELATIVE ? (int)WARP_RELATIVE_MAP : 0), borderType, border);
+    };
+
+    RNG& rng = theRNG();
+    std::vector<Mat> planes(cn), backgrounds(cn);
+    for (int c = 0; c < cn; c++)
+    {
+        planes[c].create(ssize, depth);
+        backgrounds[c].create(dsize, depth);
+        rng.fill(planes[c], RNG::UNIFORM, 0, 256);
+        rng.fill(backgrounds[c], RNG::UNIFORM, 0, 256);
+    }
+
+    // Submatrices check that the row step is respected.
+    Mat bigSrc(ssize.height + 2, ssize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat bigDst(dsize.height + 2, dsize.width + 3, CV_MAKETYPE(depth, cn));
+    Mat src = bigSrc(Rect(Point(1, 1), ssize)), dst = bigDst(Rect(Point(1, 1), dsize));
+    merge(planes, src);
+    merge(backgrounds, dst);
+
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    // borderValue repeats every four channels
+    warp(src, dst, Scalar(borderValue[0], borderValue[1], borderValue[2], borderValue[3]));
+
+    for (int c = 0; c < cn; c++)
+    {
+        Mat src3, expected3, expected, actual;
+        merge(std::vector<Mat>(3, planes[c]), src3);
+        merge(std::vector<Mat>(3, backgrounds[c]), expected3);
+        warp(src3, expected3, Scalar::all(borderValue[c & 3]));
+        extractChannel(expected3, expected, 0);
+        extractChannel(dst, actual, c);
+        // Arm HALs round integer types differently by one
+        EXPECT_LE(cvtest::norm(actual, expected, NORM_INF), depth == CV_32F ? 1e-3 : 1) << "channel " << c;
+    }
+    cv::ipp::setUseIPP(useIPP);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpLinear_ChannelParity, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F),
+    testing::Values(2, 4, 5, 9),
+    testing::Values((int)PARITY_AFFINE, (int)PARITY_PERSPECTIVE, (int)PARITY_REMAP,
+                    (int)PARITY_REMAP_INTERLEAVED, (int)PARITY_REMAP_RELATIVE),
+    testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_REFLECT,
+                    (int)BORDER_REFLECT_101, (int)BORDER_WRAP, (int)BORDER_TRANSPARENT)));
 
 }} // namespace
 /* End of file. */
