@@ -90,12 +90,16 @@ static Mat makeSyntheticFeatureImage(RNG& rng)
     return img;
 }
 
-TEST(Features2d_AKAZE, ocl_rejects_invalid_class_id)
+// The parameter is a class_id outside the 4 levels (0..3) of 2 octaves with 2 sublevels each
+typedef testing::TestWithParam<int> Features2d_AKAZE_OclInvalidClassId;
+
+TEST_P(Features2d_AKAZE_OclInvalidClassId, ocl_rejects_invalid_class_id)
 {
 #if defined(_M_IX86) || defined(__i386__)
     throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
 #else
     requireDiscreteOpenCL();
+    const int badLevel = GetParam();
     Mat img = makeSyntheticFeatureImage(theRNG());
     UMat uimg;
     img.copyTo(uimg);
@@ -105,23 +109,21 @@ TEST(Features2d_AKAZE, ocl_rejects_invalid_class_id)
     akaze->detect(img, detected);
     ASSERT_GE(detected.size(), 2u);
 
-    const int invalidLevels[2] = { -1, 2 * 2 }; // 2 octaves * 2 sublevels = 4 levels (0..3)
-    for (int badLevel : invalidLevels)
-    {
-        vector<KeyPoint> kps = { detected[0], detected[1] };
-        kps[1].class_id = badLevel;
+    vector<KeyPoint> kps = { detected[0], detected[1] };
+    kps[1].class_id = badLevel;
 
-        UMat udesc(1, 61, CV_8UC1, Scalar::all(0xAB));
-        EXPECT_THROW(akaze->compute(uimg, kps, udesc), cv::Exception) << "badLevel=" << badLevel;
+    UMat udesc(1, 61, CV_8UC1, Scalar::all(0xAB));
+    EXPECT_THROW(akaze->compute(uimg, kps, udesc), cv::Exception);
 
-        // Pre-filled output buffer must remain untouched when validation fails before allocation
-        Mat check = udesc.getMat(ACCESS_READ);
-        ASSERT_EQ(1, check.rows);
-        ASSERT_EQ(61, check.cols);
-        EXPECT_EQ(0xAB, check.at<uchar>(0, 0)) << "badLevel=" << badLevel;
-    }
+    // Pre-filled output buffer must remain untouched when validation fails before allocation
+    Mat check = udesc.getMat(ACCESS_READ);
+    ASSERT_EQ(1, check.rows);
+    ASSERT_EQ(61, check.cols);
+    EXPECT_EQ(0xAB, check.at<uchar>(0, 0));
 #endif
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_AKAZE_OclInvalidClassId, testing::Values(-1, 2 * 2));
 
 typedef testing::TestWithParam<testing::tuple<float, float> > Features2d_AKAZE_OclTieRounding;
 
@@ -271,52 +273,41 @@ TEST(Features2d_KAZE, ocl_accuracy)
     EXPECT_LT(avg_diff, 0.01f) << "Average descriptor difference should be < 0.01, got " << avg_diff;
 }
 
-TEST(Features2d_KAZE, ocl_rounds_tie_scale_to_even)
+// The parameters pick the extended descriptor and the keypoint size
+typedef testing::TestWithParam<testing::tuple<bool, float> > Features2d_KAZE_OclTieRounding;
+
+TEST_P(Features2d_KAZE_OclTieRounding, ocl_rounds_tie_scale_to_even)
 {
     requireDiscreteOpenCL();
+    const bool extended = testing::get<0>(GetParam());
+    const float sz = testing::get<1>(GetParam());
     Mat img = makeSyntheticFeatureImage(theRNG());
     UMat uimg;
     img.copyTo(uimg);
 
-    auto computeAtSize = [&](Ptr<KAZE>& kaze, float sz) -> Mat {
+    Ptr<KAZE> kaze = KAZE::create(extended, true, 0.001f, 4, 4, KAZE::DIFF_PM_G2);
+    auto computeAtSize = [&](float s) -> Mat {
         vector<KeyPoint> kps;
         for (int y = 70; y <= 210; y += 35)
             for (int x = 70; x <= 280; x += 35)
-                kps.push_back(KeyPoint((float)x, (float)y, sz, 0.0f, 1.0f, 0, 2));
+                kps.push_back(KeyPoint((float)x, (float)y, s, 0.0f, 1.0f, 0, 2));
         UMat udesc;
         kaze->compute(uimg, kps, udesc);
         return udesc.getMat(ACCESS_READ).clone();
     };
 
-    for (bool extended : { false, true })
-    {
-        Ptr<KAZE> kaze = KAZE::create(extended, true, 0.001f, 4, 4, KAZE::DIFF_PM_G2);
-
-        // Even-half ties (5/2=2.5 -> 2, 9/2=4.5 -> 4) must match s - 0.2 and differ from s + 0.2
-        for (float sz : { 5.0f, 9.0f })
-        {
-            Mat dLo = computeAtSize(kaze, sz - 0.2f);
-            Mat dAt = computeAtSize(kaze, sz);
-            Mat dHi = computeAtSize(kaze, sz + 0.2f);
-            EXPECT_LE(cvtest::norm(dAt, dLo, NORM_INF), 1e-6)
-                << "extended=" << extended << " sz=" << sz;
-            EXPECT_GT(cvtest::norm(dAt, dHi, NORM_INF), 1e-2)
-                << "extended=" << extended << " sz=" << sz;
-        }
-
-        // Odd-half ties (7/2=3.5 -> 4, 11/2=5.5 -> 6) must match s + 0.2 and differ from s - 0.2
-        for (float sz : { 7.0f, 11.0f })
-        {
-            Mat dLo = computeAtSize(kaze, sz - 0.2f);
-            Mat dAt = computeAtSize(kaze, sz);
-            Mat dHi = computeAtSize(kaze, sz + 0.2f);
-            EXPECT_LE(cvtest::norm(dAt, dHi, NORM_INF), 1e-6)
-                << "extended=" << extended << " sz=" << sz;
-            EXPECT_GT(cvtest::norm(dAt, dLo, NORM_INF), 1e-2)
-                << "extended=" << extended << " sz=" << sz;
-        }
-    }
+    // Even-half ties (5/2=2.5 -> 2, 9/2=4.5 -> 4) must match s - 0.2 and differ from s + 0.2;
+    // odd-half ties (7/2=3.5 -> 4, 11/2=5.5 -> 6) must match s + 0.2 and differ from s - 0.2
+    const bool evenHalf = sz == 5.0f || sz == 9.0f;
+    Mat dLo = computeAtSize(sz - 0.2f);
+    Mat dAt = computeAtSize(sz);
+    Mat dHi = computeAtSize(sz + 0.2f);
+    EXPECT_LE(cvtest::norm(dAt, evenHalf ? dLo : dHi, NORM_INF), 1e-6);
+    EXPECT_GT(cvtest::norm(dAt, evenHalf ? dHi : dLo, NORM_INF), 1e-2);
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_KAZE_OclTieRounding, testing::Combine(
+    testing::Bool(), testing::Values(5.0f, 7.0f, 9.0f, 11.0f)));
 
 }} // namespace
 
