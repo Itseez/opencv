@@ -2477,8 +2477,8 @@ static std::vector<Point3d> pnpTestCube(double scale, const Point3d& offset)
 static double rotationDistanceInf(InputArray r1, InputArray r2)
 {
     Mat R1, R2;
-    Rodrigues(r1, R1);
-    Rodrigues(r2, R2);
+    cv::Rodrigues(r1, R1);
+    cv::Rodrigues(r2, R2);
     return cvtest::norm(R1, R2, NORM_INF);
 }
 
@@ -2491,20 +2491,20 @@ TEST(Calib3d_SolvePnP, iterative_guess_far_origin)
     const std::vector<Point3d> obj = pnpTestCube(20.0, off);
     const Vec3d rGT(1.2, -0.4, 0.3);
     Matx33d R;
-    Rodrigues(rGT, R);
+    cv::Rodrigues(rGT, R);
     const Vec3d tGT = Vec3d(0.5, -0.3, 80.0) - R * Vec3d(off);
     std::vector<Point2d> img, proj;
     projectPoints(obj, rGT, tGT, K, noArray(), img);
 
     // a guess 0.2 degree off that keeps the object centroid in place (image-consistent)
     Matx33d dR;
-    Rodrigues(Vec3d(0.0035, 0, 0), dR);
+    cv::Rodrigues(Vec3d(0.0035, 0, 0), dR);
     const Matx33d Rg = R * dR;
     Point3d c(0, 0, 0);
     for (const Point3d& p : obj) c += p;
     c *= 1.0 / obj.size();
     Vec3d rg;
-    Rodrigues(Rg, rg);
+    cv::Rodrigues(Rg, rg);
     const Vec3d tg = tGT + R * Vec3d(c) - Rg * Vec3d(c) + Vec3d(0.05, 0.05, 0.05);
     Mat rvec = Mat(rg).clone(), tvec = Mat(tg).clone();
 
