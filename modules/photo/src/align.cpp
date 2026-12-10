@@ -125,8 +125,9 @@ public:
         CV_Assert(img0.channels() == 1 && img0.type() == img1.type());
         CV_Assert(img0.size() == img1.size());
 
-        int maxlevel = static_cast<int>(std::log2((double)std::max(img0.rows, img0.cols))) - 1;
-        maxlevel = std::min(maxlevel, max_bits - 1);
+        // the coarsest level must keep at least two pixels in both directions
+        int maxlevel = static_cast<int>(std::log2((double)std::min(img0.rows, img0.cols))) - 1;
+        maxlevel = std::max(0, std::min(maxlevel, max_bits - 1));
 
         std::vector<Mat> pyr0;
         std::vector<Mat> pyr1;
@@ -153,7 +154,8 @@ public:
                     bitwise_and(diff, eb1, diff);
                     bitwise_and(diff, shifted_eb2, diff);
                     int err = countNonZero(diff);
-                    if(err < min_err) {
+                    // on a tie keep the current shift, so that equal images give no shift
+                    if(err < min_err || (err == min_err && i == 0 && j == 0)) {
                         new_shift = test_shift;
                         min_err = err;
                     }
@@ -177,7 +179,9 @@ public:
         int height = src.rows - abs(shift.y);
         Rect dst_rect(std::max(shift.x, 0), std::max(shift.y, 0), width, height);
         Rect src_rect(std::max(-shift.x, 0), std::max(-shift.y, 0), width, height);
-        src(src_rect).copyTo(res(dst_rect));
+        if (width > 0 && height > 0) {
+            src(src_rect).copyTo(res(dst_rect));
+        }
         res.copyTo(dst);
     }
 
