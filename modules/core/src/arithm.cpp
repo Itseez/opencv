@@ -161,18 +161,16 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
             return false;
     }
 
+    // with a mask the kernel also reads the output, so an output that is kept keeps its memory
     const bool reallocate = haveMask && (!_dst.sameSize(src1) || _dst.type() != srctype);
-    UMat prevDst;
-    if (haveMask && !reallocate && _dst.isUMat())
-        prevDst = _dst.getUMat();
+    if (haveMask && !reallocate && cv::oclHasForeignBuffer(_dst))
+        return false;
     _dst.create(src1, src1.shape(), srctype);
     if (cv::oclHasForeignBuffer(_dst))
         return false;
     UMat dst = _dst.getUMat();
     if (reallocate)
         dst.setTo(0.);
-    else if (haveMask && prevDst.u && prevDst.u != dst.u)
-        prevDst.copyTo(dst);
 
     ocl::KernelArg src1arg = ocl::KernelArg::ReadOnlyNoSize(src1, cn, kercn);
     ocl::KernelArg dstarg = haveMask ? ocl::KernelArg::ReadWrite(dst, cn, kercn) :
@@ -427,18 +425,16 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
             return false;
     }
 
+    // with a mask the kernel also reads the output, so an output that is kept keeps its memory
     const bool reallocate = haveMask && (!_dst.sameSize(src1) || _dst.type() != dtype);
-    UMat prevDst;
-    if (haveMask && !reallocate && _dst.isUMat())
-        prevDst = _dst.getUMat();
+    if (haveMask && !reallocate && cv::oclHasForeignBuffer(_dst))
+        return false;
     _dst.create(src1, src1.shape(), dtype);
     if (cv::oclHasForeignBuffer(_dst))
         return false;
     UMat dst = _dst.getUMat();
     if (reallocate)
         dst.setTo(0.);
-    else if (haveMask && prevDst.u && prevDst.u != dst.u)
-        prevDst.copyTo(dst);
 
     ocl::KernelArg src1arg = ocl::KernelArg::ReadOnlyNoSize(src1, cn, kercn);
     ocl::KernelArg dstarg = haveMask ? ocl::KernelArg::ReadWrite(dst, cn, kercn) :

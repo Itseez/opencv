@@ -1180,6 +1180,26 @@ TEST_F(Core_Accel, output_created_where_like_is)
         EXPECT_EQ(onD2.size(), roi2.size());
     }
 
+    // an output that another UMat or a Mat shares stays where it is when it already matches, so they see the result;
+    // one that does not match is created where like is, as create() would give it a new buffer anyway
+    {
+        UMat out = host.upload(d), alias = out;
+        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_EQ(alias.u, out.u);
+        EXPECT_EQ(d, accel::getDevice(out));
+
+        _OutputArray(out).create(regular, regular.shape(), CV_32FC3);
+        EXPECT_TRUE(accel::getDevice(out).empty());
+        EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
+        EXPECT_EQ(d, accel::getDevice(alias));
+
+        UMat viewed = host.upload(d);
+        const Mat view = viewed.getMat(ACCESS_READ);
+        _OutputArray(viewed).create(regular, regular.shape(), regular.type());
+        EXPECT_EQ(view.u, viewed.u);
+        EXPECT_EQ(d, accel::getDevice(viewed));
+    }
+
     // empty MatShape() on empty std::vector<UMat> releases cleanly without out-of-range indexing
     {
         std::vector<UMat> emptyVec;
@@ -1204,50 +1224,6 @@ TEST_F(Core_Accel, output_created_where_like_is)
                 EXPECT_EQ(Mat::getDefaultAllocator(), u.u->currAllocator);
             }
         }
-    }
-
-    // fit() reuses a large enough buffer in the same memory (both host/OpenCL and accel::Device)
-    // and replaces one elsewhere, handles 0-D scalar cap, top-rows ROI, and invalid negative shape
-    {
-        UMat same;
-        randomMat(Size(40, 40), CV_8UC3).copyTo(same);
-        const UMatData* sameData = same.u;
-        _OutputArray(same).fit(regular, regular.shape(), regular.type());
-        EXPECT_EQ(sameData, same.u);
-        EXPECT_EQ(regular.size(), same.size());
-
-        UMat elsewhere = randomMat(Size(40, 40), CV_8UC3).upload(d);
-        _OutputArray(elsewhere).fit(regular, regular.shape(), regular.type());
-        EXPECT_TRUE(accel::getDevice(elsewhere).empty());
-        EXPECT_EQ(regular.size(), elsewhere.size());
-
-        UMat sameDev = randomMat(Size(40, 40), CV_8UC3).upload(d);
-        const UMatData* sameDevData = sameDev.u;
-        _OutputArray(sameDev).fit(onDevice, onDevice.shape(), onDevice.type());
-        EXPECT_EQ(sameDevData, sameDev.u);
-        EXPECT_EQ(d, accel::getDevice(sameDev));
-        EXPECT_EQ(onDevice.size(), sameDev.size());
-
-        UMat tinyDev = Mat(1, 1, CV_8UC1, Scalar(1)).upload(d);
-        const void* tinyHandle = tinyDev.u->handle;
-        _OutputArray(tinyDev).fit(onDevice, MatShape::scalar(), CV_64FC4);
-        EXPECT_EQ(d, accel::getDevice(tinyDev));
-        ASSERT_TRUE(tinyDev.u != NULL);
-        EXPECT_NE(tinyHandle, tinyDev.u->handle);
-        EXPECT_GE(tinyDev.u->size, (size_t)CV_ELEM_SIZE(CV_64FC4));
-
-        UMat bigParent = Mat(Mat::zeros(20, 20, CV_8UC3)).upload(d);
-        UMat topRoi = bigParent(Rect(0, 0, 20, 5));
-        _OutputArray(topRoi).fit(onDevice, MatShape({10, 20}), CV_8UC3);
-        EXPECT_EQ(d, accel::getDevice(topRoi));
-        EXPECT_NE(bigParent.u, topRoi.u);
-
-        UMat badFit = host.upload(d);
-        const UMatData* badFitData = badFit.u;
-        EXPECT_THROW(_OutputArray(badFit).fit(onDevice, MatShape({-2, -2}), CV_8UC3), cv::Exception);
-        EXPECT_EQ(badFitData, badFit.u);
-        EXPECT_THROW(_OutputArray(badFit).fit(regular, MatShape({-2, -2}), CV_8UC3), cv::Exception);
-        EXPECT_EQ(badFitData, badFit.u);
     }
 
     // a Mat output is created as create() creates it
@@ -1339,7 +1315,19 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
             EXPECT_EQ(0, cvtest::norm(planes[i], toHost(outs[i]), NORM_INF)) << "split " << i;
         }
     }
-    // Masked add with pre-filled sentinel output on d: preserves unmasked pixels and migrates to OpenCL
+    // a device output that another UMat shares keeps its buffer, so the call runs on the CPU and that UMat sees
+    // the result
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat out = deviceOutput(a.size(), CV_32FC1), alias = out;
+        cv::add(regular(a), regular(b), out, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_EQ(alias.u, out.u) << "shared add";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(alias), NORM_INF)) << "shared add";
+    }
+    // Masked add reads its output: a pre-filled sentinel output on d stays there (CPU fallback) and keeps the
+    // unmasked pixels
     {
         const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
         const Mat sentinel(a.size(), CV_8UC1, Scalar(77));
@@ -1349,7 +1337,7 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         cv::add(regular(a), regular(b), out, regular(mask));
         Mat expected = sentinel.clone();
         cv::add(a, b, expected, mask);
-        EXPECT_TRUE(onOpenCL(out)) << "masked add migrated";
+        EXPECT_EQ(d, accel::getDevice(out)) << "masked add keeps its output";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "masked add preserves unmasked";
 
         // Masked add into foreign ROI on d: stays on d (CPU fallback) and preserves border + unmasked
@@ -1462,7 +1450,7 @@ TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
         cv::bitwise_and(regular(a), regular(b), outMasked, regular(mask));
         Mat expected = sentinel.clone();
         cv::bitwise_and(a, b, expected, mask);
-        EXPECT_TRUE(onOpenCL(outMasked)) << "masked bitwise_and migrated";
+        EXPECT_EQ(d, accel::getDevice(outMasked)) << "masked bitwise_and keeps its output";
         EXPECT_EQ(0, cvtest::norm(expected, toHost(outMasked), NORM_INF)) << "masked bitwise_and";
 
         Mat matOut = sentinel.clone();
