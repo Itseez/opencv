@@ -1706,5 +1706,57 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
+TEST(Imgproc_SqrBoxFilter, border_isolated_roi)
+{
+    const Size parentSize(32, 32);
+    const Rect roi(8, 8, 16, 16);
+    const int types[] = { CV_8UC1, CV_32FC3 };
+    const int borders[] = { BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101 };
+
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); ++t)
+    {
+        const int type = types[t];
+        Mat isolated(roi.size(), type);
+        theRNG().fill(isolated, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
+
+        Mat parentLow(parentSize, type, Scalar::all(0));
+        Mat parentHigh(parentSize, type, Scalar::all(200));
+        isolated.copyTo(parentLow(roi));
+        isolated.copyTo(parentHigh(roi));
+
+        for (size_t b = 0; b < sizeof(borders) / sizeof(borders[0]); ++b)
+        {
+            const int borderIso = borders[b] | BORDER_ISOLATED;
+            Mat dstIso, dstLow, dstHigh;
+            ASSERT_NO_THROW(sqrBoxFilter(isolated, dstIso, -1, Size(5, 5), Point(-1, -1), true, borderIso));
+            ASSERT_NO_THROW(sqrBoxFilter(parentLow(roi), dstLow, -1, Size(5, 5), Point(-1, -1), true, borderIso));
+            ASSERT_NO_THROW(sqrBoxFilter(parentHigh(roi), dstHigh, -1, Size(5, 5), Point(-1, -1), true, borderIso));
+
+            EXPECT_LE(cvtest::norm(dstIso, dstLow, NORM_INF), 1e-5);
+            EXPECT_LE(cvtest::norm(dstIso, dstHigh, NORM_INF), 1e-5);
+        }
+
+        // Without BORDER_ISOLATED, parent context around the ROI still contributes.
+        Mat dstNonIsoLow, dstNonIsoHigh;
+        sqrBoxFilter(parentLow(roi), dstNonIsoLow, -1, Size(5, 5), Point(-1, -1), true, BORDER_REFLECT_101);
+        sqrBoxFilter(parentHigh(roi), dstNonIsoHigh, -1, Size(5, 5), Point(-1, -1), true, BORDER_REFLECT_101);
+        EXPECT_GT(cvtest::norm(dstNonIsoLow, dstNonIsoHigh, NORM_INF), 1.0);
+    }
+
+    // 1-row ROI with BORDER_ISOLATED matches standalone 1-row image
+    {
+        Mat rowIso(1, 16, CV_32FC1);
+        theRNG().fill(rowIso, RNG::UNIFORM, Scalar::all(1), Scalar::all(50));
+        Mat parent(10, 24, CV_32FC1, Scalar::all(250));
+        const Rect rowRoi(4, 5, 16, 1);
+        rowIso.copyTo(parent(rowRoi));
+
+        Mat dstStandalone, dstRoi;
+        ASSERT_NO_THROW(sqrBoxFilter(rowIso, dstStandalone, -1, Size(5, 5), Point(-1, -1), true, BORDER_DEFAULT | BORDER_ISOLATED));
+        ASSERT_NO_THROW(sqrBoxFilter(parent(rowRoi), dstRoi, -1, Size(5, 5), Point(-1, -1), true, BORDER_DEFAULT | BORDER_ISOLATED));
+        EXPECT_LE(cvtest::norm(dstStandalone, dstRoi, NORM_INF), 1e-5);
+    }
+}
+
 
 }} // namespace
