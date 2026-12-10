@@ -80,7 +80,6 @@ Mat triangleWeights(int length)
 Mat RobertsonWeights(int length)
 {
     CV_Assert(length >= 1);
-    // One channel: LUT() applies a one-channel table to every channel of the image.
     Mat weight(length, 1, CV_32FC1);
     float q = (length - 1) / 4.0f;
     float e4 = exp(4.f);

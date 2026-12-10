@@ -51,8 +51,6 @@ void loadImage(string path, Mat &img)
 
 void checkEqual(Mat img0, Mat img1, double threshold, const string& name)
 {
-    // minMaxLoc() skips NaN on some builds and returns it on others, and a NaN
-    // maximum passes "max > threshold", so reject non-finite values explicitly.
     ASSERT_TRUE(cv::checkRange(img0)) << "non-finite values in the first image, method=" << name;
     ASSERT_TRUE(cv::checkRange(img1)) << "non-finite values in the second image, method=" << name;
     double max = 1.0;
@@ -466,16 +464,12 @@ TEST(Photo_CalibrateRobertson, regression_1channel)
     ASSERT_EQ(Size(1, 256), response.size());
     ASSERT_TRUE(cv::checkRange(response));
 
-    // Channels are calibrated independently, so a one-channel image must give the
-    // same curve as each channel of the same image repeated three times.
     calibrate->process(images_gray3, response3, times);
     vector<Mat> channels;
     split(response3, channels);
     checkEqual(channels[0], response, 1e-5f, "CalibrateRobertson 1ch vs 3ch");
 }
 
-// One exposure of two grey levels at unit exposure time: the curve is exact at the
-// observed levels, and every level that occurs in no image gets a zero response.
 TEST(Photo_CalibrateRobertson, exact_values_and_unseen_levels)
 {
     Mat image(4, 4, CV_8UC1, Scalar(64));
@@ -496,8 +490,6 @@ TEST(Photo_CalibrateRobertson, exact_values_and_unseen_levels)
     }
 }
 
-// Without the middle level the curve cannot be scaled to 1 there; it is scaled by
-// the nearest observed level, which keeps its estimate, and stays finite.
 TEST(Photo_CalibrateRobertson, missing_middle_level)
 {
     vector<Mat> images(1, Mat(4, 4, CV_8UC3, Scalar(64, 64, 64)));
@@ -511,7 +503,6 @@ TEST(Photo_CalibrateRobertson, missing_middle_level)
     EXPECT_EQ(Vec3f::all(0.0f), response.at<Vec3f>(128));
 }
 
-// The zero response for unseen values holds without any iteration too.
 TEST(Photo_CalibrateRobertson, unseen_levels_zero_without_iterations)
 {
     vector<Mat> images(1, Mat(4, 4, CV_8UC1, Scalar(64)));
@@ -528,8 +519,6 @@ TEST(Photo_CalibrateRobertson, unseen_levels_zero_without_iterations)
     }
 }
 
-// An all-black image has no value to scale by; the curve stays finite and every
-// value that occurs in no image still gets a zero response.
 TEST(Photo_CalibrateRobertson, all_black_image)
 {
     vector<Mat> images(1, Mat(4, 4, CV_8UC1, Scalar(0)));
@@ -543,9 +532,6 @@ TEST(Photo_CalibrateRobertson, all_black_image)
         EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
 }
 
-// Channels are calibrated independently apart from the shared stopping test, so
-// with a fixed number of iterations a two-channel image gives the curves of its
-// two channels calibrated on their own.
 TEST(Photo_CalibrateRobertson, two_channels_match_single_channels)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
@@ -578,7 +564,6 @@ TEST(Photo_CalibrateRobertson, two_channels_match_single_channels)
     checkEqual(curves[1], response_r, 1e-5f, "CalibrateRobertson 2ch, channel 1");
 }
 
-// An image region is read row by row, not as if it were continuous memory.
 TEST(Photo_CalibrateRobertson, region_matches_copy)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";

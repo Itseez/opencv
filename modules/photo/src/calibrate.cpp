@@ -234,11 +234,8 @@ public:
         Mat response = dst.getMat();
         response = linearResponse(channels) / (static_cast<float>(LDR_SIZE) / 2.0f);
 
-        // Index the per-value tables by the real channel count: a fixed Vec3f
-        // overruns them for one- and two-channel images.
         Mat card = Mat::zeros(LDR_SIZE, 1, CV_32FCC);
         float* card_ptr = card.ptr<float>();
-        // Walk each row: an image may be a region of a larger one.
         for(size_t i = 0; i < images.size(); i++) {
             for(int y = 0; y < images[i].rows; y++) {
                 const uchar* ptr = images[i].ptr<uchar>(y);
@@ -249,14 +246,9 @@ public:
                 }
             }
         }
-        // A value that occurs in no image gives no equation for its response, and
-        // 1 / 0 would turn it into 0 * inf = NaN, which also keeps the convergence
-        // check below from passing. Such values get a zero response instead.
         Mat seen = card > 0;
         divide(1.0, card, card);
         card.setTo(Scalar::all(0), ~seen);
-        // Unseen values are 0 in the starting curve too, so the result follows the
-        // same rule for any max_iter, including 0. Merging never reads them.
         response.setTo(Scalar::all(0), ~seen);
 
         Ptr<MergeRobertson> merge = createMergeRobertson();
@@ -284,10 +276,6 @@ public:
             const float* old_ptr = response.ptr<float>();
             const uchar* seen_ptr = seen.ptr<uchar>();
             for(int c = 0; c < channels; c++) {
-                // The curve is scaled so that the middle value is 1. When the middle
-                // value has no usable estimate, scale by the nearest value that has
-                // one, so that it keeps its previous estimate; with no usable value at
-                // all, observed values keep their previous estimate and unseen ones 0.
                 int anchor = -1;
                 for(int d = 0; d < LDR_SIZE && anchor < 0; d++) {
                     for(int k : {LDR_SIZE / 2 - d, LDR_SIZE / 2 + d}) {
@@ -305,8 +293,6 @@ public:
                     }
                     continue;
                 }
-                // Divide, as before, so that a seen middle value (old estimate 1)
-                // gives the same result as dividing by it directly.
                 float middle = new_ptr[anchor * channels + c] / old_ptr[anchor * channels + c];
                 for(int i = 0; i < LDR_SIZE; i++) {
                     new_ptr[i * channels + c] /= middle;
