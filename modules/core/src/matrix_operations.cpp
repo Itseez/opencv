@@ -670,6 +670,33 @@ REDUCE_OP(32f, Min, float, float)
 #endif
 #define reduceMinC64f reduceC_<double,double,OpMin<double> >
 
+namespace cv {
+
+// 8-bit REDUCE_SUM and REDUCE_SUM2 kernels accumulate in int, which overflows once the
+// reduced length exceeds INT_MAX / UCHAR_MAX or INT_MAX / (UCHAR_MAX * UCHAR_MAX) elements.
+// These variants accumulate in int64 for floating-point destinations.
+static ReduceFunc getReduceWide8uFunc(int op, int dim, int ddepth)
+{
+    static const ReduceFunc tab[2][2][2] =
+    {
+        {
+            { reduceR_<uchar, float,  OpAdd<int64>, OpNop<int64> >,
+              reduceR_<uchar, double, OpAdd<int64>, OpNop<int64> > },
+            { reduceC_<uchar, float,  OpAdd<int64>, OpNop<int64> >,
+              reduceC_<uchar, double, OpAdd<int64>, OpNop<int64> > }
+        },
+        {
+            { reduceR_<uchar, float,  OpAddSqr<int64>, OpSqr<int64> >,
+              reduceR_<uchar, double, OpAddSqr<int64>, OpSqr<int64> > },
+            { reduceC_<uchar, float,  OpAddSqr<int64>, OpSqr<int64> >,
+              reduceC_<uchar, double, OpAddSqr<int64>, OpSqr<int64> > }
+        }
+    };
+    return tab[op == REDUCE_SUM2][dim != 0][ddepth == CV_64F];
+}
+
+}
+
 #ifdef HAVE_OPENCL
 
 namespace cv {
@@ -806,19 +833,27 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     Mat src = _src.getMat();
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
+    const int len = dim == 0 ? src.rows : src.cols;
 
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
+        const bool wide = sdepth == CV_8U && len > INT_MAX / UCHAR_MAX;
+        if( wide || (sdepth < CV_32S && ddepth < CV_32S) )
         {
-            temp.create(dst.rows, dst.cols, CV_32SC(cn));
-            ddepth = CV_32S;
+            ddepth = wide ? CV_64F : CV_32S;
+            temp.create(dst.rows, dst.cols, CV_MAKETYPE(ddepth, cn));
         }
     }
 
     ReduceFunc func = 0;
-    if( dim == 0 )
+    if (sdepth == CV_8U && (ddepth == CV_32F || ddepth == CV_64F) &&
+        ((op == REDUCE_SUM && len > INT_MAX / UCHAR_MAX) ||
+         (op == REDUCE_SUM2 && len > INT_MAX / (UCHAR_MAX * UCHAR_MAX))))
+    {
+        func = getReduceWide8uFunc(op, dim, ddepth);
+    }
+    else if( dim == 0 )
     {
         if( op == REDUCE_SUM )
         {
