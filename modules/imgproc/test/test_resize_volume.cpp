@@ -209,6 +209,30 @@ TEST_P(Resize_Volume_Views, matchesContinuous)
 INSTANTIATE_TEST_CASE_P(/**/, Resize_Volume_Views, testing::Values(
     make_tuple(false, 3), make_tuple(true, 3), make_tuple(true, CV_CN_MAX + 2)));
 
+// With one thread the ring of resized slices holds two, far fewer than the volume has; several
+// threads get a larger ring.
+typedef testing::TestWithParam<tuple<int, SizePair> > Resize_Volume_Deep;
+
+TEST_P(Resize_Volume_Deep, matchesDefinition)
+{
+    const int threads = get<0>(GetParam());
+    const Vec3i ssize = get<0>(get<1>(GetParam())), dsize = get<1>(get<1>(GetParam()));
+    const Mat src = randomVolume(3, ssize, CV_32F, 2, false);
+
+    const int previous = getNumThreads();
+    setNumThreads(threads);
+    Mat dst;
+    resize(src, dst, volumeParams(Size(dsize[2], dsize[1]), dsize[0], INTER_LINEAR, false));
+    setNumThreads(previous);
+
+    checkVolume(src, dst, dsize, false, INTER_LINEAR, ResizeCoord::PIXEL_CENTER, 1e-2);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Resize_Volume_Deep, testing::Combine(
+    testing::Values(1, 4),
+    testing::Values(SizePair(Vec3i(23, 5, 6), Vec3i(37, 7, 4)),
+                    SizePair(Vec3i(41, 5, 6), Vec3i(9, 7, 4)))));
+
 TEST(Resize_Volume, scaleFactorsAndInPlace)
 {
     const Mat src = randomVolume(1, Vec3i(4, 6, 8), CV_32F, 3, false);
@@ -224,6 +248,23 @@ TEST(Resize_Volume, scaleFactorsAndInPlace)
     EXPECT_EQ(0, cvtest::norm(bySize, inPlace, NORM_INF));
 }
 
+typedef testing::TestWithParam<bool> Resize_Volume_Short;
+
+TEST_P(Resize_Volume_Short, matchesParams)
+{
+    const bool channelsLast = GetParam();
+    const Mat batch = randomVolume(1, Vec3i(4, 6, 8), CV_32F, 3, channelsLast);
+    // The 3D size form takes one volume, so drop the batch axis.
+    const Mat src(batch.dims - 1, batch.size.p + 1, batch.type(), batch.data);
+    Mat expected, dst;
+    resize(src, expected, volumeParams(Size(5, 7), 9, INTER_LINEAR, channelsLast));
+    resize(src, dst, Point3i(5, 7, 9));
+    ASSERT_EQ(expected.size, dst.size);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Resize_Volume_Short, testing::Bool());
+
 TEST(Resize_Volume, rejectsInvalidInputs)
 {
     const Mat volume = randomVolume(1, Vec3i(4, 6, 8), CV_8U, 1, false);
@@ -234,6 +275,8 @@ TEST(Resize_Volume, rejectsInvalidInputs)
     EXPECT_THROW(resize(std::vector<Mat>(1, volume), dst, volumeParams(Size(4, 3), 2, INTER_LINEAR, false)),
                  cv::Exception);
     EXPECT_THROW(resize(volume, dst, volumeParams(Size(4, 3), 0, INTER_LINEAR, true)), cv::Exception);
+    EXPECT_THROW(resize(image, dst, Point3i(4, 3, 2)), cv::Exception);
+    EXPECT_THROW(resize(Mat(3, Vec3i(4, 6, 8).val, CV_8U), dst, Point3i(4, 3, 0)), cv::Exception);
 }
 
 }} // namespace

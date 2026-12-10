@@ -4492,7 +4492,7 @@ void resizeVolume(Mat src, const ResizeParams& params, OutputArray _dst)
     int64 volumes64 = 1;
     for (int i = 0; i < axisZ; i++)
         volumes64 *= src.size[i];
-    CV_Assert(volumes64*std::max(inZ, outZ) <= INT_MAX);
+    CV_Assert(volumes64*std::max(inZ, outZ)*dsize.height <= INT_MAX);
     const int volumes = (int)volumes64;
 
     const int type = CV_MAKETYPE(src.depth(), cn);
@@ -4515,56 +4515,82 @@ void resizeVolume(Mat src, const ResizeParams& params, OutputArray _dst)
     }
     else
     {
-        // The input slices the taps read, resized to dsize first unless they already have it.
-        std::vector<int> row(inZ, -1);
-        int used = 0;
+        // The input slices the taps read, in the order the output slices read them.
+        std::vector<int> row(inZ, -1), used;
         for (const DepthTap& t : taps)
-        {
             for (int z = t.z; z <= t.z + (t.w != 0.f); z++)
                 if (row[z] < 0)
-                    row[z] = used++;
-        }
+                {
+                    row[z] = (int)used.size();
+                    used.push_back(z);
+                }
+        const int perVolume = (int)used.size();
+        CV_Assert((int64)volumes*perVolume <= INT_MAX);
+        const int total = volumes*outZ;
 
-        Mat resized;
+        // Unless they already have dsize, those slices are resized into a ring that moves along the
+        // depth, so memory does not grow with it. It always holds one slice per thread plus the one
+        // carried over. One thread is fastest with just that, which stays in cache. More threads
+        // need more slices per parallel region, but large buffers cost page faults on every call.
+        const int threads = std::max(getNumThreads(), 1);
+        int capacity = 0;
+        Mat ring;
         if (!samePlane)
         {
-            const int sizes[] = { volumes, used, dsize.height, dsize.width };
-            resized.create(4, sizes, type);
-            std::vector<SlicePair> slices;
-            slices.reserve((size_t)volumes*used);
-            for (int v = 0; v < volumes; v++)
-                for (int z = 0; z < inZ; z++)
-                    if (row[z] >= 0)
-                        slices.emplace_back(srcSlice(v, z), resized.ptr(v, row[z]));
-            resizeSlices(slices, type, src.step[axisY], ssize, resized.step[2], dsize, params);
+            const size_t budget = std::min<size_t>((size_t)(threads - 1) << 21, 1 << 24);
+            const size_t sliceSize = (size_t)dsize.width*dsize.height*CV_ELEM_SIZE(type);
+            capacity = (int)std::min<size_t>(std::max<size_t>(threads + 1, budget/sliceSize), volumes*perVolume);
+            const int sizes[] = { capacity, dsize.height, dsize.width };
+            ring.create(3, sizes, type);
         }
 
         auto plane = [&](int v, int z)
         {
             if (samePlane)
                 return Mat(dsize, type, (void*)srcSlice(v, z), src.step[axisY]);
-            return Mat(dsize, type, resized.ptr(v, row[z]), resized.step[2]);
+            return Mat(dsize, type, ring.ptr((v*perVolume + row[z]) % capacity), ring.step[1]);
         };
 
-        const int64 totalRows = (int64)volumes*outZ*dsize.height;
-        CV_Assert(totalRows <= INT_MAX);
-        parallel_for_(Range(0, (int)totalRows), [&](const Range& range)
+        int resized = 0;
+        for (int first = 0, last = total; first < total; first = last, last = total)
         {
-            for (int y = range.start; y < range.end; )
+            if (!samePlane)
             {
-                const int slice = y/dsize.height, first = y - slice*dsize.height;
-                const Range rows(first, std::min(dsize.height, first + range.end - y));
-                const int v = slice/outZ;
-                const DepthTap& t = taps[slice % outZ];
-                Mat result = Mat(dsize, type, dstSlice(v, slice % outZ), out.step[axisY]).rowRange(rows);
-                if (t.w == 0.f)
-                    plane(v, t.z).rowRange(rows).copyTo(result);
-                else
-                    addWeighted(plane(v, t.z).rowRange(rows), 1. - t.w, plane(v, t.z + 1).rowRange(rows), t.w,
-                                0., result);
-                y += rows.size();
+                const int lo = first/outZ*perVolume + row[taps[first % outZ].z];
+                const int hi = std::min(lo + capacity, volumes*perVolume);
+                std::vector<SlicePair> slices;
+                for (int i = std::max(resized, lo); i < hi; i++)
+                    slices.emplace_back(srcSlice(i/perVolume, used[i % perVolume]), ring.ptr(i % capacity));
+                resizeSlices(slices, type, src.step[axisY], ssize, ring.step[1], dsize, params);
+                resized = hi;
+                // The output slices whose inputs are all in the ring.
+                for (last = first; last < total; last++)
+                {
+                    const DepthTap& t = taps[last % outZ];
+                    if (last/outZ*perVolume + row[t.z] + (t.w != 0.f) >= hi)
+                        break;
+                }
             }
-        }, (double)totalRows*dsize.width*cn/(1 << 16));
+
+            const int rowCount = (last - first)*dsize.height;
+            parallel_for_(Range(0, rowCount), [&](const Range& range)
+            {
+                for (int y = range.start; y < range.end; )
+                {
+                    const int slice = first + y/dsize.height, top = y % dsize.height;
+                    const Range rows(top, std::min(dsize.height, top + range.end - y));
+                    const int v = slice/outZ;
+                    const DepthTap& t = taps[slice % outZ];
+                    Mat result = Mat(dsize, type, dstSlice(v, slice % outZ), out.step[axisY]).rowRange(rows);
+                    if (t.w == 0.f)
+                        plane(v, t.z).rowRange(rows).copyTo(result);
+                    else
+                        addWeighted(plane(v, t.z).rowRange(rows), 1. - t.w, plane(v, t.z + 1).rowRange(rows), t.w,
+                                    0., result);
+                    y += rows.size();
+                }
+            }, (double)rowCount*dsize.width*cn/(1 << 16));
+        }
     }
 
     if (out.data != dst.data)
@@ -4656,6 +4682,22 @@ void cv::resize( InputArray _src, OutputArray _dst, Size dsize,
     CV_INSTRUMENT_REGION();
 
     cv::resize(_src, _dst, ResizeParams(dsize, inv_scale_x, inv_scale_y, interpolation));
+}
+
+//==================================================================================================
+
+void cv::resize( InputArray _src, OutputArray _dst, Point3i dsize, int interpolation )
+{
+    CV_INSTRUMENT_REGION();
+
+    const bool channelsLast = _src.dims() == 4;
+    CV_Assert(_src.dims() == 3 || (channelsLast && _src.channels() == 1));
+    CV_Assert(dsize.x > 0 && dsize.y > 0 && dsize.z > 0);
+
+    ResizeParams params(Size(dsize.x, dsize.y), 0, 0, interpolation);
+    params.dsizeZ = dsize.z;
+    params.channelsLast = channelsLast;
+    resize(_src, _dst, params);
 }
 
 //==================================================================================================

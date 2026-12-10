@@ -2288,12 +2288,7 @@ as single images are, custom HAL included, and then blended along the depth, so 
 rounded after each of the two steps. When the depth keeps its size this is the 2D resize of every
 slice; when height and width keep theirs, only the depth is interpolated.
 
-@code{.py}
-    params = cv.ResizeParams((240, 192))  # (width, height)
-    params.dsizeZ = 32
-    params.channelsLast = True
-    dst = cv.resize(volume, params)       # (D, H, W, C) -> (32, 192, 240, C)
-@endcode
+A 3D `dsize` is the short form for a single volume, see the overload below.
 
 @note A `std::vector<UMat>` is resized element by element on the OpenCL device; the shared tables
 and the single parallel loop apply to the two host-memory kinds.
@@ -2308,6 +2303,25 @@ much the two kernels round differently.
 @param params output geometry and interpolation parameters, see @ref ResizeParams.
 */
 CV_EXPORTS_W void resize( InputArray src, OutputArray dst, const ResizeParams& params );
+
+/** @overload
+
+Resizes a volume to a 3D size:
+@code{.py}
+    dst = cv.resize(volume, (240, 192, 32))  # (D, H, W[, C]) -> (32, 192, 240[, C])
+@endcode
+
+It is the volumetric mode of #resize with #ResizeParams, which also takes batches of volumes,
+scale factors and a coordinate mode.
+
+@param src one volume: a 3-D Mat (depth, height, width) with the channels in its type, or a
+single-channel 4-D Mat (depth, height, width, channels).
+@param dst output volume with the type and layout of src.
+@param dsize output size as (width, height, depth).
+@param interpolation #INTER_LINEAR (trilinear), #INTER_NEAREST or #INTER_NEAREST_EXACT.
+*/
+CV_EXPORTS_W void resize( InputArray CV_ND src, OutputArray dst, Point3i dsize,
+                          int interpolation = INTER_LINEAR );
 
 /** @brief Applies an affine transformation to an image.
 
