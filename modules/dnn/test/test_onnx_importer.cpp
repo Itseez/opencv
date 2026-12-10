@@ -1558,11 +1558,7 @@ TEST_P(Test_ONNX_layers, Attention_MaskComputedAfterProjections)
 
     Net net = readNetFromONNX(_tf("models/attention_bert_mask_after_qkv.onnx"));
     ASSERT_TRUE(net.getMainGraph());
-    int attnCount = 0;
-    for (const auto& l : net.getMainGraph()->prog())
-        if (l && l->type == "Attention")
-            ++attnCount;
-    EXPECT_EQ(1, attnCount) << "the decomposed attention should still fuse into Attention";
+    EXPECT_EQ(1, net.getLayersCount("Attention")) << "the decomposed attention should still fuse into Attention";
 }
 
 TEST_P(Test_ONNX_layers, Split)
