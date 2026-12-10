@@ -362,6 +362,112 @@ TEST(Imgcodecs_Gif, encode_IMREAD_GRAYSCALE) {
     EXPECT_EQ(decoded.channels(), 1);
 }
 
+// Writing an 8-bit single-channel image used to fail inside the encoder.
+// GIF can store grey levels exactly, so a single-channel image is written with a 256-entry grey
+// palette and read back without any loss.
+TEST(Imgcodecs_Gif, encode_single_channel_image)
+{
+    // 0..255 gradient, every grey level appears
+    Mat gradient(32, 256, CV_8UC1);
+    for (int y = 0; y < gradient.rows; y++)
+        for (int x = 0; x < gradient.cols; x++)
+            gradient.at<uchar>(y, x) = (uchar)x;
+
+    // black background with a white rectangle
+    Mat mask(48, 64, CV_8UC1, Scalar(0));
+    rectangle(mask, Rect(16, 12, 32, 24), Scalar(255), FILLED);
+
+    const vector<vector<int>> params_list = {
+        {},  // default parameters
+        {IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER},
+        {IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_FLOYD_DITHER},
+        {IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256, IMWRITE_GIF_DITHER, 3},
+        {IMWRITE_GIF_TRANSPARENCY, 0, IMWRITE_GIF_COLORTABLE, 1},
+    };
+    for (const Mat& src : {gradient, mask})
+    {
+        for (size_t i = 0; i < params_list.size(); i++)
+        {
+            SCOPED_TRACE(cv::format("params set %d", (int)i));
+            vector<uchar> buf;
+            bool ret = false;
+            EXPECT_NO_THROW(ret = imencode(".gif", src, buf, params_list[i]));
+            ASSERT_TRUE(ret);
+
+            Mat decoded;
+            EXPECT_NO_THROW(decoded = imdecode(buf, IMREAD_GRAYSCALE));
+            ASSERT_FALSE(decoded.empty());
+            ASSERT_EQ(CV_8UC1, decoded.type());
+            EXPECT_EQ(0, cvtest::norm(src, decoded, NORM_INF));
+
+            // the colour image is the grey one in all three channels
+            Mat decoded_bgr;
+            EXPECT_NO_THROW(decoded_bgr = imdecode(buf, IMREAD_COLOR));
+            ASSERT_FALSE(decoded_bgr.empty());
+            Mat src_bgr;
+            cvtColor(src, src_bgr, COLOR_GRAY2BGR);
+            EXPECT_EQ(0, cvtest::norm(src_bgr, decoded_bgr, NORM_INF));
+        }
+    }
+}
+
+TEST(Imgcodecs_Gif, encode_single_channel_animation)
+{
+    Mat frame0(48, 64, CV_8UC1, Scalar(0));
+    rectangle(frame0, Rect(16, 12, 32, 24), Scalar(255), FILLED);
+    Mat frame1;
+    bitwise_not(frame0, frame1);
+    Mat frame2(48, 64, CV_8UC1);
+    for (int y = 0; y < frame2.rows; y++)
+        for (int x = 0; x < frame2.cols; x++)
+            frame2.at<uchar>(y, x) = (uchar)(x * 4);
+
+    Animation anim;
+    anim.frames = {frame0, frame1, frame2};
+    anim.durations = {100, 100, 100};
+
+    vector<uchar> buf;
+    bool ret = false;
+    EXPECT_NO_THROW(ret = imencodeanimation(".gif", anim, buf));
+    ASSERT_TRUE(ret);
+    EXPECT_EQ(CV_8UC1, anim.frames[0].type());  // input is not modified
+
+    Animation decoded;
+    EXPECT_NO_THROW(ret = imdecodeanimation(buf, decoded));
+    ASSERT_TRUE(ret);
+    ASSERT_EQ(anim.frames.size(), decoded.frames.size());
+    for (size_t i = 0; i < anim.frames.size(); i++)
+    {
+        SCOPED_TRACE(cv::format("frame %d", (int)i));
+        Mat gray;
+        cvtColor(decoded.frames[i], gray, COLOR_BGR2GRAY);
+        EXPECT_EQ(0, cvtest::norm(anim.frames[i], gray, NORM_INF));
+    }
+}
+
+// Single-channel frames mixed with colour frames are converted to BGR.
+TEST(Imgcodecs_Gif, encode_mixed_single_channel_and_color_animation)
+{
+    Mat gray(48, 64, CV_8UC1, Scalar(0));
+    rectangle(gray, Rect(16, 12, 32, 24), Scalar(255), FILLED);
+    Mat color(48, 64, CV_8UC3, Scalar(0, 0, 255));
+
+    Animation anim;
+    anim.frames = {gray, color};
+    anim.durations = {100, 100};
+
+    vector<uchar> buf;
+    bool ret = false;
+    EXPECT_NO_THROW(ret = imencodeanimation(".gif", anim, buf));
+    ASSERT_TRUE(ret);
+    EXPECT_EQ(CV_8UC1, anim.frames[0].type());  // input is not modified
+
+    Animation decoded;
+    EXPECT_NO_THROW(ret = imdecodeanimation(buf, decoded));
+    ASSERT_TRUE(ret);
+    EXPECT_EQ(2u, decoded.frames.size());
+}
+
 // See https://github.com/opencv/opencv/issues/26924
 TEST(Imgcodecs_Gif, decode_disposal_method)
 {

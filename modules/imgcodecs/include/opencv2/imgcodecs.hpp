@@ -554,7 +554,12 @@ can be saved using this function, with these exceptions:
   - GIF images with an alpha channel can be saved using this function.
     To achieve this, create an 8-bit 4-channel (CV_8UC4) BGRA image, ensuring the alpha channel is the last component.
     Fully transparent pixels should have an alpha value of 0, while fully opaque pixels should have an alpha value of 255.
-  - 8-bit single-channel images (CV_8UC1) are not supported due to GIF's limitation to indexed color formats.
+  - 8-bit single-channel images (CV_8UC1) are stored without loss, using a 256-entry grey palette in which the pixel
+    value is the palette index. The quality, dither, transparency and colour table parameters have no effect on them.
+    If single-channel frames are mixed with colour frames in an animation, they are converted to BGR and
+    quantized like the colour frames.
+    With the default flags or IMREAD_UNCHANGED, such a GIF is decoded as a 3-channel BGR image, so a
+    single-channel image is read back as single-channel only with IMREAD_GRAYSCALE.
 - With AVIF encoder, 8-bit unsigned (CV_8U) and 16-bit unsigned (CV_16U) images can be saved.
   - CV_16U images can be saved as only 10-bit or 12-bit (and 16-bit with libavif 1.4.0+). See @ref IMWRITE_AVIF_DEPTH.
   - AVIF images with an alpha channel can be saved using this function.
