@@ -165,6 +165,7 @@ public:
         const std::vector<float>& _rolls,
         std::vector< std::vector<KeyPoint> >& _keypointsCollection,
         std::vector<Mat>& _descriptorCollection,
+        std::vector<uchar>& _viewModified,
         const Mat& _image,
         const Mat& _mask,
         const bool _do_keypoints,
@@ -174,6 +175,7 @@ public:
           rolls(_rolls),
           keypointsCollection(_keypointsCollection),
           descriptorCollection(_descriptorCollection),
+          viewModified(_viewModified),
           image(_image),
           mask(_mask),
           do_keypoints(_do_keypoints),
@@ -194,7 +196,7 @@ public:
             affineSkew(tilts[a], rolls[a], warpedImage, warpedMask, pose);
             invertAffineTransform(pose, invPose);
 
-            std::vector<KeyPoint> wKeypoints;
+            std::vector<KeyPoint> wKeypoints, origWKeypoints;
             Mat wDescriptors;
             if( !do_keypoints )
             {
@@ -211,10 +213,34 @@ public:
                     wKeypoints[wi] = keypointsInView[wi];
                     wKeypoints[wi].pt = pts[wi];
                 }
+                origWKeypoints = wKeypoints;
             }
             backend->detectAndCompute(warpedImage, warpedMask, wKeypoints, wDescriptors, !do_keypoints);
-            if( do_keypoints || wKeypoints.size() != keypointsCollection[a].size() )
+            bool modified = false;
+            if( !do_keypoints )
             {
+                if( wKeypoints.size() != origWKeypoints.size() )
+                {
+                    modified = true;
+                }
+                else
+                {
+                    for( size_t wi = 0; wi < wKeypoints.size(); wi++ )
+                    {
+                        if( wKeypoints[wi].pt != origWKeypoints[wi].pt ||
+                            wKeypoints[wi].octave != origWKeypoints[wi].octave ||
+                            wKeypoints[wi].size != origWKeypoints[wi].size )
+                        {
+                            modified = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if( do_keypoints || modified )
+            {
+                if( !do_keypoints )
+                    viewModified[a] = 1;
                 // KeyPointsFilter::runByPixelsMask( wKeypoints, warpedMask );
                 if( wKeypoints.empty() )
                 {
@@ -295,6 +321,7 @@ private:
     const std::vector<float>& rolls;
     std::vector< std::vector<KeyPoint> >& keypointsCollection;
     std::vector<Mat>& descriptorCollection;
+    std::vector<uchar>& viewModified;
     const Mat& image;
     const Mat& mask;
     const bool do_keypoints;
@@ -320,6 +347,7 @@ void AffineFeature_Impl::detectAndCompute(InputArray _image, InputArray _mask,
     std::vector< std::vector<KeyPoint> > keypointsCollection(tilts_.size());
     std::vector< std::vector<size_t> > keypointIndicesByView(tilts_.size());
     std::vector< Mat > descriptorCollection(tilts_.size());
+    std::vector< uchar > viewModified(tilts_.size(), 0);
 
     if( do_keypoints )
         keypoints.clear();
@@ -327,7 +355,7 @@ void AffineFeature_Impl::detectAndCompute(InputArray _image, InputArray _mask,
         splitKeypointsByView(keypoints, keypointsCollection, keypointIndicesByView);
 
     parallel_for_(Range(0, (int)tilts_.size()), skewedDetectAndCompute(tilts_, rolls_, keypointsCollection, descriptorCollection,
-        image, mask, do_keypoints, do_descriptors, backend_));
+        viewModified, image, mask, do_keypoints, do_descriptors, backend_));
 
     bool preserveInputOrder = !do_keypoints;
     int totalDescriptors = 0;
@@ -337,7 +365,7 @@ void AffineFeature_Impl::detectAndCompute(InputArray _image, InputArray _mask,
         {
             const int rows = descriptorCollection[i].rows;
             totalDescriptors += rows;
-            if( !do_keypoints && rows != (int)keypointIndicesByView[i].size() )
+            if( !do_keypoints && (viewModified[i] || rows != (int)keypointIndicesByView[i].size()) )
                 preserveInputOrder = false;
         }
     }
