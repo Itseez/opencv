@@ -1723,9 +1723,15 @@ static Mat calcSqrBoxFilterRef(const Mat& parent, const Rect& roi, Size ksize,
     if (baseBorder != BORDER_CONSTANT && normalize)
     {
         if (wsz.height == 1)
+        {
             ksize.height = 1;
+            anchor.y = 0;
+        }
         if (wsz.width == 1)
+        {
             ksize.width = 1;
+            anchor.x = 0;
+        }
     }
 
     Mat src64;
@@ -1769,7 +1775,7 @@ TEST_P(Imgproc_SqrBoxFilter_BorderIsolated, accuracy)
     const int border = isolated ? (baseBorder | BORDER_ISOLATED) : baseBorder;
     const double tol = CV_MAT_DEPTH(type) < CV_32F ? 1e-2 : 1e-5;
     const Size ksize(5, 5);
-    const Point anchor(-1, -1);
+    const Point anchors[] = { Point(-1, -1), Point(2, 2) };
 
     Mat parent(32, 32, type);
     RNG(42).fill(parent, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
@@ -1780,9 +1786,10 @@ TEST_P(Imgproc_SqrBoxFilter_BorderIsolated, accuracy)
         Rect(5, 4, 1, 16), // 1-col ROI: tests wsz.width == 1 clamp only when isolated
     };
 
+    for (const Point& anchor : anchors)
     for (const Rect& roi : rois)
     {
-        SCOPED_TRACE(testing::Message() << "roi=" << roi << " isolated=" << isolated);
+        SCOPED_TRACE(testing::Message() << "roi=" << roi << " anchor=" << anchor << " isolated=" << isolated);
         Mat dst;
         ASSERT_NO_THROW(sqrBoxFilter(parent(roi), dst, -1, ksize, anchor, true, border));
 

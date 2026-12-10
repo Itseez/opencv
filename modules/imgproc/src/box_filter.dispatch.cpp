@@ -437,10 +437,18 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     if( borderType != BORDER_CONSTANT && normalize )
     {
+        if( wsz.height == 1 || wsz.width == 1 )
+            anchor = normalizeAnchor(anchor, ksize);
         if( wsz.height == 1 )
+        {
             ksize.height = 1;
+            anchor.y = 0;
+        }
         if( wsz.width == 1 )
+        {
             ksize.width = 1;
+            anchor.x = 0;
+        }
     }
 
     Ptr<BaseRowFilter> rowFilter = getSqrRowSumFilter(srcType, sumType, ksize.width, anchor.x );
