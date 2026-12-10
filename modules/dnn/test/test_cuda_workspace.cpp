@@ -48,28 +48,6 @@ TEST(CUDA_Workspace, TensorSpanSizeTOverflow)
         EXPECT_CV_ERROR_CODE(view.subview(0, 65536, 65536), cv::Error::StsBadArg);
     }
 
-    // 65536 * 65536 = 2^32 wraps 32-bit int to 0 (silent OOB on release builds);
-    // 46341 * 46341 overflows signed int32 (UB under UBSan);
-    // (1<<30) * (1<<30) * 16 = 2^64 wraps 64-bit size_t to 0.
-    const std::vector<std::vector<int>> bad_byte_shapes{
-        {65536, 65536},
-        {46341, 46341},
-        {1 << 30, 1 << 30, 16}
-    };
-    for (const auto& bad_shape : bad_byte_shapes)
-    {
-        SCOPED_TRACE(testing::PrintToString(bad_shape));
-        {
-            WorkspaceAllocator alloc(ws);
-            EXPECT_CV_ERROR_CODE(alloc.get_tensor_span<std::int8_t>(bad_shape.begin(), bad_shape.end()), cv::Error::StsNoMem);
-        }
-        {
-            WorkspaceAllocator alloc(ws);
-            WorkspaceInstance inst = alloc.get_instance(256);
-            EXPECT_CV_ERROR_CODE(inst.get_tensor_span<std::int8_t>(bad_shape.begin(), bad_shape.end()), cv::Error::StsNoMem);
-        }
-    }
-
     // (1<<30) * (1<<30) * 4 = 2^62 fits in 64-bit size_t, but multiplying by sizeof(float) wraps to 0.
     {
         const std::vector<int> byte_wrap_shape{1 << 30, 1 << 30, 4};
@@ -102,6 +80,32 @@ TEST(CUDA_Workspace, TensorSpanSizeTOverflow)
         EXPECT_EQ(span.size(), std::size_t{256});
     }
 }
+
+// 65536 * 65536 = 2^32 wraps 32-bit int to 0 (silent OOB on release builds);
+// 46341 * 46341 overflows signed int32 (UB under UBSan);
+// (1<<30) * (1<<30) * 16 = 2^64 wraps 64-bit size_t to 0.
+typedef testing::TestWithParam<std::vector<int> > CUDA_Workspace_BadByteShape;
+TEST_P(CUDA_Workspace_BadByteShape, TensorSpanSizeTOverflow)
+{
+    if (cv::cuda::getCudaEnabledDeviceCount() <= 0)
+        throw SkipTestException("CUDA device not available");
+
+    using namespace cv::dnn::cuda4dnn::csl;
+    Workspace ws;
+    ws.require(256);
+    const std::vector<int>& bad_shape = GetParam();
+    {
+        WorkspaceAllocator alloc(ws);
+        EXPECT_CV_ERROR_CODE(alloc.get_tensor_span<std::int8_t>(bad_shape.begin(), bad_shape.end()), cv::Error::StsNoMem);
+    }
+    {
+        WorkspaceAllocator alloc(ws);
+        WorkspaceInstance inst = alloc.get_instance(256);
+        EXPECT_CV_ERROR_CODE(inst.get_tensor_span<std::int8_t>(bad_shape.begin(), bad_shape.end()), cv::Error::StsNoMem);
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, CUDA_Workspace_BadByteShape, testing::Values(
+    std::vector<int>{65536, 65536}, std::vector<int>{46341, 46341}, std::vector<int>{1 << 30, 1 << 30, 16}));
 
 TEST(CUDA_Workspace, TensorResizeAndManagedPtrOverflow)
 {
