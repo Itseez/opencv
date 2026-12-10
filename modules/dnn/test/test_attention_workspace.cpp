@@ -95,7 +95,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspace, testing::Combine(
     testing::Bool(), testing::Bool(), testing::Bool()));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionWorkspaceShapes, testing::Bool());
 
-// The first parameter picks the model and its mask
+// The first parameter picks the mask
 typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_AttentionTiledCUDA_MultiTile;
 TEST_P(Layer_AttentionTiledCUDA_MultiTile, Accuracy)
 {
@@ -105,22 +105,25 @@ TEST_P(Layer_AttentionTiledCUDA_MultiTile, Accuracy)
         throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
 
     const bool fp16 = targetId == DNN_TARGET_CUDA_FP16;
-    const double l1 = fp16 ? 1.5e-2 : 1e-5;
-    const double lInf = fp16 ? 6e-2 : 1e-4;
+    const double l1 = fp16 ? 2e-4 : 2e-5;
+    const double lInf = fp16 ? 1e-3 : 2e-4;
 
-    // S = 520 gives query tiles of 256, 256 and 8 rows; the models fuse into one Attention layer
-    const int B = 2, S = 520, H = 4, C = 64;
+    // The [B*H, S, S] scores, 81 MB in FP16 and 162 MB in FP32, exceed the 64 MiB budget of the CUDA AttentionOp,
+    // so FP16 runs query tiles of 651 and 650 rows, and FP32 tiles of 434, 434 and 433 rows. Inputs this large give
+    // each query its own attention weights, so a tile that computes the rows of another one fails both precisions.
+    const int B = 2, S = 1301, H = 12, C = 192;
     Mat X({B, S, C}, CV_32F);
-    theRNG().fill(X, RNG::UNIFORM, -0.5f, 0.5f);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
     const std::pair<std::string, std::vector<int> > cases[] = {
-        {"attention_tiled", {}},
-        {"attention_tiled_mask_1x1x1xS", {1, 1, 1, S}},
-        {"attention_tiled_mask_1x1xSxS", {1, 1, S, S}},
-        {"attention_tiled_mask_Bx1xSxS", {B, 1, S, S}},
-        {"attention_tiled_mask_BxHxSxS", {B, H, S, S}},
+        {"no mask", {}},
+        {"mask 1x1x1xS", {1, 1, 1, S}},
+        {"mask 1x1xSxS", {1, 1, S, S}},
+        {"mask Bx1xSxS", {B, 1, S, S}},
+        {"mask BxHxSxS", {B, H, S, S}},
     };
     const auto& c = cases[get<0>(GetParam())];
-    const std::string model = findDataFile("dnn/onnx/models/" + c.first + ".onnx");
+    const std::string model = findDataFile(c.second.empty() ? "dnn/onnx/models/attention_seq.onnx"
+                                                            : "dnn/onnx/models/attention_seq_mask.onnx");
     Mat mask;
     if (!c.second.empty())
     {
@@ -157,8 +160,8 @@ TEST_P(Layer_AttentionTiledCUDA_BadMask, NotBroadcastable)
     if (backendId != DNN_BACKEND_CUDA)
         throw SkipTestException("Tests the sequence-tiled CUDA AttentionOp");
 
-    // 12 heads; S = 300 gives query tiles of 256 and 44 rows. Each bad axis of 2 is shorter than the axis it must
-    // match, so indexing the mask by it would read past the end of the mask
+    // 12 heads and S = 300. Each bad axis of 2 is shorter than the axis it must match, so indexing the mask by it
+    // would read past the end of the mask
     const int B = 3, S = 300, C = 192;
     const std::string model = findDataFile("dnn/onnx/models/attention_seq_mask.onnx");
     const Mat X({B, S, C}, CV_32F, Scalar(0.1f));
@@ -191,7 +194,7 @@ TEST_P(Layer_AttentionTiledCUDA, SubquadraticWorkspace)
         throw SkipTestException("Measures FP32 CUDA device memory");
 
     const int B = 2, S = 2048, H = 12, C = 192;
-    const std::string model = findDataFile("dnn/onnx/models/attention_tiled_s2048.onnx");
+    const std::string model = findDataFile("dnn/onnx/models/attention_seq.onnx");
     const Mat X({B, S, C}, CV_32F, Scalar(0.01f));
     cv::cuda::DeviceInfo devInfo;
     const int64 MiB = 1 << 20;

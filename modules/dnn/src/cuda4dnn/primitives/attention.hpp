@@ -41,7 +41,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
     template <class T>
     class AttentionOp final : public CUDABackendNode {
-        static constexpr std::size_t ATTN_Q_TILE = 256;
+        // one query tile's scores, [B*N, qTile, S], take at most this many bytes (one row if a row alone is larger)
+        static constexpr std::size_t ATTN_SCORES_BUDGET = std::size_t(64) << 20;
 
     public:
         AttentionOp(csl::Stream stream_, csl::cublas::Handle handle,
@@ -67,7 +68,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::size_t headV = cfg.qkv_hidden_sizes[2] / N;
             const std::size_t maxProjWidth = std::max(cfg.qkv_hidden_sizes[0],
                                                       std::max(cfg.qkv_hidden_sizes[1], cfg.qkv_hidden_sizes[2]));
-            const std::size_t qTile = std::min<std::size_t>(S, ATTN_Q_TILE);
+            const std::size_t qTile = queryTile(B, N, S);
 
             // one require() per span forward() acquires: the allocator rounds each to 256, so the
             // total must be a sum of rounded sizes, not a rounded sum
@@ -107,7 +108,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                                               config.qkv_hidden_sizes[2] / N };
             const std::size_t maxProjWidth = std::max(config.qkv_hidden_sizes[0],
                                                       std::max(config.qkv_hidden_sizes[1], config.qkv_hidden_sizes[2]));
-            const std::size_t qTile = std::min<std::size_t>(S, ATTN_Q_TILE);
+            const std::size_t qTile = queryTile(B, N, S);
 
             csl::WorkspaceAllocator allocator(workspace);
 
@@ -166,7 +167,7 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const std::size_t dQK = headSize[0], dV = headSize[2];
             const std::size_t batchCount = B * N;
 
-            // Process query positions in ATTN_Q_TILE blocks so scores stay O(B*N*TILE*S) instead of O(B*N*S^2).
+            // Process the query positions qTile at a time: the scores stay within ATTN_SCORES_BUDGET, not O(B*N*S^2).
             for (std::size_t q0 = 0; q0 < S; q0 += qTile) {
                 const std::size_t qlen = std::min(qTile, S - q0);
                 std::size_t s4[4] = { B, N, qlen, S };
@@ -233,6 +234,18 @@ namespace cv { namespace dnn { namespace cuda4dnn {
         std::size_t get_workspace_memory_in_bytes() const noexcept override { return scratch_mem_in_bytes; }
 
     private:
+        // Query rows per tile: all S while the [B*N, S, S] scores fit ATTN_SCORES_BUDGET, else the fewest tiles that
+        // fit it, of equal size but the last
+        static std::size_t queryTile(std::size_t B, std::size_t N, std::size_t S)
+        {
+            const std::size_t rowBytes = B * N * S * sizeof(T);  // the scores of one query row
+            const std::size_t fit = rowBytes ? std::max<std::size_t>(ATTN_SCORES_BUDGET / rowBytes, 1) : S;
+            if (fit >= S)
+                return S;
+            const std::size_t tiles = (S + fit - 1) / fit;
+            return (S + tiles - 1) / tiles;
+        }
+
         // Elements of the buffer that holds one tile's mask rows side by side. Needed when the mask has a row per
         // query and more than one [S, S] slice, is smaller than the scores, and the sequence spans more than one tile.
         static std::size_t maskRowsSize(std::size_t mB, std::size_t mN, std::size_t mQ, std::size_t mK,
