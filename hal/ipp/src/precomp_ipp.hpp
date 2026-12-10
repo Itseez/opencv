@@ -74,7 +74,7 @@ static inline int ippiSuggestThreadsNum(size_t width, size_t height, size_t elem
     int threads = cv::getNumThreads();
     if(threads > 1 && height >= 64)
     {
-        size_t opMemory = (int)(width*height*elemSize*multiplier);
+        size_t opMemory = (size_t)(width*height*elemSize*multiplier);
         int l2cache = 0;
 #if IPP_VERSION_X100 >= 201700
         ippGetL2CacheSize(&l2cache);
@@ -82,7 +82,7 @@ static inline int ippiSuggestThreadsNum(size_t width, size_t height, size_t elem
         if(!l2cache)
             l2cache = 1 << 18;
 
-        return IPP_MAX(1, (IPP_MIN((int)(opMemory/l2cache), threads)));
+        return IPP_MAX(1, (int)IPP_MIN(opMemory/l2cache, (size_t)threads));
     }
     return 1;
 }

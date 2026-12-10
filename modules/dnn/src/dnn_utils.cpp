@@ -300,6 +300,8 @@ struct BlobImageGeometry
 
 static BlobImageGeometry getBlobImageGeometry(const Size& imgSize, const Size& dsize, ImagePaddingMode paddingmode)
 {
+    if (imgSize.empty())
+        return BlobImageGeometry();  // all zeros: there are no pixels to map, and the scales below would divide by 0
     BlobImageGeometry g;
     if (paddingmode == DNN_PMODE_CROP_CENTER)
     {
