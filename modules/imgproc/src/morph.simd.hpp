@@ -766,6 +766,15 @@ template<class Op, class VecOp> struct MorphColumnFilterRVV8u : public MorphColu
 {
     MorphColumnFilterRVV8u(int _ksize, int _anchor) : MorphColumnFilter<Op, VecOp>(_ksize, _anchor) {}
 
+    int preferredBufRows() const CV_OVERRIDE
+    {
+        // A centered filter gets four output rows by default. With ksize / count
+        // + count - 2 reductions per output, eight rows help when ksize > 32.
+        if (this->anchor == this->ksize / 2 && this->ksize > 32)
+            return this->ksize - 1 + MORPH_COL_RVV_MAX_H;
+        return 0;
+    }
+
     void operator()(const uchar** src, uchar* dst, int dststep, int count, int width) CV_OVERRIDE
     {
         // Shared-core form degenerates once most rows are distinct output rows,
