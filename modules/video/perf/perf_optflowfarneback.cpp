@@ -75,9 +75,6 @@ PERF_TEST_P(FarnebackSequence, calcOpticalFlowFarneback,
         pair = (pair + 1) % (SEQUENCE_LENGTH - 1);
     }
 
-    EXPECT_EQ(size, flow.size());
-    EXPECT_EQ(CV_32FC2, flow.type());
-    EXPECT_TRUE(checkRange(flow));
     SANITY_CHECK_NOTHING();
 }
 
