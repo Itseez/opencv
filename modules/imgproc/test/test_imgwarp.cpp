@@ -1495,6 +1495,49 @@ TEST_P(Imgproc_Warp_NearestNewDepths, accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_NearestNewDepths,
     testing::Values(CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+typedef testing::TestWithParam<testing::tuple<MatDepth, int, BorderTypes>> Imgproc_WarpPerspective_Nearest;
+
+TEST_P(Imgproc_WarpPerspective_Nearest, same_pixels_for_every_type)
+{
+    const int depth = testing::get<0>(GetParam());
+    const int cn = testing::get<1>(GetParam());
+    const int borderType = testing::get<2>(GetParam());
+
+    // The first matrix puts every source x on a rounding tie, the second one next to it,
+    // where float and double coordinates round to different pixels
+    const Matx33d matrices[] = {
+        Matx33d(1, 0, 0.5, 0, 1, 0, 0, 0, 1),
+        Matx33d(1, 0, 0.5 + 1e-9, 0, 1, 0, 0, 0, 1),
+        Matx33d(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-3, -5e-4, 1)
+    };
+    const Size srcSize(67, 45), dstSize(83, 51);
+
+    // small non-negative integers are stored exactly by every depth
+    Mat plane(srcSize, CV_8UC1), src, srcTyped;
+    theRNG().fill(plane, RNG::UNIFORM, 0, 100);
+    merge(std::vector<Mat>(cn, plane), src);
+    src.convertTo(srcTyped, depth);
+
+    for (const Matx33d& M : matrices)
+    {
+        // BORDER_TRANSPARENT keeps the initial value
+        Mat ref(dstSize, CV_8UC1, Scalar(101)), dst(dstSize, srcTyped.type());
+        dst.reshape(1).setTo(101);
+        warpPerspective(plane, ref, M, dstSize, INTER_NEAREST | WARP_INVERSE_MAP, borderType, Scalar::all(102));
+        warpPerspective(srcTyped, dst, M, dstSize, INTER_NEAREST | WARP_INVERSE_MAP, borderType, Scalar::all(102));
+
+        Mat expected, expectedTyped;
+        merge(std::vector<Mat>(cn, ref), expected);
+        expected.convertTo(expectedTyped, depth);
+        EXPECT_EQ(0, cvtest::norm(expectedTyped, dst, NORM_INF));
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_WarpPerspective_Nearest, testing::Combine(
+    testing::Values(CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F, CV_16F),
+    testing::Values(1, 2, 3, 4, 5, 9),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT_101, BORDER_WRAP, BORDER_TRANSPARENT)));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
