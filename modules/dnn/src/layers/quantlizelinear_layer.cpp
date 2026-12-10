@@ -247,14 +247,12 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
         CV_Assert(block_size == 0);  // block-wise FP8 quantization not yet supported
     // INT4/UINT4/INT2/UINT2 travel unpacked in CV_8S/CV_8U. QuantizeLinear saturates
     // to the narrow range, which saturate_cast to the 8-bit storage type does not do.
-    const bool subByteOut = onnx_dtype::isInt4(outputOnnxDtype) || onnx_dtype::isUint4(outputOnnxDtype) ||
-                            onnx_dtype::isInt2(outputOnnxDtype) || onnx_dtype::isUint2(outputOnnxDtype);
-    const bool subByteSigned = onnx_dtype::isInt4(outputOnnxDtype) || onnx_dtype::isInt2(outputOnnxDtype);
-    int outLo = subByteSigned ? -128 : 0, outHi = subByteSigned ? 127 : 255;
-    if (onnx_dtype::isInt4(outputOnnxDtype))       { outLo = -8; outHi = 7; }
-    else if (onnx_dtype::isUint4(outputOnnxDtype)) { outHi = 15; }
-    else if (onnx_dtype::isInt2(outputOnnxDtype))  { outLo = -2; outHi = 1; }
-    else if (onnx_dtype::isUint2(outputOnnxDtype)) { outHi = 3; }
+    const bool subByteOut = onnx_dtype::isSubByteInt(outputOnnxDtype);
+    const bool subByteSigned = onnx_dtype::isSubByteSigned(outputOnnxDtype);
+    const int subBits = subByteOut ? onnx_dtype::subByteBits(outputOnnxDtype) : 8;
+    // Output range: the narrow range for sub-byte types, the full 8-bit range otherwise.
+    const int outLo = onnx_dtype::subByteMin(subBits, outtype == CV_8S);
+    const int outHi = onnx_dtype::subByteMax(subBits, outtype == CV_8S);
     if (subByteOut)
         CV_Assert(outtype == (subByteSigned ? CV_8S : CV_8U));
 
@@ -318,17 +316,17 @@ static void quantizeLinear(const Mat& inp, const Mat& scale_, const Mat& zp,
         && (outtype == CV_8U || outtype == CV_8S) && checkHardwareSupport(CV_CPU_AVX2)) {
         float scale_f32 = reinterpret_cast<const float*>(scale.data)[0];
         int64_t total = nslices * slice_size;
-        // The kernel clamps in float before converting, so the 4-bit range goes in as bounds.
+        // The kernel clamps in float before converting, so the sub-byte range goes in as bounds.
         if (outtype == CV_8U) {
             int zp_i = zp.empty() ? 0 : (int)reinterpret_cast<const uint8_t*>(zp.data)[0];
             quantizeLinearFast_f32_avx2(reinterpret_cast<const float*>(inp.data),
                                         reinterpret_cast<uint8_t*>(out.data),
-                                        scale_f32, zp_i, 0, int4Out ? 15 : 255, total);
+                                        scale_f32, zp_i, outLo, outHi, total);
         } else {
             int zp_i = zp.empty() ? 0 : (int)reinterpret_cast<const int8_t*>(zp.data)[0];
             quantizeLinearFast_f32_avx2(reinterpret_cast<const float*>(inp.data),
                                         reinterpret_cast<int8_t*>(out.data),
-                                        scale_f32, zp_i, int4Out ? -8 : -128, int4Out ? 7 : 127, total);
+                                        scale_f32, zp_i, outLo, outHi, total);
         }
         return;
     }

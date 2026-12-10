@@ -2398,43 +2398,18 @@ Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToI
         const uchar* src = payload;
         hfloat* dst = blob.ptr<hfloat>();
         for (size_t i = 0, total = blob.total(); i < total; i++)
-            dst[i] = hfloat(onnx_dtype::fp4ToF32(onnx_dtype::unpackNibble(src, i)));
+            dst[i] = hfloat(onnx_dtype::fp4ToF32(onnx_dtype::unpackBits(src, i, 4)));
     }
-    else if (datatype == opencv_onnx::TensorProto_DataType_INT4)
+    else if (onnx_dtype::isSubByteInt(datatype))  // INT4/UINT4/INT2/UINT2
     {
-        checkPayloadSize(payload_bytes * 2);  // two 4-bit elements per byte
-        blob.create((int)sizes.size(), sizes.data(), CV_8SC1);
-        const uchar* src = payload;
-        schar* dst = blob.ptr<schar>();
-        for (size_t i = 0, total = blob.total(); i < total; i++)
-            dst[i] = onnx_dtype::int4SignExtend(onnx_dtype::unpackNibble(src, i));
-    }
-    else if (datatype == opencv_onnx::TensorProto_DataType_UINT4)
-    {
-        checkPayloadSize(payload_bytes * 2);  // two 4-bit elements per byte
-        blob.create((int)sizes.size(), sizes.data(), CV_8UC1);
+        const int bits = onnx_dtype::subByteBits(datatype);
+        const bool isSigned = onnx_dtype::isSubByteSigned(datatype);
+        checkPayloadSize(payload_bytes * (8 / bits));  // 8/bits elements per byte
+        blob.create((int)sizes.size(), sizes.data(), isSigned ? CV_8SC1 : CV_8UC1);
         const uchar* src = payload;
         uchar* dst = blob.ptr<uchar>();
         for (size_t i = 0, total = blob.total(); i < total; i++)
-            dst[i] = onnx_dtype::unpackNibble(src, i);
-    }
-    else if (datatype == opencv_onnx::TensorProto_DataType_INT2)
-    {
-        checkPayloadSize(payload_bytes * 4);  // four 2-bit elements per byte
-        blob.create((int)sizes.size(), sizes.data(), CV_8SC1);
-        const uchar* src = payload;
-        schar* dst = blob.ptr<schar>();
-        for (size_t i = 0, total = blob.total(); i < total; i++)
-            dst[i] = onnx_dtype::int2SignExtend(onnx_dtype::unpackCrumb(src, i));
-    }
-    else if (datatype == opencv_onnx::TensorProto_DataType_UINT2)
-    {
-        checkPayloadSize(payload_bytes * 4);  // four 2-bit elements per byte
-        blob.create((int)sizes.size(), sizes.data(), CV_8UC1);
-        const uchar* src = payload;
-        uchar* dst = blob.ptr<uchar>();
-        for (size_t i = 0, total = blob.total(); i < total; i++)
-            dst[i] = onnx_dtype::unpackCrumb(src, i);
+            dst[i] = (uchar)onnx_dtype::wrapBits(onnx_dtype::unpackBits(src, i, bits), bits, isSigned);
     }
     else
     {
