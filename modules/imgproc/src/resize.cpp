@@ -2609,7 +2609,7 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
         {
             v_float32x4 acc = v_setzero_f32();
             for( int t = 0; t < *pcnt; t++ )
-                acc = v_add(acc, v_mul(v_load(S + pidx[t]), v_setall_f32(pw[t])));
+                acc = v_fma(v_load(S + pidx[t]), v_setall_f32(pw[t]), acc);
             v_store(D + e, acc);
         }
         for( ; e < width; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
@@ -2637,7 +2637,7 @@ static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
         {
             const size_t o = (size_t)t*width + e;
             const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), vcnt));
-            acc = v_select(m, v_add(acc, v_mul(vx_lut(S, idx + o), vx_load(w + o))), acc);
+            acc = v_select(m, v_fma(vx_lut(S, idx + o), vx_load(w + o), acc), acc);
         }
         v_store(D + e, acc);
     }
