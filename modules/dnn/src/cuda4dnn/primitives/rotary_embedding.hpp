@@ -26,11 +26,14 @@ namespace cv { namespace dnn { namespace cuda4dnn {
     template <class T>
     class RotaryEmbeddingOp final : public CUDABackendNode {
     public:
-        RotaryEmbeddingOp(csl::Stream stream_, int num_heads_, int rotary_embedding_dim_, int interleaved_, int* error_flag_)
+        // the layer works out n_heads and start_pos_only from the input shapes
+        RotaryEmbeddingOp(csl::Stream stream_, int n_heads_, int rotary_embedding_dim_, bool interleaved_,
+                          bool start_pos_only_, int* error_flag_)
             : stream(std::move(stream_)),
-              num_heads(num_heads_),
+              n_heads(n_heads_),
               rotary_embedding_dim(rotary_embedding_dim_),
-              interleaved(interleaved_ != 0),
+              interleaved(interleaved_),
+              start_pos_only(start_pos_only_),
               error_flag(error_flag_)
         {
             CV_Assert(error_flag);
@@ -45,13 +48,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             const bool is_data_4d = (inputs[0].dims == 4);
             const int batch_size = inputs[0].size[0];
             const int seq_len = is_data_4d ? inputs[0].size[2] : inputs[0].size[1];
-            const int dim_head = is_data_4d ? inputs[0].size[3]
-                : (num_heads > 0 ? inputs[0].size[2] / num_heads
-                                 : 2 * inputs[1].size[inputs[1].dims - 1]);
-            const int n_heads = is_data_4d ? inputs[0].size[1]
-                : (num_heads > 0 ? num_heads : inputs[0].size[2] / dim_head);
             if (batch_size == 0 || seq_len == 0 || n_heads == 0)
                 return;
+            const int dim_head = is_data_4d ? inputs[0].size[3] : inputs[0].size[2] / n_heads;
 
             const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
 
@@ -62,12 +61,9 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             const std::int64_t* pos_ids = nullptr;
             int seq_len_max = 0;
-            bool start_pos_only = false;
             if (inputs.size() > 3) {
                 CV_CheckType(inputs[3].depth(), inputs[3].depth() == CV_64S,
                              "RotaryEmbedding/CUDA: position_ids must be int64");
-                const MatShape pos_shape = inputs[3].shape();
-                start_pos_only = (pos_shape.dims <= 1 && pos_shape.total() == 1);
                 pos_ids = csl::viewOf<std::int64_t>(inputs[3]).get().get();
                 seq_len_max = inputs[1].size[0];
             }
@@ -82,9 +78,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
     private:
         csl::Stream stream;
-        int num_heads;
+        int n_heads;
         int rotary_embedding_dim;
         bool interleaved;
+        bool start_pos_only;
         int* error_flag;
     };
 

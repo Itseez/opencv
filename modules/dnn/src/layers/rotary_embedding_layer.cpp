@@ -224,13 +224,16 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void* context_,
-                              InputArrayOfArrays,
+                              InputArrayOfArrays inputs_arr,
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const MatShape x = inputs_arr.shape(0);
+        const int n_heads = x.dims == 4 ? x[1] : heads3d(x, inputs_arr.shape(1));
+        const bool start_pos_only = inputs_arr.total() > 3 && isStartPosition(inputs_arr.shape(3));
         return make_cuda_node<cuda4dnn::RotaryEmbeddingOp>(
             preferableTarget, std::move(context->stream),
-            num_heads, rotary_embedding_dim, interleaved, context->error_flag);
+            n_heads, rotary_embedding_dim, interleaved != 0, start_pos_only, context->error_flag);
     }
 #endif
 

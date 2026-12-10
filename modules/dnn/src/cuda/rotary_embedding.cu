@@ -26,18 +26,6 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace rotary_detail {
 
-        template <class T> __device__ __forceinline__ float to_f32(T x);
-        template <> __device__ __forceinline__ float to_f32<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <> __device__ __forceinline__ float to_f32<__half>(__half x) { return __half2float(x); }
-#endif
-
-        template <class T> __device__ __forceinline__ T from_f32(float x);
-        template <> __device__ __forceinline__ float from_f32<float>(float x) { return x; }
-#if !defined(__CUDA_ARCH__) || (__CUDA_ARCH__ >= 530)
-        template <> __device__ __forceinline__ __half from_f32<__half>(float x) { return __float2half_rn(x); }
-#endif
-
         // Fused gather (optional position_ids) + rotary embedding + partial-rotary passthrough.
         // Each thread processes one work item per (b, h, s) head-vector:
         //   d in [0, dhalf)            -> rotates pair (d, d + dhalf) or (2*d, 2*d + 1)
@@ -96,14 +84,14 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                         *error_flag = 1;
                         if (d < dhalf) {
                             if (INTERLEAVED) {
-                                out[base + 2 * d] = from_f32<T>(0.f);
-                                out[base + 2 * d + 1] = from_f32<T>(0.f);
+                                out[base + 2 * d] = static_cast<T>(0.f);
+                                out[base + 2 * d + 1] = static_cast<T>(0.f);
                             } else {
-                                out[base + d] = from_f32<T>(0.f);
-                                out[base + dhalf + d] = from_f32<T>(0.f);
+                                out[base + d] = static_cast<T>(0.f);
+                                out[base + dhalf + d] = static_cast<T>(0.f);
                             }
                         } else {
-                            out[base + rotary_dim + (d - dhalf)] = from_f32<T>(0.f);
+                            out[base + rotary_dim + (d - dhalf)] = static_cast<T>(0.f);
                         }
                         continue;
                     }
@@ -112,18 +100,18 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
                 if (d < dhalf) {
                     const int c_idx = cache_row * dhalf + d;
-                    const float c = to_f32(cos_cache[c_idx]);
-                    const float s = to_f32(sin_cache[c_idx]);
+                    const float c = static_cast<float>(cos_cache[c_idx]);
+                    const float s = static_cast<float>(sin_cache[c_idx]);
                     if (INTERLEAVED) {
-                        const float r = to_f32(in[base + 2 * d]);
-                        const float im = to_f32(in[base + 2 * d + 1]);
-                        out[base + 2 * d]     = from_f32<T>(r * c - im * s);
-                        out[base + 2 * d + 1] = from_f32<T>(im * c + r * s);
+                        const float r = static_cast<float>(in[base + 2 * d]);
+                        const float im = static_cast<float>(in[base + 2 * d + 1]);
+                        out[base + 2 * d]     = static_cast<T>(r * c - im * s);
+                        out[base + 2 * d + 1] = static_cast<T>(im * c + r * s);
                     } else {
-                        const float r = to_f32(in[base + d]);
-                        const float im = to_f32(in[base + dhalf + d]);
-                        out[base + d]         = from_f32<T>(r * c - im * s);
-                        out[base + dhalf + d] = from_f32<T>(im * c + r * s);
+                        const float r = static_cast<float>(in[base + d]);
+                        const float im = static_cast<float>(in[base + dhalf + d]);
+                        out[base + d]         = static_cast<T>(r * c - im * s);
+                        out[base + dhalf + d] = static_cast<T>(im * c + r * s);
                     }
                 } else {
                     const int tail_d = rotary_dim + (d - dhalf);

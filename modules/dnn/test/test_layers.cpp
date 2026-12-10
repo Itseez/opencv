@@ -1415,31 +1415,31 @@ static testing::internal::ParamGenerator<tuple<Backend, Target> > rotaryEmbeddin
                                  /* withCann= */            false);
 }
 
-// The first three parameters pick one of the 8 kernel instantiations: (3D, 4D) x (half-split, interleaved) x
-// (no-pos, with-pos), including partial rotary (rotary_embedding_dim < dim_head) on both half-split and interleaved.
-typedef testing::TestWithParam<tuple<bool, bool, bool, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_Modes;
+// The first two parameters pick one of the 4 kernel instantiations for 3D input: (half-split, interleaved) x
+// (no-pos, with-pos), including partial rotary (rotary_embedding_dim < dim_head) on interleaved with positions.
+// The ONNX conformance tests run the 4D kernels on CUDA.
+typedef testing::TestWithParam<tuple<bool, bool, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_Modes;
 TEST_P(Layer_Test_RotaryEmbedding_Modes, Accuracy)
 {
-    const bool is4d = get<0>(GetParam()), interleaved = get<1>(GetParam()), hasPos = get<2>(GetParam());
-    const Backend backend = get<0>(get<3>(GetParam()));
-    const Target target = get<1>(get<3>(GetParam()));
+    const bool interleaved = get<0>(GetParam()), hasPos = get<1>(GetParam());
+    const Backend backend = get<0>(get<2>(GetParam()));
+    const Target target = get<1>(get<2>(GetParam()));
     requireRotaryEmbeddingSupport(backend, target);
     if (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU)
         throw SkipTestException("Reference backend");
 
     const int B = 2, H = 4, S = 11, D = 32, Smax = 32;
-    const int rdim = (hasPos && (is4d || interleaved)) ? 16 : 0;
+    const int rdim = (hasPos && interleaved) ? 16 : 0;
     const int effRdim = (rdim > 0) ? rdim : D;
     const std::string modelRel = cv::format(
-        "dnn/onnx/models/rotary_embedding_%s_%s_%s%s.onnx",
-        is4d ? "4d" : "3d",
+        "dnn/onnx/models/rotary_embedding_3d_%s_%s%s.onnx",
         interleaved ? "interleaved" : "half",
         hasPos ? "pos" : "nopos",
         rdim > 0 ? "_partial" : "");
     SCOPED_TRACE(modelRel);
     const std::string modelPath = findDataFile(modelRel, true);
 
-    Mat X(is4d ? MatShape{B, H, S, D} : MatShape{B, S, H * D}, CV_32F);
+    Mat X(MatShape{B, S, H * D}, CV_32F);
     Mat C(hasPos ? MatShape{Smax, effRdim / 2} : MatShape{B, S, effRdim / 2}, CV_32F);
     Mat Sn(hasPos ? MatShape{Smax, effRdim / 2} : MatShape{B, S, effRdim / 2}, CV_32F);
     theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
@@ -1477,7 +1477,7 @@ TEST_P(Layer_Test_RotaryEmbedding_Modes, Accuracy)
         normAssert(ref, out, "", 1e-5, 1e-5);
 }
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_Modes, testing::Combine(
-    testing::Bool(), testing::Bool(), testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
+    testing::Bool(), testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
 
 // The first parameter puts the bad position id past the end of the cache instead of below zero
 typedef testing::TestWithParam<tuple<bool, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_BadPosition;
