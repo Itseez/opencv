@@ -50,6 +50,14 @@ namespace cv
 
 void checkImageDimensions(const std::vector<Mat>& images);
 
+void mertensWeightRow(const float* grayUp, const float* grayMid, const float* grayDn,
+                      const float* src, float* dst, int cols, int channels,
+                      float wcon, float wsat, float wexp, float* sum);
+void mertensConvertGray(const uchar* src, size_t srcStep, float* img, size_t imgStep,
+                        float* gray, size_t grayStep, int rows, int cols);
+void mertensBlendAcc(const float* img, size_t imgStep, const float* weight, size_t weightStep,
+                     float* acc, size_t accStep, int rows, int cols, int channels, bool accumulate);
+
 Mat triangleWeights(int length = LDR_SIZE);
 
 void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation);

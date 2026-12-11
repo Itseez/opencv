@@ -225,6 +225,173 @@ TEST(Photo_MergeMertens, regression)
     checkEqual(uniform, result, 1e-2f, "Mertens");
 }
 
+// Straightforward implementation of exposure fusion built from separate core/imgproc
+// calls (the pre-SIMD MergeMertens). Used as the accuracy reference.
+static Mat mertensReference(const vector<Mat>& src, float wcon, float wsat, float wexp)
+{
+    const int channels = src[0].channels();
+    const Size size = src[0].size();
+    const int nimages = (int)src.size();
+
+    vector<Mat> images(nimages), weights(nimages);
+    Mat weight_sum = Mat::zeros(size, CV_32F);
+
+    for (int i = 0; i < nimages; i++)
+    {
+        Mat img, gray, contrast, saturation, wellexp;
+        vector<Mat> splitted(channels);
+
+        src[i].convertTo(img, CV_32F, 1.0f / 255.0f);
+        if (channels == 3)
+            cvtColor(img, gray, COLOR_RGB2GRAY);
+        else
+            img.copyTo(gray);
+        images[i] = img;
+        split(img, splitted);
+
+        Laplacian(gray, contrast, CV_32F);
+        contrast = abs(contrast);
+
+        Mat mean = Mat::zeros(size, CV_32F);
+        for (int c = 0; c < channels; c++)
+            mean += splitted[c];
+        mean /= channels;
+
+        saturation = Mat::zeros(size, CV_32F);
+        for (int c = 0; c < channels; c++)
+        {
+            Mat deviation = splitted[c] - mean;
+            pow(deviation, 2.0f, deviation);
+            saturation += deviation;
+        }
+        sqrt(saturation, saturation);
+
+        wellexp = Mat::ones(size, CV_32F);
+        for (int c = 0; c < channels; c++)
+        {
+            Mat expo = splitted[c] - 0.5f;
+            pow(expo, 2.0f, expo);
+            expo = -expo / 0.08f;
+            exp(expo, expo);
+            wellexp = wellexp.mul(expo);
+        }
+
+        pow(contrast, wcon, contrast);
+        pow(saturation, wsat, saturation);
+        pow(wellexp, wexp, wellexp);
+
+        weights[i] = contrast;
+        if (channels == 3)
+            weights[i] = weights[i].mul(saturation);
+        weights[i] = weights[i].mul(wellexp) + 1e-12f;
+        weight_sum += weights[i];
+    }
+
+    const int maxlevel = static_cast<int>(logf(static_cast<float>(min(size.width, size.height))) / logf(2.0f));
+    vector<Mat> res_pyr(maxlevel + 1);
+
+    for (int i = 0; i < nimages; i++)
+    {
+        weights[i] /= weight_sum;
+
+        vector<Mat> img_pyr, weight_pyr;
+        buildPyramid(images[i], img_pyr, maxlevel);
+        buildPyramid(weights[i], weight_pyr, maxlevel);
+
+        for (int lvl = 0; lvl < maxlevel; lvl++)
+        {
+            Mat up;
+            pyrUp(img_pyr[lvl + 1], up, img_pyr[lvl].size());
+            img_pyr[lvl] -= up;
+        }
+        for (int lvl = 0; lvl <= maxlevel; lvl++)
+        {
+            vector<Mat> splitted(channels);
+            split(img_pyr[lvl], splitted);
+            for (int c = 0; c < channels; c++)
+                splitted[c] = splitted[c].mul(weight_pyr[lvl]);
+            merge(splitted, img_pyr[lvl]);
+
+            if (res_pyr[lvl].empty())
+                res_pyr[lvl] = img_pyr[lvl];
+            else
+                res_pyr[lvl] += img_pyr[lvl];
+        }
+    }
+    for (int lvl = maxlevel; lvl > 0; lvl--)
+    {
+        Mat up;
+        pyrUp(res_pyr[lvl], up, res_pyr[lvl - 1].size());
+        res_pyr[lvl - 1] += up;
+    }
+    return res_pyr[0];
+}
+
+// (contrast, saturation, exposure) weights. Exponents 0, 1 and 2 take the exact
+// shortcuts in the kernel; the others go through the vector exp/log path.
+//
+// Contrast and saturation exponents below 1 (and very large exposure exponents) are
+// left out on purpose: contrast and saturation are exactly 0 or 1-ulp rounding noise in
+// flat and gray regions, and x^p with p < 1 turns that noise into a visible weight, so
+// two correct implementations can legitimately differ there.
+static const float kMertensWeights[][3] = {
+    { 1.0f, 1.0f, 0.0f },  // default weights
+    { 1.0f, 1.0f, 1.0f },  // exposure term enabled
+    { 2.0f, 2.0f, 2.0f },  // squared weights
+    { 2.5f, 1.0f, 0.0f },  // generic pow for contrast; gray pixels need an exact zero saturation
+    { 1.5f, 2.5f, 0.0f },  // generic pow for contrast and saturation
+    { 2.5f, 1.5f, 0.7f },  // generic pow for every term, exposure exponent < 1
+    { 1.5f, 1.5f, 1.5f },  // generic pow for every term
+    { 1.0f, 0.0f, 1.0f },  // saturation weight off
+    { 0.0f, 1.0f, 1.0f },  // contrast weight off
+};
+
+// Well under one 8-bit level (1/255 ~ 3.9e-3); a wrong exponent or a missing term is off by far more.
+static const double kMertensTolerance = 5e-4;
+
+typedef testing::TestWithParam<tuple<perf::MatType, int> > Photo_MergeMertens_Accuracy;
+
+TEST_P(Photo_MergeMertens_Accuracy, vs_reference)
+{
+    const int type = get<0>(GetParam());
+    const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
+    const float* w = kMertensWeights[get<1>(GetParam())];
+
+    string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
+    vector<Mat> exposures;
+    loadExposureSeq((test_path + "exposures/").c_str(), exposures);
+    ASSERT_FALSE(exposures.empty());
+
+    // Every third exposure, cropped to an odd size so the vector loop tails and
+    // odd pyramid levels are exercised. Values stay in [0, 255] for every depth.
+    vector<Mat> images;
+    for (size_t i = 0; i < exposures.size(); i += 3)
+    {
+        Mat img = exposures[i](Rect(0, 0, 251, 197)).clone();
+        if (cn == 1)
+            cvtColor(img, img, COLOR_BGR2GRAY);
+        img.convertTo(img, depth);
+        images.push_back(img);
+    }
+    ASSERT_EQ(type, images[0].type());
+
+    Mat expected = mertensReference(images, w[0], w[1], w[2]);
+
+    Mat result;
+    Ptr<MergeMertens> merge = createMergeMertens(w[0], w[1], w[2]);
+    merge->process(images, result);
+
+    ASSERT_EQ(expected.type(), result.type());
+    ASSERT_EQ(expected.size(), result.size());
+    EXPECT_LE(cvtest::norm(result, expected, NORM_INF), kMertensTolerance)
+        << "weights=(" << w[0] << ", " << w[1] << ", " << w[2] << ")";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Photo_MergeMertens_Accuracy,
+    testing::Combine(
+        testing::Values(CV_8UC3, CV_8UC1, CV_16UC3, CV_16UC1, CV_32FC3, CV_32FC1),
+        testing::Range(0, (int)(sizeof(kMertensWeights) / sizeof(kMertensWeights[0])))));
+
 TEST(Photo_MergeDebevec, regression)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
