@@ -128,7 +128,7 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
     const int64_t n64 = static_cast<int64_t>(n);
     const int64_t stripeSize = (n64 + numStripes - 1) / numStripes;
 
-    std::vector<uint32_t> keys(n);
+    std::vector<detail::DepthKeyIdx> srcBuf(n);
     std::vector<uint32_t> hists(static_cast<size_t>(numStripes) * kHistStride, 0u);
 
     auto forEachStripe = [&](auto&& body)
@@ -155,7 +155,7 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
         for (int i = begin; i < end; i++)
         {
             const uint32_t k = detail::floatToDescKey(viewDepth(depth_col, pos.ptr<float>(i)));
-            keys[i] = k;
+            srcBuf[i] = detail::DepthKeyIdx{ k, i };
             h0[k & kMask[0]]++;
             h1[(k >> kShift[1]) & kMask[1]]++;
             h2[k >> kShift[2]]++;
@@ -174,9 +174,9 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
             uint32_t total = 0;
             for (int s = 0; s < numStripes; s++)
                 total += hists[static_cast<size_t>(s) * kHistStride + ofs + b];
-            if (total == static_cast<uint32_t>(n))
+            if (total != 0)
             {
-                singleBucket = true;
+                singleBucket = (total == static_cast<uint32_t>(n));
                 break;
             }
         }
@@ -194,10 +194,9 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
         return;
     }
 
-    std::vector<detail::DepthKeyIdx> bufA, bufB;
+    std::vector<detail::DepthKeyIdx> dstBuf;
     std::vector<uint32_t> offsets;
-    bool haveSrc = false;
-    bool srcInA = true;
+    bool firstActive = true;
 
     for (int p = 0; p < 3; p++)
     {
@@ -209,103 +208,64 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
         const uint32_t mask = kMask[p];
         const bool isLast = (p == lastPass);
 
-        offsets.assign(static_cast<size_t>(numStripes) * bins, 0u);
-        if (!haveSrc)
+        // Reuse keygen histograms on the first active pass (or single stripe);
+        // otherwise recount per-stripe histograms on the permuted srcBuf.
+        const uint32_t* histBase = nullptr;
+        size_t histStride = 0;
+        if (firstActive || numStripes == 1)
         {
-            // Reuse per-stripe histograms computed during key generation.
-            const int ofs = kHistOfs[p];
-            uint32_t sum = 0;
-            for (int b = 0; b < bins; b++)
-            {
-                for (int s = 0; s < numStripes; s++)
-                {
-                    const uint32_t c = hists[static_cast<size_t>(s) * kHistStride + ofs + b];
-                    offsets[static_cast<size_t>(s) * bins + b] = sum;
-                    sum += c;
-                }
-            }
-            if (isLast)
-            {
-                forEachStripe([&](int s, int begin, int end)
-                {
-                    uint32_t* off = offsets.data() + static_cast<size_t>(s) * bins;
-                    for (int i = begin; i < end; i++)
-                        order[off[(keys[i] >> shift) & mask]++] = i;
-                });
-                return;
-            }
-            bufA.resize(n);
-            forEachStripe([&](int s, int begin, int end)
-            {
-                uint32_t* off = offsets.data() + static_cast<size_t>(s) * bins;
-                for (int i = begin; i < end; i++)
-                {
-                    const uint32_t k = keys[i];
-                    bufA[off[(k >> shift) & mask]++] = detail::DepthKeyIdx{ k, i };
-                }
-            });
-            haveSrc = true;
-            srcInA = true;
+            histBase = hists.data() + kHistOfs[p];
+            histStride = kHistStride;
         }
         else
         {
-            const detail::DepthKeyIdx* src = srcInA ? bufA.data() : bufB.data();
-            if (numStripes == 1)
+            offsets.assign(static_cast<size_t>(numStripes) * bins, 0u);
+            forEachStripe([&](int s, int begin, int end)
             {
-                const uint32_t* h = hists.data() + kHistOfs[p];
-                uint32_t sum = 0;
-                for (int b = 0; b < bins; b++)
-                {
-                    offsets[b] = sum;
-                    sum += h[b];
-                }
-            }
-            else
-            {
-                forEachStripe([&](int s, int begin, int end)
-                {
-                    uint32_t* cnt = offsets.data() + static_cast<size_t>(s) * bins;
-                    for (int i = begin; i < end; i++)
-                        cnt[(src[i].key >> shift) & mask]++;
-                });
-                uint32_t sum = 0;
-                for (int b = 0; b < bins; b++)
-                {
-                    for (int s = 0; s < numStripes; s++)
-                    {
-                        uint32_t& cell = offsets[static_cast<size_t>(s) * bins + b];
-                        const uint32_t c = cell;
-                        cell = sum;
-                        sum += c;
-                    }
-                }
-            }
+                uint32_t* cnt = offsets.data() + static_cast<size_t>(s) * bins;
+                for (int i = begin; i < end; i++)
+                    cnt[(srcBuf[i].key >> shift) & mask]++;
+            });
+            histBase = offsets.data();
+            histStride = static_cast<size_t>(bins);
+        }
 
-            if (isLast)
+        if (histBase != offsets.data())
+            offsets.resize(static_cast<size_t>(numStripes) * bins);
+        uint32_t sum = 0;
+        for (int b = 0; b < bins; b++)
+        {
+            for (int s = 0; s < numStripes; s++)
             {
-                forEachStripe([&](int s, int begin, int end)
-                {
-                    uint32_t* off = offsets.data() + static_cast<size_t>(s) * bins;
-                    for (int i = begin; i < end; i++)
-                        order[off[(src[i].key >> shift) & mask]++] = src[i].idx;
-                });
-                return;
+                const uint32_t c = histBase[static_cast<size_t>(s) * histStride + b];
+                offsets[static_cast<size_t>(s) * bins + b] = sum;
+                sum += c;
             }
+        }
 
-            std::vector<detail::DepthKeyIdx>& dstVec = srcInA ? bufB : bufA;
-            dstVec.resize(n);
-            detail::DepthKeyIdx* dst = dstVec.data();
+        if (isLast)
+        {
             forEachStripe([&](int s, int begin, int end)
             {
                 uint32_t* off = offsets.data() + static_cast<size_t>(s) * bins;
                 for (int i = begin; i < end; i++)
-                {
-                    const detail::DepthKeyIdx item = src[i];
-                    dst[off[(item.key >> shift) & mask]++] = item;
-                }
+                    order[off[(srcBuf[i].key >> shift) & mask]++] = srcBuf[i].idx;
             });
-            srcInA = !srcInA;
+            return;
         }
+
+        dstBuf.resize(n);
+        forEachStripe([&](int s, int begin, int end)
+        {
+            uint32_t* off = offsets.data() + static_cast<size_t>(s) * bins;
+            for (int i = begin; i < end; i++)
+            {
+                const detail::DepthKeyIdx item = srcBuf[i];
+                dstBuf[off[(item.key >> shift) & mask]++] = item;
+            }
+        });
+        srcBuf.swap(dstBuf);
+        firstActive = false;
     }
 }
 
