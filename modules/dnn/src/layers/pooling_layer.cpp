@@ -587,7 +587,14 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
+        {
+            if (padMode == "VALID")
+                pad_type = ov::op::PadType::VALID;
+            else if (padMode == "SAME_LOWER")
+                pad_type = ov::op::PadType::SAME_LOWER;
+            else
+                pad_type = ov::op::PadType::SAME_UPPER;
+        }
 
         auto rounding_type = ceilMode ? ov::op::RoundingType::CEIL : ov::op::RoundingType::FLOOR;
         if (type == AVE) {
