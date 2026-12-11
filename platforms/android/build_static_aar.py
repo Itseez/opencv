@@ -21,8 +21,8 @@ FINAL_REPO_PATH = "outputs/maven_repo"
 MAVEN_PACKAGE_NAME = "opencv-static"
 
 
-def get_list_of_opencv_libs(sdk_dir):
-    files = os.listdir(path.join(sdk_dir, "sdk/native/staticlibs/arm64-v8a"))
+def get_list_of_opencv_libs(sdk_dir, abi):
+    files = os.listdir(path.join(sdk_dir, "sdk/native/staticlibs", abi))
     libs = [f[3:-2] for f in files if f[:3] == "lib" and f[-2:] == ".a"]
     return libs
 
@@ -144,7 +144,7 @@ def main(args):
         with open(path.join(ANDROID_PROJECT_DIR, "local.properties"), "wt") as f:
             f.write(local_props)
 
-    opencv_libs = get_list_of_opencv_libs(sdk_dir)
+    opencv_libs = get_list_of_opencv_libs(sdk_dir, abis[0])
     external_libs = get_list_of_3rdparty_libs(sdk_dir, abis)
 
     add_printing_linked_libs(sdk_dir, opencv_libs)
