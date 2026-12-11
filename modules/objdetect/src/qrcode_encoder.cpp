@@ -339,11 +339,41 @@ bool QRCodeEncoderImpl::estimateVersion(const int input_length, EncodeMode mode,
 int QRCodeEncoderImpl::versionAuto(const std::string& input_str)
 {
     vector<uint8_t> payload_tmp;
-    EncodeMode mode;
-    encodeAuto(input_str, payload_tmp, &mode);
+    EncodeMode mode = mode_type;
+    bool ok = true;
+    int est_length = static_cast<int>(input_str.length());
+
+    switch (mode_type)
+    {
+        case MODE_NUMERIC:
+            ok = encodeNumeric(input_str, payload_tmp);
+            break;
+        case MODE_ALPHANUMERIC:
+            ok = encodeAlpha(input_str, payload_tmp);
+            break;
+        case MODE_BYTE:
+            ok = encodeByte(input_str, payload_tmp);
+            break;
+        case MODE_ECI:
+            ok = encodeECI(input_str, payload_tmp);
+            mode = MODE_BYTE;
+            break;
+        case MODE_KANJI:
+            ok = encodeKanji(input_str, payload_tmp);
+            est_length /= 2;
+            break;
+        case MODE_STRUCTURED_APPEND:
+        case MODE_AUTO:
+        default:
+            ok = encodeAuto(input_str, payload_tmp, &mode);
+            break;
+    }
+
+    if (!ok)
+        CV_Error(Error::StsBadArg, "The given input cannot be encoded with the selected encoding mode");
 
     vector<int> possible_version;
-    if (!estimateVersion((int)input_str.length(), mode, possible_version)) {
+    if (!estimateVersion(est_length, mode, possible_version)) {
         return -1;
     }
 
@@ -353,6 +383,9 @@ int QRCodeEncoderImpl::versionAuto(const std::string& input_str)
     if (mode_type == MODE_STRUCTURED_APPEND)
         nbits += 4 + 4 + 8 + 4;
 
+    if (!possible_version.empty() && possible_version.back() < MAX_VERSION)
+        possible_version.push_back(possible_version.back() + 1);
+
     const auto tmp_version = findVersionCapacity(nbits, ecc_level, possible_version);
 
     return tmp_version;
@@ -360,6 +393,7 @@ int QRCodeEncoderImpl::versionAuto(const std::string& input_str)
 
 void QRCodeEncoderImpl::generateQR(const std::string &input)
 {
+    parity = 0;
     if (struct_num > 1)
     {
         for (size_t i = 0; i < input.length(); i++)
@@ -717,8 +751,7 @@ void QRCodeEncoderImpl::padBitStream()
         return;
     else if (pad_num <= 4)
     {
-        int payload_size = (int)payload.size();
-        payload.insert(payload.end(), payload_size, 0);
+        payload.insert(payload.end(), pad_num, 0);
     }
     else
     {
@@ -1277,7 +1310,7 @@ void QRCodeEncoderImpl::generatingProcess(const std::string& input, Mat& final_r
     vector<vector<uint8_t> > data_blocks, ecc_blocks;
     if (!stringToBits(input))
     {
-        return;
+        CV_Error(Error::StsBadArg, "Failed to encode input string with the selected encoding mode");
     }
     padBitStream();
     eccGenerate(data_blocks, ecc_blocks);
@@ -1304,8 +1337,18 @@ void QRCodeEncoderImpl::encodeStructuredAppend(const String& input, OutputArrayO
 {
     if (output.kind() != _InputArray::STD_VECTOR_MAT)
         CV_Error(Error::StsBadArg, "Output should be vector of cv::Mat");
+    const EncodeMode prev_mode = mode_type;
     mode_type = MODE_STRUCTURED_APPEND;
-    generateQR(input);
+    try
+    {
+        generateQR(input);
+    }
+    catch (...)
+    {
+        mode_type = prev_mode;
+        throw;
+    }
+    mode_type = prev_mode;
     CV_Assert(!final_qrcodes.empty());
     output.create((int)final_qrcodes.size(), 1, final_qrcodes[0].type());
     vector<Mat> dst;
@@ -1351,6 +1394,12 @@ private:
 
         bool empty() {
             return idx >= data.size();
+        }
+
+        void reset() {
+            data.clear();
+            actualBits = 8;
+            idx = 0;
         }
 
         std::vector<uint8_t> data;
@@ -1459,6 +1508,7 @@ bool QRCodeDecoderImpl::run(const Mat& straight, String& decoded_info) {
     version = (straight.rows - 21) / 4 + 1;
 
     decoded_info = "";
+    bitstream.reset();
     mode = static_cast<QRCodeEncoder::EncodeMode>(0);
     eci = static_cast<QRCodeEncoder::ECIEncodings>(0);
 
