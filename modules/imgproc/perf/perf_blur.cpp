@@ -11,7 +11,8 @@ typedef perf::TestBaseWithParam<Size_MatType_kSize_t> Size_MatType_kSize;
 PERF_TEST_P(Size_MatType_kSize, medianBlur,
             testing::Combine(
                 testing::Values(szODD, szQVGA, szVGA, sz720p),
-                testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4, CV_16SC1, CV_16SC3, CV_16SC4, CV_32FC1),
+                testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4,
+                                CV_16SC1, CV_16SC3, CV_16SC4, CV_32FC1, CV_16FC1, CV_16FC3, CV_16FC4),
                 testing::Values(3, 5)
                 )
             )
@@ -30,7 +31,14 @@ PERF_TEST_P(Size_MatType_kSize, medianBlur,
 
     TEST_CYCLE() medianBlur(src, dst, ksize);
 
-    SANITY_CHECK(dst);
+    if (dst.depth() == CV_16F)
+    {
+        Mat dst32;
+        dst.convertTo(dst32, CV_32F);
+        SANITY_CHECK(dst32);
+    }
+    else
+        SANITY_CHECK(dst);
 }
 
 PERF_TEST_P(Size_MatType_kSize, medianBlur_many_channels,
