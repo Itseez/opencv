@@ -3589,6 +3589,8 @@ CASE(test_attention_4d_causal_expanded)
     SKIP;
 CASE(test_attention_4d_diff_heads_sizes_attn_mask_expanded)
     SKIP;
+CASE(test_attention_4d_diff_heads_mask4d_padded_kv)
+    SKIP;
 CASE(test_attention_4d_diff_heads_mask4d_padded_kv_expanded)
     SKIP;
 CASE(test_attention_4d_attn_mask_4d_causal_expanded)

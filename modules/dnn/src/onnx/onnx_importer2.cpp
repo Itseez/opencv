@@ -3299,31 +3299,6 @@ void ONNXImporter2::parseAttention(LayerParams& params, const opencv_onnx::NodeP
     addLayer(params, node_proto, n_inputs);
 }
 
-void ONNXImporter2::parseAttentionOnnxAi(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
-    int i, n_inputs = node_proto.input_size();
-
-    for (i = 1; i < n_inputs; i++) {
-        if (!net.isConstArg(node_inputs[i]))
-            break;
-    }
-
-    if (i == n_inputs) {
-        for (i = 1; i < n_inputs; i++) {
-            Mat blob = net.argTensor(node_inputs[i]);
-            params.blobs.push_back(blob);
-        }
-        n_inputs = 1;
-    }
-    params.type = "AttentionOnnxAi";
-
-    addLayer(params, node_proto, n_inputs);
-}
-
-void ONNXImporter2::parseSDPA(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
-    CV_CheckEQ(node_proto.input_size(), 3, "ONNXImporter2/parseSDPA: SDPA expects 3 inputs (Q, K^T, V)");
-    addLayer(params, node_proto, 3);
-}
-
 // True if node input i exists and is not an omitted optional ("").
 static bool hasInput(const opencv_onnx::NodeProto& node, int i) {
     return i < node.input_size() && !node.input(i).empty();
@@ -3331,6 +3306,53 @@ static bool hasInput(const opencv_onnx::NodeProto& node, int i) {
 
 static bool hasOutput(const opencv_onnx::NodeProto& node, int i) {
     return i < node.output_size() && !node.output(i).empty();
+}
+
+// Operator spec: https://onnx.ai/onnx/operators/onnx__Attention.html
+// Supported opsets: 23-24.
+// Inputs: Q, K, V [, attn_mask [, past_key, past_value [, nonpad_kv_seqlen]]].
+// Outputs: Y [, present_key, present_value [, qk_matmul_output]].
+void ONNXImporter2::parseAttentionOnnxAi(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
+    CV_CheckTrue(hasInput(node_proto, 0) && hasInput(node_proto, 1) && hasInput(node_proto, 2),
+                 "Attention: Q, K, and V inputs are required");
+    for (int i = 7; i < node_proto.input_size(); i++)
+        CV_CheckFalse(hasInput(node_proto, i),
+                      "Attention: only inputs 0..6 (Q .. nonpad_kv_seqlen) are supported");
+    CV_CheckTrue(hasOutput(node_proto, 0),
+                 "Attention: Y output is required");
+    for (int i = 4; i < node_proto.output_size(); i++)
+        CV_CheckFalse(hasOutput(node_proto, i),
+                      "Attention: only outputs 0..3 (Y .. qk_matmul_output) are supported");
+
+    const bool has_mask = hasInput(node_proto, 3);
+    const bool has_past_k = hasInput(node_proto, 4), has_past_v = hasInput(node_proto, 5);
+    CV_CheckTrue(has_past_k == has_past_v,
+                 "Attention: past_key and past_value must be provided as a pair");
+    const bool has_present_k = hasOutput(node_proto, 1), has_present_v = hasOutput(node_proto, 2);
+    CV_CheckTrue(has_present_k == has_present_v,
+                 "Attention: present_key and present_value must be provided as a pair");
+    const bool has_nonpad_kv = hasInput(node_proto, 6);
+    CV_CheckFalse((has_past_k || has_present_k) && has_nonpad_kv,
+                  "Attention: past/present KV cache and nonpad_kv_seqlen cannot be combined");
+
+    std::vector<Arg> ins{node_inputs[0], node_inputs[1], node_inputs[2]};
+    if (has_mask) ins.push_back(node_inputs[3]);
+    if (has_past_k) { ins.push_back(node_inputs[4]); ins.push_back(node_inputs[5]); }
+    if (has_nonpad_kv) ins.push_back(node_inputs[6]);
+    node_inputs = std::move(ins);
+
+    params.type = "AttentionOnnxAi";
+    params.set("has_attn_mask", has_mask ? 1 : 0);
+    params.set("has_past", has_past_k ? 1 : 0);
+    params.set("has_present", has_present_k ? 1 : 0);
+    params.set("has_nonpad_kv_seqlen", has_nonpad_kv ? 1 : 0);
+
+    addLayer(params, node_proto, (int)node_inputs.size());
+}
+
+void ONNXImporter2::parseSDPA(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
+    CV_CheckEQ(node_proto.input_size(), 3, "ONNXImporter2/parseSDPA: SDPA expects 3 inputs (Q, K^T, V)");
+    addLayer(params, node_proto, 3);
 }
 
 Arg ONNXImporter2::addElemAdd(const std::string& name, const opencv_onnx::NodeProto& node_proto,

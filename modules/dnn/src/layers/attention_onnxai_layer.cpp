@@ -39,11 +39,13 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
 
         has_attn_mask_attr = params.get<int>("has_attn_mask", -1);
         has_past_attr      = params.get<int>("has_past", -1);
+        has_present_attr   = params.get<int>("has_present", -1);
         has_seqlens_attr   = params.get<int>("has_seqlens_k", 0) != 0;
+        has_nonpad_kv_attr = params.get<int>("has_nonpad_kv_seqlen", 0) != 0;
         has_rotary_attr    = params.get<int>("has_rotary_cache", 0) != 0;
 
         // The paged cache cannot express any of these; such a node reads history from the graph.
-        paged_cache_supported = !(has_seqlens_attr || has_rotary_attr ||
+        paged_cache_supported = !(has_seqlens_attr || has_nonpad_kv_attr || has_rotary_attr ||
                                   do_rotary || shared_kv_buffer || local_window_size > 0 ||
                                   left_window_size >= 0 || right_window_size >= 0);
     }
@@ -52,13 +54,17 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
         return backendId == DNN_BACKEND_OPENCV;
     }
 
-    // After Q,K,V: attn_mask, past pair, seqlens_k, cos+sin. None declared = legacy 4/5/6 count.
-    struct InputMap { int mask = -1, past_k = -1, past_v = -1, seqlens = -1, cos = -1, sin = -1; };
+    // After Q,K,V: attn_mask, past pair, seqlens_k, nonpad_kv_seqlen, cos+sin.
+    // None declared = legacy 4/5/6 count.
+    struct InputMap {
+        int mask = -1, past_k = -1, past_v = -1, seqlens = -1, nonpad_kv = -1, cos = -1, sin = -1;
+    };
 
     InputMap mapInputs(size_t n_inputs) const {
         InputMap m;
         bool with_mask, with_past;
-        if (has_attn_mask_attr < 0 && has_past_attr < 0) {
+        if (has_attn_mask_attr < 0 && has_past_attr < 0 &&
+            !has_seqlens_attr && !has_nonpad_kv_attr && !has_rotary_attr) {
             with_mask = (n_inputs == 4 || n_inputs == 6);
             with_past = (n_inputs == 5 || n_inputs == 6);
         } else {
@@ -69,15 +75,17 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
         if (with_mask) m.mask = i++;
         if (with_past) { m.past_k = i++; m.past_v = i++; }
         if (has_seqlens_attr) m.seqlens = i++;
+        if (has_nonpad_kv_attr) m.nonpad_kv = i++;
         if (has_rotary_attr) { m.cos = i++; m.sin = i++; }
         if (i != (int)n_inputs)
             CV_Error(Error::StsBadArg,
                      cv::format("AttentionOnnxAi: got %d inputs but the declared optional inputs "
-                                "add up to %d (query, key, value%s%s%s%s)",
+                                "add up to %d (query, key, value%s%s%s%s%s)",
                                 (int)n_inputs, i,
                                 with_mask ? ", attn_mask" : "",
                                 with_past ? ", past_key, past_value" : "",
                                 has_seqlens_attr ? ", seqlens_k" : "",
+                                has_nonpad_kv_attr ? ", nonpad_kv_seqlen" : "",
                                 has_rotary_attr ? ", cos_cache, sin_cache" : ""));
         return m;
     }
@@ -118,6 +126,11 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             // forward_fallback has no half path here; it would leave outputs untouched, silently.
             CV_CheckType(inputs[0], inputs[0] == CV_32F,
                          "GroupQueryAttention inputs must be CV_32F");
+        }
+
+        if (map.nonpad_kv >= 0) {
+            CV_CheckTypeEQ(inputs[map.nonpad_kv], CV_64S,
+                           "nonpad_kv_seqlen must be int64");
         }
 
         if (map.cos >= 0) {
@@ -175,6 +188,19 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             CV_CheckGT(batch_size, 0, "batch size must be positive");
             CV_CheckGT(seq_len_q, 0, "query sequence length must be positive");
             CV_CheckGT(head_size, 0, "head size must be positive");
+        }
+
+        if (map.nonpad_kv >= 0) {
+            CV_CheckTrue(map.past_k < 0,
+                         "past_key/past_value cannot be combined with nonpad_kv_seqlen");
+            CV_CheckTrue(map.seqlens < 0,
+                         "seqlens_k cannot be combined with nonpad_kv_seqlen");
+            CV_CheckFalse(has_present_attr > 0 ||
+                          (has_present_attr < 0 && requiredOutputs > 1),
+                          "present_key/present_value cannot be combined with nonpad_kv_seqlen");
+            const MatShape& np = inputs[map.nonpad_kv];
+            CV_CheckEQ(np.dims, 1, "nonpad_kv_seqlen must be 1D [batch]");
+            CV_CheckEQ(np[0], batch_size, "nonpad_kv_seqlen length must match query batch");
         }
 
         int past_seq_kv = 0;
@@ -236,18 +262,19 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
         const int nhq = input_dims == 4 ? inputs[0][1] : q_num_heads;
         const int total_seq_kv = seq_len_k;
 
-        // The kernel broadcasts attn_mask right-aligned with no bounds checks of its own, so the
-        // ONNX-legal form with a last dim shorter than total_kv_seq (-inf padded) is rejected
-        // here as unsupported, not as a malformed model.
+        // The kernel broadcasts attn_mask right-aligned with no bounds checks of its own, so a
+        // shorter last dim is allowed only with nonpad_kv_seqlen (where forward() right-pads it).
         if (map.mask >= 0) {
             const MatShape& ms = inputs[map.mask];
             CV_CheckLE(ms.dims, 4, "attn_mask must have at most 4 dims");
             const int full[4] = {batch_size, nhq, seq_len_q, total_seq_kv};
             for (int i = 0; i < ms.dims; i++) {
                 const int d = ms[i], f = full[4 - ms.dims + i];
-                CV_Check(d, d == 1 || d == f,
+                const bool allow_short_kv =
+                    (map.nonpad_kv >= 0 && i == ms.dims - 1 && d >= 1 && d <= total_seq_kv);
+                CV_Check(d, d == 1 || d == f || allow_short_kv,
                          "attn_mask must broadcast to [batch, q_num_heads, q_seq, total_kv_seq]; "
-                         "a last dim shorter than total_kv_seq is not supported");
+                         "a last dim shorter than total_kv_seq requires nonpad_kv_seqlen");
             }
         }
 
@@ -475,6 +502,35 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             }
         }
 
+        const bool has_nonpad_kv = map.nonpad_kv >= 0;
+        int max_nonpad_kv = 0;
+        if (has_nonpad_kv) {
+            const Mat& np = inputs[map.nonpad_kv];
+            CV_Assert(np.isContinuous());
+            CV_CheckEQ(np.dims, 1, "nonpad_kv_seqlen must be 1D [batch]");
+            CV_CheckEQ((int)np.total(), batch_size, "nonpad_kv_seqlen must hold one entry per batch");
+            const int64_t* np_ptr = np.ptr<int64_t>();
+            for (int b = 0; b < batch_size; ++b) {
+                const int64_t v = np_ptr[b];
+                CV_CheckTrue(v >= 0 && v <= total_seq_kv,
+                             "nonpad_kv_seqlen is outside [0, total_kv_seq]");
+                validLen[b] = static_cast<int>(v);
+                pastLen[b] = validLen[b] - seq_len_q;
+                max_nonpad_kv = std::max(max_nonpad_kv, validLen[b]);
+            }
+        }
+
+        Mat effective_mask = mask_mat;
+        if (has_mask_input && has_nonpad_kv && mask_mat.dims > 0) {
+            const int mask_kv = mask_mat.size[mask_mat.dims - 1];
+            if (mask_kv > 1) {
+                CV_CheckGE(mask_kv, max_nonpad_kv,
+                           "attn_mask last dimension must be >= max(nonpad_kv_seqlen)");
+                if (mask_kv < total_seq_kv)
+                    effective_mask = padMaskLastDim(mask_mat, total_seq_kv);
+            }
+        }
+
         // Rotate before the cache write, so stored keys carry their absolute position once.
         Mat Q_src = inputs[0], K_src = inputs[1];
         if (do_rotary) {
@@ -606,7 +662,7 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
         bool ragged = false;
         for (int b = 1; b < batch_size && !ragged; ++b)
             ragged = (pastLen[b] != pastLen[0]);
-        const int causal_past = pastLen[0];
+        const int causal_past = pastLen.empty() ? 0 : pastLen[0];
 
         // com.microsoft's local_window_size spans that many tokens ending at the current one
         // (checked vs onnxruntime), i.e. one more than ONNX-25's left_window_size.
@@ -615,19 +671,19 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             left_win = local_window_size - 1;
 
         Mat structMask;
-        if (left_win >= 0 || right_win >= 0 || (is_causal && ragged)) {
+        if (left_win >= 0 || right_win >= 0 || (is_causal && ragged) || (has_seqlens && !is_causal) || has_nonpad_kv) {
             structMask = buildStructuralMask(batch_size, seq_len_q, total_seq_kv, pastLen, validLen,
-                                             has_seqlens, is_causal, left_win, right_win);
+                                             has_seqlens || has_nonpad_kv, is_causal, left_win, right_win);
         }
 
         if (want_qk && qk_matmul_output_mode == 2) {
             attention_prob.copyTo(outputs[3]);
-            applyAttentionBias(outputs[3], mask_mat, has_mask_input, structMask,
+            applyAttentionBias(outputs[3], effective_mask, has_mask_input, structMask,
                                is_causal, causal_past,
                                -std::numeric_limits<float>::infinity(), /*do_softmax=*/false);
         }
 
-        applyAttentionBias(attention_prob, mask_mat, has_mask_input, structMask,
+        applyAttentionBias(attention_prob, effective_mask, has_mask_input, structMask,
                            is_causal, causal_past, -FLT_MAX, /*do_softmax=*/true);
 
         if (want_qk && qk_matmul_output_mode == 3)
@@ -656,8 +712,10 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
                 cv::transpose(eff.reshape(1, 4, sz), {0, 2, 1, 3}, out);
             }
         };
-        if (outputs.size() > 1) writePresent(outputs[1], K_eff, qk_head_size);
-        if (outputs.size() > 2) writePresent(outputs[2], V_eff, v_head_size);
+        if (has_present_attr != 0) {
+            if (outputs.size() > 1) writePresent(outputs[1], K_eff, qk_head_size);
+            if (outputs.size() > 2) writePresent(outputs[2], V_eff, v_head_size);
+        }
     }
 
  private:
@@ -683,6 +741,21 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
             }
         }
         return mask;
+    }
+
+    static Mat padMaskLastDim(const Mat& src, int total_seq_kv) {
+        CV_Assert(src.dims > 0);
+        const int mask_kv = src.size[src.dims - 1];
+        std::vector<int> dst_shape(src.size.p, src.size.p + src.dims);
+        dst_shape.back() = total_seq_kv;
+        const Scalar fill = src.depth() == CV_32F
+            ? Scalar::all(-std::numeric_limits<double>::infinity())
+            : Scalar::all(0);
+        Mat dst(src.dims, dst_shape.data(), src.type(), fill);
+        std::vector<Range> roi(src.dims, Range::all());
+        roi.back() = Range(0, mask_kv);
+        src.copyTo(dst(roi));
+        return dst;
     }
 
     // The fused kernel takes one mask tensor, so attn_mask and the structural mask each get a
@@ -770,9 +843,12 @@ class AttentionOnnxAiLayerImpl CV_FINAL : public AttentionOnnxAiLayer {
     bool do_rotary;
     bool rotary_interleaved;
     bool shared_kv_buffer;
+
     int has_attn_mask_attr;
     int has_past_attr;
+    int has_present_attr;
     bool has_seqlens_attr;
+    bool has_nonpad_kv_attr;
     bool has_rotary_attr;
     Ptr<RotaryEmbeddingLayer> ropeQ, ropeK;
     int ropeRotaryDim = -1;   // channel count the cached rotary layers were built for
