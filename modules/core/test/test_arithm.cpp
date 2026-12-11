@@ -1084,6 +1084,16 @@ INSTANTIATE_TEST_CASE_P(Core_Rotate, RotatePaddedTest, testing::Combine(
                     Size(1, 1), Size(1, 19), Size(17, 1), Size(32, 8)),
     testing::Values(ROTATE_90_CLOCKWISE, ROTATE_180, ROTATE_90_COUNTERCLOCKWISE)));
 
+INSTANTIATE_TEST_CASE_P(Core_Rotate_Tiled, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC1, CV_16UC1, CV_32FC1, CV_8UC2, CV_16UC2, CV_64FC2),
+    testing::Values(Size(1921, 1081), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
+INSTANTIATE_TEST_CASE_P(Core_Rotate_TiledC3, RotatePaddedTest, testing::Combine(
+    testing::Values(CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3),
+    testing::Values(Size(641, 513), Size(1081, 1921)),
+    testing::Values(ROTATE_90_CLOCKWISE, ROTATE_90_COUNTERCLOCKWISE)));
+
 typedef testing::TestWithParam<tuple<Size, int, bool, bool> > FlipWideTest;
 
 TEST_P(FlipWideTest, accuracy)
