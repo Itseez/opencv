@@ -1085,6 +1085,19 @@ TEST_P(Test_ONNX_layers, Resize)
     testONNXModels("resize_bilinear");
 }
 
+TEST_P(Test_ONNX_layers, Resize_bilinear_scale_not_exact)
+{
+    // These backends still map the coordinates with output/input size
+    if (backend == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH);
+    if (backend == DNN_BACKEND_CUDA)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CUDA);
+    if (backend == DNN_BACKEND_CANN)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CANN);
+    testONNXModels("resize_bilinear_scale_down_not_exact");
+    testONNXModels("resize_bilinear_scale_up_not_exact");
+}
+
 TEST_P(Test_ONNX_layers, ResizeUnfused)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
