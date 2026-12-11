@@ -41,6 +41,11 @@
 //M*/
 
 #include "precomp.hpp"
+#include "opencv2/core/softfloat.hpp"
+
+#include <cstring>
+#include <queue>
+#include <set>
 
 /****************************************************************************************\
 *                                       Watershed                                        *
@@ -322,6 +327,214 @@ void cv::watershed( InputArray _src, InputOutputArray _markers )
             m[mstep] = IN_QUEUE;
         }
     }
+}
+
+
+namespace {
+
+struct WatershedNDStep
+{
+    int axis;
+    int offset;
+};
+
+typedef std::vector<WatershedNDStep> WatershedNDNeighbor;
+
+std::vector<WatershedNDNeighbor> watershedNDNeighbors(const cv::Mat& connectivity, int dims)
+{
+    CV_Assert(!connectivity.empty() && connectivity.dims == 2 &&
+              connectivity.type() == CV_32SC1 && connectivity.cols == dims);
+
+    std::set<std::vector<int> > offsets;
+    std::vector<WatershedNDNeighbor> neighbors;
+    neighbors.reserve(connectivity.rows);
+    for (int row = 0; row < connectivity.rows; ++row)
+    {
+        const int* offset = connectivity.ptr<int>(row);
+        WatershedNDNeighbor neighbor;
+        for (int axis = 0; axis < dims; ++axis)
+        {
+            CV_Assert(offset[axis] >= -1 && offset[axis] <= 1);
+            if (offset[axis] != 0)
+                neighbor.push_back({axis, offset[axis]});
+        }
+        CV_Assert(!neighbor.empty());
+        const bool unique = offsets.emplace(offset, offset + dims).second;
+        CV_Assert(unique);
+        neighbors.push_back(std::move(neighbor));
+    }
+
+    std::vector<int> opposite(dims);
+    for (const auto& offset : offsets)
+    {
+        for (int axis = 0; axis < dims; ++axis)
+            opposite[axis] = -offset[axis];
+        CV_Assert(offsets.count(opposite) != 0);
+    }
+    return neighbors;
+}
+
+template<typename Height> struct WatershedNDEntry
+{
+    size_t index;
+    Height level;
+    size_t order;
+
+    bool operator<(const WatershedNDEntry& other) const
+    {
+        if (level != other.level)
+            return level > other.level;
+        return order > other.order;
+    }
+};
+
+bool watershedNDIsFinite(const uchar*)
+{
+    return true;
+}
+
+// Inspect the stored bits so this check is valid in fast-math builds as well.
+bool watershedNDIsFinite(const float* value)
+{
+    uint32_t bits;
+    std::memcpy(&bits, value, sizeof(bits));
+    const cv::softfloat height = cv::softfloat::fromRaw(bits);
+    return !height.isNaN() && !height.isInf();
+}
+
+bool watershedNDIsFinite(const double* value)
+{
+    uint64_t bits;
+    std::memcpy(&bits, value, sizeof(bits));
+    const cv::softdouble height = cv::softdouble::fromRaw(bits);
+    return !height.isNaN() && !height.isInf();
+}
+
+template<typename Height>
+void watershedNDFlood(const cv::Mat& image, const cv::Mat& markers, const cv::Mat& mask,
+                      const std::vector<WatershedNDNeighbor>& neighbors, cv::Mat& labels)
+{
+    const Height* heights = image.ptr<Height>();
+    const int* seeds = markers.ptr<int>();
+    const uchar* domain = mask.ptr();
+    int* output = labels.ptr<int>();
+    const size_t total = labels.total();
+    std::priority_queue<WatershedNDEntry<Height> > queue;
+    size_t order = 0;
+    for (size_t index = 0; index < total; ++index)
+    {
+        if (!domain[index])
+            continue;
+        CV_Assert(seeds[index] >= 0 && watershedNDIsFinite(heights + index));
+        if (seeds[index] > 0)
+        {
+            output[index] = seeds[index];
+            queue.push({index, heights[index], order++});
+        }
+    }
+
+    std::vector<size_t> strides(labels.dims);
+    std::vector<int> coords(labels.dims);
+    for (int axis = 0; axis < labels.dims; ++axis)
+        strides[axis] = labels.step1(axis);
+
+    while (!queue.empty())
+    {
+        const auto entry = queue.top();
+        queue.pop();
+
+        size_t remainder = entry.index;
+        for (int axis = 0; axis < labels.dims; ++axis)
+        {
+            coords[axis] = static_cast<int>(remainder / strides[axis]);
+            remainder %= strides[axis];
+        }
+
+        for (const auto& steps : neighbors)
+        {
+            size_t index = entry.index;
+            for (const auto& step : steps)
+            {
+                const int axis = step.axis;
+                const int next = coords[axis] + step.offset;
+                if (next < 0 || next >= labels.size[axis])
+                {
+                    index = total;
+                    break;
+                }
+                if (step.offset < 0)
+                    index -= strides[axis];
+                else
+                    index += strides[axis];
+            }
+            if (index == total || !domain[index] || output[index] != 0)
+                continue;
+
+            // The flood level cannot decrease along a path. The first queue entry
+            // to reach this element therefore gives its lowest possible flood level.
+            output[index] = output[entry.index];
+            queue.push({index, std::max(entry.level, heights[index]), order++});
+        }
+    }
+}
+
+} // anonymous namespace
+
+void cv::watershedND(InputArray _topography, InputArray _markers, InputArray _mask,
+                     InputArray _connectivity, OutputArray _labels)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat topography = _topography.getMat();
+    Mat markers = _markers.getMat();
+    Mat mask = _mask.getMat();
+    CV_Assert(!topography.empty() && topography.dims > 0 &&
+              (topography.type() == CV_8UC1 || topography.type() == CV_32FC1 ||
+               topography.type() == CV_64FC1));
+    CV_Assert(markers.size == topography.size && markers.type() == CV_32SC1);
+    CV_Assert(mask.size == topography.size && (mask.type() == CV_BoolC1 || mask.type() == CV_8UC1));
+    CV_Assert(!_labels.fixedType() || _labels.type() == CV_32SC1);
+    CV_Assert(!_labels.fixedSize() || _labels.shape() == topography.size);
+    CV_Assert(_labels.kind() != _InputArray::STD_VECTOR || topography.dims == 1);
+    const auto neighbors = watershedNDNeighbors(_connectivity.getMat(), topography.dims);
+
+    if (!topography.isContinuous())
+        topography = topography.clone();
+    if (!markers.isContinuous())
+        markers = markers.clone();
+    if (!mask.isContinuous())
+        mask = mask.clone();
+
+    Mat labels(topography.size, CV_32S, Scalar::all(0));
+    switch (topography.depth())
+    {
+    case CV_8U:
+        watershedNDFlood<uchar>(topography, markers, mask, neighbors, labels);
+        break;
+    case CV_32F:
+        watershedNDFlood<float>(topography, markers, mask, neighbors, labels);
+        break;
+    case CV_64F:
+        watershedNDFlood<double>(topography, markers, mask, neighbors, labels);
+        break;
+    }
+    // An aliased UMat can be reallocated as labels, so drop input mappings first.
+    topography.release();
+    markers.release();
+    mask.release();
+
+    // copyTo may treat 1D arrays and 2D vector-shaped outputs as interchangeable.
+    if ((_labels.isMat() || _labels.isUMat()) && !_labels.empty() && _labels.dims() != labels.dims)
+        _labels.release();
+    if (_labels.isUMat())
+    {
+        // Copy through the host view so UMat aliases and strided n-D ROIs work.
+        _labels.create(labels.size, labels.type());
+        Mat destination = _labels.getUMatRef().getMat(ACCESS_WRITE);
+        labels.copyTo(destination);
+    }
+    else
+        labels.copyTo(_labels);
 }
 
 

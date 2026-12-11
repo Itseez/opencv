@@ -3433,6 +3433,33 @@ size as image .
  */
 CV_EXPORTS_W void watershed( InputArray image, InputOutputArray markers );
 
+/** @example samples/cpp/tutorial_code/snippets/imgproc_watershed_nd.cpp
+A 3D marker-controlled watershed with a masked barrier.
+*/
+
+/** @brief Partitions a masked n-dimensional scalar array by flooding from labeled markers.
+
+The flood assigns each reachable element a marker label. Its priority is the highest topography
+value on the path from the marker, including both endpoints. At equal priority the queue is FIFO.
+Markers enter the queue in array order, and neighbors are visited in connectivity row order.
+
+@param topography Non-empty, single-channel CV_8U, CV_32F or CV_64F array. Values inside the mask
+must be finite.
+@param markers CV_32SC1 array of the same shape. Positive values are seed labels and zero marks
+unlabeled elements. Markers outside the mask are ignored.
+@param mask CV_BoolC1 or CV_8UC1 array of the same shape. Nonzero elements define the domain.
+@param connectivity CV_32SC1 matrix with one column per dimension of topography. Each row is a
+unique nonzero neighbor offset with entries in {-1, 0, 1}. The negative of each offset must also be
+present. For example, face connectivity in 3D uses the six signed unit offsets.
+@param labels CV_32SC1 output of the same shape. Elements outside the mask or unreachable from a
+marker are set to zero. The remaining elements retain their seed labels.
+
+@sa watershed
+ */
+CV_EXPORTS_W void watershedND(CV_ND InputArray topography, CV_ND InputArray markers,
+                              CV_ND InputArray mask, InputArray connectivity,
+                              CV_ND OutputArray labels);
+
 //! @} imgproc_segmentation
 
 //! @addtogroup imgproc_filter
