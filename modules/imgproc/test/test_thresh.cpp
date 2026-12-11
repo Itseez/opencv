@@ -695,4 +695,69 @@ TEST(Imgproc_Threshold, accuracyTriangle)
     }
 }
 
+TEST(Imgproc_Threshold, outOfRangeAndNaN)
+{
+    RNG& rng = theRNG();
+    const int intDepths[] = { CV_8U, CV_16S, CV_16U };
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+    const double outThresholds[] = { -50000.0, 100000.0 };
+
+    for (size_t di = 0; di < sizeof(intDepths) / sizeof(intDepths[0]); ++di)
+    {
+        const int depth = intDepths[di];
+        Mat src(16, 24, CV_MAKETYPE(depth, 1));
+        rng.fill(src, RNG::UNIFORM, Scalar(depth == CV_16S ? -1000 : 0), Scalar(depth == CV_8U ? 256 : 1000));
+
+        for (size_t ki = 0; ki < sizeof(outThresholds) / sizeof(outThresholds[0]); ++ki)
+        {
+            const double thresh = outThresholds[ki];
+            for (size_t ti = 0; ti < sizeof(threshTypes) / sizeof(threshTypes[0]); ++ti)
+            {
+                const int ttype = threshTypes[ti];
+                Mat dst, ref;
+                cv::threshold(src, dst, thresh, 200.0, ttype);
+                calcThresholdRef(src, ref, thresh, 200.0, ttype);
+                EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                    << "out-of-range mismatch: depth=" << depth << " thresh=" << thresh << " type=" << ttype;
+            }
+        }
+    }
+
+    const float nanF = std::numeric_limits<float>::quiet_NaN();
+    float vals32f[4] = { nanF, 0.0f, 1.0f, 2.0f };
+    Mat src32f(1, 4, CV_32FC1, vals32f);
+    Mat dst32f;
+    cv::threshold(src32f, dst32f, 0.5, 10.0, THRESH_BINARY);
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 0));
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 1));
+    EXPECT_FLOAT_EQ(10.0f, dst32f.at<float>(0, 2));
+    EXPECT_FLOAT_EQ(10.0f, dst32f.at<float>(0, 3));
+
+    cv::threshold(src32f, dst32f, 0.5, 10.0, THRESH_TRUNC);
+    EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 0));
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 1));
+    EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 2));
+
+    const double nanD = std::numeric_limits<double>::quiet_NaN();
+    double vals64f[4] = { nanD, 0.0, 1.0, 2.0 };
+    Mat src64f(1, 4, CV_64FC1, vals64f);
+    Mat dst64f;
+    cv::threshold(src64f, dst64f, 0.5, 10.0, THRESH_BINARY);
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 1));
+    EXPECT_DOUBLE_EQ(10.0, dst64f.at<double>(0, 2));
+    EXPECT_DOUBLE_EQ(10.0, dst64f.at<double>(0, 3));
+
+    cv::threshold(src64f, dst64f, 0.5, 10.0, THRESH_TRUNC);
+    EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 1));
+    EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 2));
+}
+
 }} // namespace
