@@ -2252,5 +2252,88 @@ TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
 INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareSparseChiSquare,
                        testing::Combine(testing::Values(2, 3), testing::Bool()));
 
+
+static double compareHistReference(const Mat& H1, const Mat& H2, int method)
+{
+    const float* h1 = H1.ptr<float>();
+    const float* h2 = H2.ptr<float>();
+    const size_t len = H1.total() * H1.channels();
+    double result = 0, s1 = 0, s2 = 0, s11 = 0, s12 = 0, s22 = 0;
+    for (size_t j = 0; j < len; j++)
+    {
+        const double a = h1[j], b = h2[j];
+        if (method == HISTCMP_CHISQR || method == HISTCMP_CHISQR_ALT)
+        {
+            const double d = a - b, q = (method == HISTCMP_CHISQR) ? a : a + b;
+            if (std::fabs(q) > DBL_EPSILON)
+                result += d * d / q;
+        }
+        else if (method == HISTCMP_CORREL)
+        {
+            s12 += a * b; s1 += a; s11 += a * a; s2 += b; s22 += b * b;
+        }
+        else if (method == HISTCMP_INTERSECT)
+            result += std::min(a, b);
+        else if (method == HISTCMP_BHATTACHARYYA)
+        {
+            result += std::sqrt(a * b); s1 += a; s2 += b;
+        }
+        else if (method == HISTCMP_KL_DIV && std::fabs(a) > DBL_EPSILON)
+            result += a * std::log(a / (std::fabs(b) <= DBL_EPSILON ? 1e-10 : b));
+    }
+    if (method == HISTCMP_CHISQR_ALT)
+        result *= 2;
+    else if (method == HISTCMP_CORREL)
+    {
+        const double scale = 1. / H1.total();
+        const double num = s12 - s1 * s2 * scale;
+        const double denom2 = (s11 - s1 * s1 * scale) * (s22 - s2 * s2 * scale);
+        result = std::abs(denom2) > DBL_EPSILON ? num / std::sqrt(denom2) : 1.;
+    }
+    else if (method == HISTCMP_BHATTACHARYYA)
+    {
+        const double p = s1 * s2;
+        result = std::sqrt(std::max(1. - result * (std::fabs(p) > FLT_EPSILON ? 1. / std::sqrt(p) : 1.), 0.));
+    }
+    return result;
+}
+
+typedef ::testing::TestWithParam<int> Imgproc_Hist_CompareLarge;
+
+// Large histograms are split into stripes and processed in parallel
+TEST_P(Imgproc_Hist_CompareLarge, accuracy)
+{
+    const int method = GetParam();
+    const int len = (1 << 20) + 13;
+    Mat h1(1, len, CV_32F), h2(1, len, CV_32F);
+    RNG rng(0x1234);
+    rng.fill(h1, RNG::UNIFORM, 0, 256);
+    rng.fill(h2, RNG::UNIFORM, 0, 256);
+    h1.colRange(0, 1000).setTo(0); // exercise zero bins (CHISQR / KL_DIV branches)
+
+    const double ref = compareHistReference(h1, h2, method);
+    const double res = compareHist(h1, h2, method);
+    const double eps = (method == HISTCMP_CHISQR || method == HISTCMP_CHISQR_ALT) ? 1e-6 : 1e-9;
+    EXPECT_LE(std::fabs(res - ref), eps * std::max(1., std::fabs(ref)));
+
+    // the result must not depend on the number of threads
+    const int nthreads = getNumThreads();
+    setNumThreads(1);
+    const double res1 = compareHist(h1, h2, method);
+    setNumThreads(nthreads);
+    EXPECT_EQ(res1, res);
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_Hist_CompareLarge,
+                        ::testing::Values(HISTCMP_CORREL, HISTCMP_CHISQR, HISTCMP_INTERSECT,
+                                          HISTCMP_BHATTACHARYYA, HISTCMP_CHISQR_ALT, HISTCMP_KL_DIV));
+
+TEST(Imgproc_Hist_Compare, invalid_method)
+{
+    Mat h1(1, 16, CV_32F, Scalar(1)), h2(1, 16, CV_32F, Scalar(2));
+    EXPECT_THROW(compareHist(h1, h2, -1), cv::Exception);
+    EXPECT_THROW(compareHist(h1, h2, HISTCMP_KL_DIV + 1), cv::Exception);
+}
+
 }} // namespace
 /* End Of File */
