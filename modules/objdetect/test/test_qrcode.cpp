@@ -567,36 +567,110 @@ TEST_P(Objdetect_QRCode_inverted, regression_30588)
     Mat inverted;
     bitwise_not(normal, inverted);
 
-    GraphicalCodeDetector qrcode = QRCodeDetector();
-    if (method == "aruco_based") {
-        qrcode = QRCodeDetectorAruco();
-    }
+    QRCodeDetector contour_detector;
+    QRCodeDetectorAruco aruco_detector;
+    GraphicalCodeDetector* qrcode = &contour_detector;
+    if (method == "aruco_based")
+        qrcode = &aruco_detector;
+
+    EXPECT_FALSE(method == "aruco_based" ? aruco_detector.getDetectInverted() : contour_detector.getDetectInverted());
 
     std::vector<Point2f> normal_points;
-    ASSERT_TRUE(qrcode.detect(normal, normal_points));
+    ASSERT_TRUE(qrcode->detect(normal, normal_points));
     ASSERT_EQ(4u, normal_points.size());
 
     std::vector<Point2f> points;
     Mat normal_straight;
-    EXPECT_EQ(payload, qrcode.detectAndDecode(normal, points, normal_straight));
+    EXPECT_EQ(payload, qrcode->detectAndDecode(normal, points, normal_straight));
     EXPECT_EQ(4u, points.size());
     EXPECT_FALSE(normal_straight.empty());
 
     Mat original = inverted.clone();
     points.clear();
-    EXPECT_TRUE(qrcode.detect(inverted, points));
+    EXPECT_FALSE(qrcode->detect(inverted, points));
+
+    if (method == "aruco_based")
+        aruco_detector.setDetectInverted(true);
+    else
+        contour_detector.setDetectInverted(true);
+
+    points.clear();
+    EXPECT_TRUE(qrcode->detect(inverted, points));
     EXPECT_EQ(4u, points.size());
+    EXPECT_EQ(normal_points, points);
     Mat inverted_straight;
-    EXPECT_EQ(payload, qrcode.decode(inverted, normal_points, inverted_straight));
+    EXPECT_EQ(payload, qrcode->decode(inverted, normal_points, inverted_straight));
     EXPECT_FALSE(inverted_straight.empty());
     points.clear();
     Mat inverted_combined_straight;
-    EXPECT_EQ(payload, qrcode.detectAndDecode(inverted, points, inverted_combined_straight));
+    EXPECT_EQ(payload, qrcode->detectAndDecode(inverted, points, inverted_combined_straight));
     EXPECT_EQ(4u, points.size());
+    EXPECT_EQ(normal_points, points);
     EXPECT_FALSE(inverted_combined_straight.empty());
     EXPECT_EQ(0., cv::norm(original, inverted, NORM_INF));
+
+    if (method == "aruco_based")
+        aruco_detector.setDetectInverted(false);
+    else
+        contour_detector.setDetectInverted(false);
+    points.clear();
+    EXPECT_FALSE(qrcode->detect(inverted, points));
 }
 INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_inverted, testing::Values("contours_based", "aruco_based"));
+
+typedef testing::TestWithParam<std::tuple<std::string, std::string>> Objdetect_QRCode_inverted_negative;
+TEST_P(Objdetect_QRCode_inverted_negative, regression_30588_negative)
+{
+    const std::string method = get<0>(GetParam());
+    const std::string image_name = get<1>(GetParam());
+    Mat src = imread(findDataFile("shared/" + image_name), IMREAD_GRAYSCALE);
+    ASSERT_FALSE(src.empty());
+
+    QRCodeDetector contour_detector;
+    QRCodeDetectorAruco aruco_detector;
+    GraphicalCodeDetector* qrcode = &contour_detector;
+    if (method == "aruco_based")
+    {
+        aruco_detector.setDetectInverted(true);
+        qrcode = &aruco_detector;
+    }
+    else
+    {
+        contour_detector.setDetectInverted(true);
+    }
+
+    std::vector<Point2f> points;
+    EXPECT_FALSE(qrcode->detect(src, points));
+    EXPECT_TRUE(points.empty());
+}
+INSTANTIATE_TEST_CASE_P(/**/, Objdetect_QRCode_inverted_negative,
+                        testing::Combine(testing::Values("contours_based", "aruco_based"),
+                                         testing::Values("box.png", "3MP.png")));
+
+TEST(Objdetect_QRCode_Curved_Inverted, regression_30588_inverted)
+{
+    const String image_name = "curved_1.jpg";
+    Mat src = imread(findDataFile("qrcode/curved/" + image_name), IMREAD_GRAYSCALE);
+    ASSERT_FALSE(src.empty());
+
+    QRCodeDetector qrcode;
+    std::vector<Point2f> normal_points;
+    Mat normal_straight;
+    const String payload = qrcode.detectAndDecodeCurved(src, normal_points, normal_straight);
+    ASSERT_FALSE(payload.empty());
+    ASSERT_EQ(4u, normal_points.size());
+
+    Mat inverted;
+    bitwise_not(src, inverted);
+    Mat original = inverted.clone();
+    qrcode.setDetectInverted(true);
+    std::vector<Point2f> inverted_points;
+    Mat inverted_straight;
+    EXPECT_EQ(payload, qrcode.detectAndDecodeCurved(inverted, inverted_points, inverted_straight));
+    EXPECT_EQ(normal_points, inverted_points);
+    EXPECT_FALSE(inverted_straight.empty());
+    EXPECT_EQ(0., cv::norm(original, inverted, NORM_INF));
+}
 
 TEST(Objdetect_QRCode_decode, decode_regression_version_25)
 {
