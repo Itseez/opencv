@@ -113,6 +113,7 @@ void transformForNegSteps(const MatShape& inpShape, std::vector<std::vector<Rang
                 end += inpShape[i];
             start = std::min(std::max(start, 0), inpShape[i] - 1);
             end = std::min(std::max(end, -1), inpShape[i] - 1);
+            CV_CheckLT(end, start, "Slice with a negative step selects no elements");
         }
         new_end = start >= inpShape[i] ? inpShape[i] : start + 1;
         new_start = end + 1;
