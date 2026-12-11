@@ -103,8 +103,9 @@ void KVCacheManager::buildRoutes()
         initPastTensors();
 }
 
-void KVCacheManager::initPastTensors()
+void KVCacheManager::initPastTensors(int batchSize)
 {
+    CV_CheckGT(batchSize, 0, "KV-cache batch size must be positive");
     for (const auto& route : presentToPastRoutes)
     {
         const ArgData& past_adata = netimpl->args.at(route.second);
@@ -112,10 +113,10 @@ void KVCacheManager::initPastTensors()
         if (decl_shape.dims <= 0)
             continue;
 
-        // Replace symbolic dims (stored as <=0): batch (dim 0) -> 1, all others -> 0 for empty-sequence state.
+        // Replace symbolic dims (stored as <=0): batch (dim 0) -> batchSize, all others -> 0 for empty-sequence state.
         std::vector<int> shape_vec(decl_shape.dims);
         for (int d = 0; d < decl_shape.dims; d++)
-            shape_vec[d] = (decl_shape[d] > 0) ? decl_shape[d] : (d == 0 ? 1 : 0);
+            shape_vec[d] = (decl_shape[d] > 0) ? decl_shape[d] : (d == 0 ? batchSize : 0);
 
         int dtype = past_adata.type;
         if (dtype < 0)

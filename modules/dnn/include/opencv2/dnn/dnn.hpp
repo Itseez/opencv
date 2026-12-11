@@ -42,6 +42,7 @@
 #ifndef OPENCV_DNN_DNN_HPP
 #define OPENCV_DNN_DNN_HPP
 
+#include <functional>
 #include <ostream>
 #include <vector>
 #include <opencv2/core.hpp>
@@ -2147,6 +2148,211 @@ public:
     struct Impl;
 private:
     Ptr<Impl> impl_;
+};
+
+/**
+ * @brief High-level wrapper for autoregressive text generation (LLM) models.
+ *
+ * TextGenerationModel wraps a causal language model Net and an optional Tokenizer,
+ * handling dynamic input preparation (input_ids, optional attention_mask and
+ * position_ids), KV-cache lifecycle (paged attention reservation and
+ * present.* -> past_key_values.* routing), sampling, UTF-8-safe incremental token
+ * streaming, multi-turn continuation, and left-padded batched generation.
+ *
+ * @code
+ * using namespace cv::dnn;
+ * TextGenerationModel model("model.onnx", "/path/to/tokenizer/");
+ * model.setMaxNewTokens(128).setStopTokens({151645, 151643});
+ *
+ * // Streaming generation
+ * model.start("<|im_start|>user\nWhat is OpenCV?<|im_end|>\n<|im_start|>assistant\n");
+ * while (!model.isFinished()) {
+ *     int tokenId = -1;
+ *     std::string piece = model.step(tokenId);
+ *     if (!piece.empty())
+ *         std::cout << piece << std::flush;
+ * }
+ * @endcode
+ */
+class CV_EXPORTS_W_SIMPLE TextGenerationModel
+{
+public:
+    TextGenerationModel();
+    TextGenerationModel(const TextGenerationModel&) = default;
+    TextGenerationModel(TextGenerationModel&&) = default;
+    TextGenerationModel& operator=(const TextGenerationModel&) = default;
+    TextGenerationModel& operator=(TextGenerationModel&&) = default;
+
+    /**
+     * @brief Create a TextGenerationModel from a model file and optional tokenizer path.
+     * @param[in] model Path to the neural network model (typically an ONNX causal LM).
+     * @param[in] tokenizerPath Optional path to the tokenizer directory or config.json.
+     * @param[in] engine DNN engine selection (see EngineType).
+     */
+    CV_WRAP TextGenerationModel(CV_WRAP_FILE_PATH const std::string& model,
+                                CV_WRAP_FILE_PATH const std::string& tokenizerPath = "",
+                                int engine = ENGINE_AUTO);
+
+    /**
+     * @brief Create a TextGenerationModel from an existing Net object (token-ID APIs).
+     * @param[in] network Loaded causal language model network.
+     */
+    CV_WRAP TextGenerationModel(const Net& network);
+
+    /**
+     * @brief Create a TextGenerationModel from an existing Net and Tokenizer.
+     * @param[in] network Loaded causal language model network.
+     * @param[in] tokenizer Loaded Tokenizer instance.
+     */
+    CV_WRAP TextGenerationModel(const Net& network, const Tokenizer& tokenizer);
+
+    /// @sa Net::setPreferableBackend
+    CV_WRAP TextGenerationModel& setPreferableBackend(dnn::Backend backendId);
+    /// @sa Net::setPreferableTarget
+    CV_WRAP TextGenerationModel& setPreferableTarget(dnn::Target targetId);
+    /// @sa Net::enableWinograd
+    CV_WRAP TextGenerationModel& enableWinograd(bool useWinograd);
+    /// @sa Net::enableTF32
+    CV_WRAP TextGenerationModel& enableTF32(bool useTF32);
+
+    /** @brief Attach or replace the tokenizer used by string-based generation APIs. */
+    CV_WRAP TextGenerationModel& setTokenizer(const Tokenizer& tokenizer);
+
+    /** @brief Override auto-detected graph input names.
+     * @param[in] inputIdsName Name of the token-ID input tensor (e.g. "input_ids" or "idx").
+     * @param[in] attentionMaskName Optional name of the attention mask tensor (empty to disable).
+     * @param[in] positionIdsName Optional name of the position IDs tensor (empty to disable).
+     */
+    CV_WRAP TextGenerationModel& setInputNames(const std::string& inputIdsName,
+                                               const std::string& attentionMaskName = "",
+                                               const std::string& positionIdsName = "");
+
+    /** @brief Override auto-detected logits output tensor name. */
+    CV_WRAP TextGenerationModel& setOutputName(const std::string& logitsName);
+
+    /** @brief Set the maximum number of new tokens to generate per turn (default: 64). */
+    CV_WRAP TextGenerationModel& setMaxNewTokens(int maxNewTokens);
+    CV_WRAP int getMaxNewTokens() const;
+
+    /** @brief Set sampling temperature (<= 0 uses greedy argmax; default: 0.0). */
+    CV_WRAP TextGenerationModel& setTemperature(float temperature);
+    CV_WRAP float getTemperature() const;
+
+    /** @brief Set top-k filtering (<= 0 disables top-k; default: 0). */
+    CV_WRAP TextGenerationModel& setTopK(int topK);
+    CV_WRAP int getTopK() const;
+
+    /** @brief Set nucleus (top-p) sampling threshold in (0, 1] (default: 1.0). */
+    CV_WRAP TextGenerationModel& setTopP(float topP);
+    CV_WRAP float getTopP() const;
+
+    /** @brief Set repetition penalty (>= 1.0 penalizes previously seen tokens; default: 1.0). */
+    CV_WRAP TextGenerationModel& setRepetitionPenalty(float penalty);
+    CV_WRAP float getRepetitionPenalty() const;
+
+    /** @brief Set RNG seed for stochastic sampling (default: 0). */
+    CV_WRAP TextGenerationModel& setSeed(int seed);
+    CV_WRAP int getSeed() const;
+
+    /** @brief Set token IDs that stop generation when sampled. */
+    CV_WRAP TextGenerationModel& setStopTokens(const std::vector<int>& stopTokenIds);
+    CV_WRAP std::vector<int> getStopTokens() const;
+
+    /** @brief Set optional BOS token ID prepended by string-based start/generate calls (-1 disables). */
+    CV_WRAP TextGenerationModel& setBosToken(int bosTokenId);
+    CV_WRAP int getBosToken() const;
+
+    /** @brief Set pad token ID used for left-padding batched prompts (-1 selects automatically). */
+    CV_WRAP TextGenerationModel& setPadToken(int padTokenId);
+    CV_WRAP int getPadToken() const;
+
+    /** @brief Enable or disable automatic KV-cache usage when supported by the model (default: true). */
+    CV_WRAP TextGenerationModel& setUseKVCache(bool useKVCache);
+    CV_WRAP bool getUseKVCache() const;
+
+    /** @brief Reset active generation state and KV-cache. */
+    CV_WRAP void reset();
+
+    /** @brief Prefill the model with @p prompt and prepare for streaming via step(). */
+    CV_WRAP void start(const std::string& prompt);
+
+    /** @brief Prefill the model with raw token IDs and prepare for streaming via stepToken()/step(). */
+    CV_WRAP void startTokens(const std::vector<int>& promptIds);
+
+    /** @brief Continue a multi-turn session by appending @p prompt onto the existing KV-cache/context. */
+    CV_WRAP void appendPrompt(const std::string& prompt);
+
+    /** @brief Continue a multi-turn session by appending raw token IDs onto the existing KV-cache/context. */
+    CV_WRAP void appendTokens(const std::vector<int>& tokenIds);
+
+    /**
+     * @brief Generate the next token and return its UTF-8-safe decoded text delta.
+     *
+     * Poll isFinished() to know when generation stops. The returned string may be empty
+     * on intermediate steps while buffering a multi-byte UTF-8 character across BPE tokens,
+     * or when a stop token ends generation.
+     *
+     * @param[out] tokenId Sampled token ID (or -1 when generation stops without a new token).
+     * @return Decoded UTF-8 text chunk produced on this step.
+     */
+    CV_WRAP std::string step(CV_OUT int& tokenId);
+
+    /**
+     * @brief Generate the next token ID without requiring a Tokenizer.
+     * @param[out] tokenId Sampled token ID.
+     * @return true if a token was produced; false when generation has finished.
+     */
+    CV_WRAP bool stepToken(CV_OUT int& tokenId);
+
+    /** @brief Run full autoregressive generation for @p prompt and return the generated text. */
+    CV_WRAP std::string generate(const std::string& prompt);
+
+    /**
+     * @brief Run streaming generation for @p prompt, invoking @p callback for each UTF-8 text chunk.
+     * Generation stops early if @p callback returns false.
+     */
+    std::string generate(const std::string& prompt,
+                         const std::function<bool(const std::string&)>& callback);
+
+    /** @brief Run full autoregressive generation from @p promptIds and return generated token IDs. */
+    CV_WRAP std::vector<int> generateTokens(const std::vector<int>& promptIds);
+
+    /** @brief Prefill a batch of prompts (left-padded) for parallel streaming via stepBatch(). */
+    CV_WRAP void startBatch(const std::vector<std::string>& prompts);
+
+    /** @brief Prefill a batch of token-ID sequences (left-padded) for parallel streaming. */
+    void startBatchTokens(const std::vector<std::vector<int>>& promptIdsBatch);
+
+    /**
+     * @brief Advance one parallel decode step across all sequences in the active batch.
+     * @param[out] tokenIds Sampled token ID per sequence (-1 for already-finished sequences).
+     * @param[out] tokenTexts Decoded UTF-8 text delta per sequence (empty for finished sequences).
+     * @return true if at least one sequence produced a token; false when all sequences have finished.
+     */
+    CV_WRAP bool stepBatch(CV_OUT std::vector<int>& tokenIds, CV_OUT std::vector<std::string>& tokenTexts);
+
+    /**
+     * @brief Advance one parallel decode step across all sequences without requiring a Tokenizer.
+     * @param[out] tokenIds Sampled token ID per sequence (-1 for already-finished sequences).
+     * @return true if at least one sequence produced a token; false when all sequences have finished.
+     */
+    CV_WRAP bool stepBatchTokens(CV_OUT std::vector<int>& tokenIds);
+
+    /** @brief Generate text in parallel for a batch of prompts. */
+    CV_WRAP std::vector<std::string> generateBatch(const std::vector<std::string>& prompts);
+
+    /** @brief Generate token ID sequences in parallel for a batch of prompt token sequences. */
+    std::vector<std::vector<int>> generateBatchTokens(const std::vector<std::vector<int>>& promptIdsBatch);
+
+    /** @brief Returns true if the current generation session has finished (or has not started). */
+    CV_WRAP bool isFinished() const;
+
+    /** @brief Returns the number of tokens generated in the current turn. */
+    CV_WRAP int getGeneratedTokenCount() const;
+
+    struct Impl;
+private:
+    Ptr<Impl> impl;
 };
 
 //! @}
