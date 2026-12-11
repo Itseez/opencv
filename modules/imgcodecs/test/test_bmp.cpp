@@ -57,5 +57,23 @@ TEST(Imgcodecs_BMP, write_read_over1GB_regression27789)
     remove(bmpFilename.c_str());
 }
 
+// 2x2 BMPs, 16 bpp, BI_BITFIELDS with RGB565 masks: red and green in the top row, blue and white
+// in the bottom row. With a BITMAPINFOHEADER (40 bytes) the masks follow the header, with a
+// BITMAPV4HEADER (108 bytes) or BITMAPV5HEADER (124 bytes) they are header fields.
+TEST(Imgcodecs_BMP, read_16bit_bitfields_v4_v5_header)
+{
+    const string root = cvtest::TS::ptr()->get_data_path() + "readwrite/";
+    const Mat expected = (Mat_<Vec3b>(2, 2) << Vec3b(0, 0, 248), Vec3b(0, 252, 0),
+                                               Vec3b(248, 0, 0), Vec3b(248, 252, 248));
+    for (const char* name : {"test_16bit_rgb565.bmp", "test_16bit_rgb565_v4.bmp", "test_16bit_rgb565_v5.bmp"})
+    {
+        SCOPED_TRACE(name);
+        Mat img;
+        ASSERT_NO_THROW(img = cv::imread(root + name, IMREAD_UNCHANGED));
+        ASSERT_FALSE(img.empty());
+        ASSERT_EQ(CV_8UC3, img.type());
+        EXPECT_EQ(0, cvtest::norm(expected, img, NORM_INF));
+    }
+}
 
 }} // namespace

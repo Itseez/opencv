@@ -49,6 +49,11 @@ namespace cv
 
 static const char* fmtSignBmp = "BM";
 
+// sizes of the BMP file header and of the info headers, in bytes
+static const int BMP_FILE_HEADER_SIZE = 14;    // BITMAPFILEHEADER
+static const int BMP_INFO_HEADER_SIZE = 40;    // BITMAPINFOHEADER
+static const int BMP_V2_INFO_HEADER_SIZE = 52; // BITMAPV2INFOHEADER, adds the RGB masks
+
 /************************ BMP decoder *****************************/
 
 BmpDecoder::BmpDecoder()
@@ -155,6 +160,10 @@ bool  BmpDecoder::readHeader()
                 }
                 else if( m_bpp == 16 && m_rle_code == BMP_BITFIELDS )
                 {
+                    // the masks follow a BITMAPINFOHEADER, while larger headers
+                    // (V2 to V5) have them as fields right after the BITMAPINFOHEADER part
+                    if( size >= BMP_V2_INFO_HEADER_SIZE )
+                        m_strm.setPos( BMP_FILE_HEADER_SIZE + BMP_INFO_HEADER_SIZE );
                     int redmask = m_strm.getDWord();
                     int greenmask = m_strm.getDWord();
                     int bluemask = m_strm.getDWord();
