@@ -105,6 +105,9 @@ public:
         {
             int need_quote = 1;
             // Worst case is six bytes out per byte in, when every character becomes \u00XX.
+            // Reject before multiplying so len*6 + 16 cannot wrap size_t (e.g. on 32-bit builds).
+            if( len > (SIZE_MAX - 16) / 6 )
+                CV_Error( cv::Error::StsBadArg, "The written string is too long" );
             if( escape_buf.size() < len*6 + 16 )
                 escape_buf.resize( len*6 + 16 );
             data = escape_buf.data();
