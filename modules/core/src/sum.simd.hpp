@@ -356,10 +356,9 @@ static int sum_(const T* src0, const uchar* mask, ST* dst, int len, int cn )
 }
 
 
-// CV_Bool stores one byte per element, but only its zero/non-zero state carries meaning: a Mat
-// that wraps an external buffer never passes through saturate_cast<bool>, so the byte can hold any
-// value. Summing it raw would make a 255 byte count as 255 while norm and countNonZero count it as
-// one. This mirrors normL1_Bool so the three agree.
+// Only the zero/non-zero state of a CV_Bool byte is meaningful: a Mat wrapping an external
+// buffer never passes through saturate_cast<bool>, so the byte can hold any value. Mirrors
+// normL1_Bool, so sum, norm and countNonZero agree.
 static int sumBool( const uchar* src, const uchar* mask, int* dst, int len, int cn )
 {
     CV_INSTRUMENT_REGION();

@@ -5933,9 +5933,8 @@ TEST_P(Core_BoolReductions, match_uchar_reference)
         {
             EXPECT_DOUBLE_EQ(mu[c], mb[c]) << "mean, mask=" << withMask << ", channel " << c;
             EXPECT_DOUBLE_EQ(eu[c], eb[c]) << "meanStdDev mean, mask=" << withMask << ", channel " << c;
-            // Not exact: the two depths reach different accumulation paths, and meanStdDev takes
-            // a square root, so a few-ULP difference in the variance is amplified to about its
-            // square root in the result.
+            // Not exact: different accumulation paths, and the square root amplifies a
+            // few-ULP variance difference to about its own square root.
             EXPECT_NEAR(du[c], db[c], 1e-12) << "meanStdDev stddev, mask=" << withMask << ", channel " << c;
         }
     }
@@ -5965,9 +5964,8 @@ TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
         }
 }
 
-// A Mat that wraps an external buffer performs no conversion, so saturate_cast<bool> never runs
-// and a CV_Bool byte can hold any value. norm and countNonZero already read such a byte as one;
-// sum, mean and meanStdDev have to agree with them rather than with the raw byte.
+// A Mat wrapping an external buffer skips saturate_cast<bool>, so a CV_Bool byte can hold any
+// value; sum, mean and meanStdDev must read it as one, like norm and countNonZero.
 TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
 {
     for (int len : {1, 7, 64, 1000})

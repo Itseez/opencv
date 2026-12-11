@@ -586,8 +586,7 @@ static int sumsqr_(const T* src0, const uchar* mask, ST* sum, SQT* sqsum, int le
 }
 
 
-// See sumBool in sum.simd.hpp: only the zero/non-zero state of a CV_Bool byte is meaningful, so
-// the value counted is one, and one is its own square.
+// See sumBool in sum.simd.hpp: the value counted is one, and one is its own square.
 static int sqsumBool( const uchar* src, const uchar* mask, int* sum, int* sqsum, int len, int cn )
 {
     CV_INSTRUMENT_REGION();

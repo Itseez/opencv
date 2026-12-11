@@ -51,7 +51,7 @@ static Scalar mean_(const Mat& src, const Mat& mask)
     int j, count = 0;
     int _buf[CV_CN_MAX];
     int* buf = (int*)&s[0];
-    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    // CV_Bool sorts above CV_32S in the enum but accumulates into int.
     bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
@@ -115,9 +115,7 @@ Scalar mean(InputArray _src, InputArray _mask)
 
     if (src.depth() == CV_Bool && mask.empty() && src.channels() == 1)
     {
-        // the mean of logical data is the fraction of non-zero elements, and countNonZero is
-        // cheaper than the sum kernels for this case. Masked and multi-channel CV_Bool inputs
-        // fall through to the CV_Bool sum kernels below.
+        // The mean of logical data is the fraction of non-zero elements; countNonZero is cheaper.
         double n = (double)src.total();
         return Scalar(n > 0 ? countNonZero(src) / n : 0.);
     }
@@ -358,11 +356,10 @@ static void meanStdDev_(InputArray _src, OutputArray _mean, OutputArray _sdv, In
     double _buf[CV_CN_MAX*4];
     double *s = _buf, *sq = s + cn;
     int *sbuf = (int*)s, *sqbuf = (int*)sq;
-    // CV_Bool sorts above CV_32S in the depth enum but accumulates into int like the 8-bit types.
+    // CV_Bool sorts above CV_32S in the enum but accumulates into int.
     bool partialSumIsInt = depth < CV_32S || depth == CV_Bool;
-    // The CV_8F depths accumulate the sum in float, like CV_16F and CV_16BF, so they need the
-    // same block flush. mean_ already lists them; meanStdDev_ did not, which would have left
-    // the new CV_8F kernels writing float into the double accumulator.
+    // The CV_8F depths sum in float like CV_16F/CV_16BF, so they need the same block flush;
+    // without it they would write float bits into the double accumulator.
     bool blockSum = partialSumIsInt || depth == CV_16F || depth == CV_16BF ||
                     depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
     bool blockSqSum = depth <= CV_8S || depth == CV_Bool;
@@ -466,9 +463,7 @@ void meanStdDev(InputArray _src, OutputArray _mean, OutputArray _sdv, InputArray
 
     if (_src.depth() == CV_Bool && _mask.empty() && _src.channels() == 1)
     {
-        // for single-channel 0/1 data with p = mean, stddev = sqrt(p*(1-p)), which countNonZero
-        // gives more cheaply than the sum kernels. Masked and multi-channel CV_Bool inputs fall
-        // through to the CV_Bool sum kernels below.
+        // For 0/1 data stddev = sqrt(p*(1-p)) with p = mean; countNonZero is cheaper.
         double n = (double)_src.total();
         double p = n > 0 ? countNonZero(_src) / n : 0.;
         writeStatResult(_mean, 1, Scalar(p));
