@@ -332,8 +332,14 @@ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
     Point ofs;
     src.locateROI(wholeSize, ofs);
 
+    const bool isolated = (borderType & BORDER_ISOLATED) != 0;
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+
     const int sobel_lsz = 16;
     if ((aperture_size == 3 || aperture_size == 5 || aperture_size == 7 || aperture_size == -1) &&
+        !(isolated && src.isSubmatrix()) &&
+        (borderTypeNI == BORDER_CONSTANT || borderTypeNI == BORDER_REPLICATE ||
+         borderTypeNI == BORDER_REFLECT || borderTypeNI == BORDER_REFLECT_101) &&
         wholeSize.height > sobel_lsz + (aperture_size >> 1) &&
         wholeSize.width > sobel_lsz + (aperture_size >> 1))
     {
@@ -354,7 +360,7 @@ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
 
         ocl::Kernel k(format("sobel%d", aperture_size).c_str(), ocl::imgproc::covardata_oclsrc,
                       cv::format("-D BLK_X=%d -D BLK_Y=%d -D %s -D SRCTYPE=%s%s",
-                                 (int)localsize[0], (int)localsize[1], borderTypes[borderType], ocl::typeToStr(depth),
+                                 (int)localsize[0], (int)localsize[1], borderTypes[borderTypeNI], ocl::typeToStr(depth),
                                  aperture_size < 0 ? " -D SCHARR" : ""));
         if (k.empty())
             return false;
