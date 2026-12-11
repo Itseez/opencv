@@ -937,6 +937,41 @@ TEST(Net, setPreferableTarget_CPU_no_warning_new_engine)
     EXPECT_EQ(1, unsupportedTargetWarnings.load());
 }
 
+TEST(DNN, engineBackendTargetNames)
+{
+    EXPECT_EQ("ENGINE_AUTO", getEngineName(ENGINE_AUTO));
+    EXPECT_EQ("ENGINE_OPENCV", getEngineName(ENGINE_OPENCV));
+    EXPECT_EQ("ENGINE_ORT", getEngineName(ENGINE_ORT));
+    EXPECT_EQ("default", getBackendName(DNN_BACKEND_DEFAULT));
+    EXPECT_EQ("openvino", getBackendName(DNN_BACKEND_INFERENCE_ENGINE));
+    EXPECT_EQ("opencv", getBackendName(DNN_BACKEND_OPENCV));
+    EXPECT_EQ("cuda", getBackendName(DNN_BACKEND_CUDA));
+    EXPECT_EQ("cpu", getTargetName(DNN_TARGET_CPU));
+    EXPECT_EQ("opencl_fp16", getTargetName(DNN_TARGET_OPENCL_FP16));
+    EXPECT_EQ("cpu_fp16", getTargetName(DNN_TARGET_CPU_FP16));
+    EXPECT_EQ("unknown", getEngineName(-1));
+    EXPECT_EQ("unknown", getBackendName(-1));
+    EXPECT_EQ("unknown", getTargetName(-1));
+}
+
+TEST(Net, getEngine)
+{
+    if (static_cast<EngineType>(cv::utils::getConfigurationParameterSizeT(
+            "OPENCV_FORCE_DNN_ENGINE", ENGINE_AUTO)) != ENGINE_AUTO)
+        throw SkipTestException("OPENCV_FORCE_DNN_ENGINE overrides the requested engine");
+
+    const std::string model = findDataFile("dnn/onnx/models/top_k.onnx");
+    EXPECT_EQ(ENGINE_OPENCV, Net().getEngine());
+    EXPECT_EQ(ENGINE_OPENCV, readNetFromONNX(model, ENGINE_AUTO).getEngine());
+    EXPECT_EQ(ENGINE_OPENCV, readNetFromONNX(model, ENGINE_OPENCV).getEngine());
+#ifdef HAVE_ONNXRUNTIME
+    EXPECT_EQ(ENGINE_ORT, readNetFromONNX(model, ENGINE_ORT).getEngine());
+#else
+    // ENGINE_ORT falls back to the OpenCV engine without ONNX Runtime
+    EXPECT_EQ(ENGINE_OPENCV, readNetFromONNX(model, ENGINE_ORT).getEngine());
+#endif
+}
+
 #ifdef HAVE_INF_ENGINE
 static const std::chrono::milliseconds async_timeout(10000);
 

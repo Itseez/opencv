@@ -49,6 +49,11 @@ def get_args_parser(func_args):
                          "vulkan: Vulkan, "
                          "cuda: CUDA, "
                          "cuda_fp16: CUDA fp16 (half-float preprocess)")
+    parser.add_argument('--engine', default="auto", type=str, choices=engines,
+                    help="Choose one of DNN engines: "
+                         "auto: automatically (by default), "
+                         "opencv: OpenCV DNN engine, "
+                         "ort: ONNX Runtime")
 
     args, _ = parser.parse_known_args()
     add_preproc_args(args.zoo, parser, 'segmentation')
@@ -125,19 +130,22 @@ def main(func_args=None):
             colors = [np.array(color.split(' '), np.uint8) for color in f.read().rstrip('\n').split('\n')]
 
     # Load a network
-    engine = cv.dnn.ENGINE_OPENCV
+    engine = get_engine_id(args.engine)
+    backend = get_backend_id(args.backend)
+    target = get_target_id(args.target)
     net = cv.dnn.readNetFromONNX(args.model, engine)
-    net.setPreferableBackend(get_backend_id(args.backend))
-    net.setPreferableTarget(get_target_id(args.target))
+    net.setPreferableBackend(backend)
+    net.setPreferableTarget(target)
     if hasattr(cv.dnn, 'DNN_PROFILE_SUMMARY'):
         net.setProfilingMode(cv.dnn.DNN_PROFILE_SUMMARY)
+    print_backend_info(net, backend, target)
 
     # Promptable models split into an image encoder (the primary model) and a prompt/mask decoder.
     decoder = None
     if args.alias == 'sam':
         decoder = cv.dnn.readNetFromONNX(findModel(args.decoder_model, args.decoder_sha1), engine)
-        decoder.setPreferableBackend(get_backend_id(args.backend))
-        decoder.setPreferableTarget(get_target_id(args.target))
+        decoder.setPreferableBackend(backend)
+        decoder.setPreferableTarget(target)
 
     point = None
     if args.point:

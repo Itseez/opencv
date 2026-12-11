@@ -50,6 +50,11 @@ parser.add_argument('--target', default="cpu", type=str, choices=targets,
                     "vulkan: Vulkan, "
                     "cuda: CUDA, "
                     "cuda_fp16: CUDA fp16 (half-float preprocess)")
+parser.add_argument('--engine', default="auto", type=str, choices=engines,
+                    help="Choose one of DNN engines: "
+                    "auto: automatically (by default), "
+                    "opencv: OpenCV DNN engine, "
+                    "ort: ONNX Runtime")
 parser.add_argument('--async', type=int, default=0,
                     dest='use_threads',
                     help='Choose 0 for synchronous mode and 1 for asynchronous mode')
@@ -78,12 +83,15 @@ if args.labels:
         labels = f.read().rstrip('\n').split('\n')
 
 # Load a network
-engine = cv.dnn.ENGINE_OPENCV
+engine = get_engine_id(args.engine)
+backend = get_backend_id(args.backend)
+target = get_target_id(args.target)
 net = cv.dnn.readNet(args.model, args.config, "", engine)
-net.setPreferableBackend(get_backend_id(args.backend))
-net.setPreferableTarget(get_target_id(args.target))
+net.setPreferableBackend(backend)
+net.setPreferableTarget(target)
 if hasattr(cv.dnn, 'DNN_PROFILE_SUMMARY'):
     net.setProfilingMode(cv.dnn.DNN_PROFILE_SUMMARY)
+print_backend_info(net, backend, target)
 outNames = net.getUnconnectedOutLayersNames()
 
 confThreshold = args.thr

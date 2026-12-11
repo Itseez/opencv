@@ -129,6 +129,21 @@ CV__DNN_INLINE_NS_BEGIN
 
     CV_EXPORTS std::string modelFormatToString(ModelFormat modelFormat);
 
+    /** @brief Returns a readable name of a DNN engine, e.g. "ENGINE_OPENCV".
+     *  @param engine one of @ref EngineType values
+     */
+    CV_EXPORTS_W std::string getEngineName(int engine);
+
+    /** @brief Returns a readable name of a computation backend, e.g. "opencv" or "cuda".
+     *  @param backend one of @ref Backend values
+     */
+    CV_EXPORTS_W std::string getBackendName(int backend);
+
+    /** @brief Returns a readable name of a target device, e.g. "cpu" or "opencl_fp16".
+     *  @param target one of @ref Target values
+     */
+    CV_EXPORTS_W std::string getTargetName(int target);
+
     CV_EXPORTS std::vector< std::pair<Backend, Target> > getAvailableBackends();
     CV_EXPORTS_W std::vector<Target> getAvailableTargets(dnn::Backend be);
 
@@ -832,6 +847,14 @@ CV__DNN_INLINE_NS_BEGIN
          * @brief Retrieve the current model format, see DNN_MODEL_*
          */
         CV_WRAP ModelFormat getModelFormat() const;
+
+        /** @brief Returns the engine that runs this network: ENGINE_OPENCV or ENGINE_ORT.
+         *
+         *  The value is resolved at load time, so it reflects what ENGINE_AUTO picked, the
+         *  OPENCV_FORCE_DNN_ENGINE override and the fallback to ENGINE_OPENCV when ENGINE_ORT was
+         *  requested from a build without ONNX Runtime.
+         */
+        CV_WRAP int getEngine() const;
 
         /** @brief Sets the new input value for the network
          *  @param blob        A new blob. Should have CV_32F or CV_8U depth.

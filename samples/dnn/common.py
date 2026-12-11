@@ -163,6 +163,8 @@ def findFile(filename):
     )
 
 
+engines = ("auto", "opencv", "ort")
+
 def get_backend_id(backend_name):
     backend_ids = {
         "default": cv.dnn.DNN_BACKEND_DEFAULT,
@@ -192,3 +194,19 @@ def get_target_id(target_name):
         raise ValueError(f"Invalid target name: {target_name}")
 
     return target_ids[target_name]
+
+def get_engine_id(engine_name):
+    engine_ids = {
+        "auto": cv.dnn.ENGINE_AUTO,
+        "opencv": cv.dnn.ENGINE_OPENCV,
+        "ort": cv.dnn.ENGINE_ORT
+    }
+    if engine_name not in engine_ids:
+        raise ValueError(f"Invalid engine name: {engine_name}")
+
+    return engine_ids[engine_name]
+
+def print_backend_info(net, backend, target):
+    """Prints the engine the network runs on, plus the requested backend and target."""
+    print("DNN engine: {} (requested backend: {}, target: {})".format(
+        cv.dnn.getEngineName(net.getEngine()), cv.dnn.getBackendName(backend), cv.dnn.getTargetName(target)))

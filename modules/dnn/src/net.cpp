@@ -598,5 +598,63 @@ ModelFormat Net::getModelFormat() const
     return impl->modelFormat;
 }
 
+int Net::getEngine() const
+{
+    CV_Assert(impl);
+#ifdef HAVE_ONNXRUNTIME
+    if (impl->useOrtEngine)
+        return ENGINE_ORT;
+#endif
+    return ENGINE_OPENCV;
+}
+
+std::string getEngineName(int engine)
+{
+    switch (engine)
+    {
+    case ENGINE_AUTO: return "ENGINE_AUTO";
+    case ENGINE_OPENCV: return "ENGINE_OPENCV";
+    case ENGINE_ORT: return "ENGINE_ORT";
+    default: return "unknown";
+    }
+}
+
+std::string getBackendName(int backend)
+{
+    switch (backend)
+    {
+    case DNN_BACKEND_DEFAULT: return "default";
+    case DNN_BACKEND_INFERENCE_ENGINE:
+    case DNN_BACKEND_INFERENCE_ENGINE_NGRAPH:
+    case DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019: return "openvino";
+    case DNN_BACKEND_OPENCV: return "opencv";
+    case DNN_BACKEND_VKCOM: return "vkcom";
+    case DNN_BACKEND_CUDA: return "cuda";
+    case DNN_BACKEND_WEBNN: return "webnn";
+    case DNN_BACKEND_TIMVX: return "timvx";
+    case DNN_BACKEND_CANN: return "cann";
+    default: return "unknown";
+    }
+}
+
+std::string getTargetName(int target)
+{
+    switch (target)
+    {
+    case DNN_TARGET_CPU: return "cpu";
+    case DNN_TARGET_OPENCL: return "opencl";
+    case DNN_TARGET_OPENCL_FP16: return "opencl_fp16";
+    case DNN_TARGET_MYRIAD: return "vpu";
+    case DNN_TARGET_VULKAN: return "vulkan";
+    case DNN_TARGET_FPGA: return "fpga";
+    case DNN_TARGET_CUDA: return "cuda";
+    case DNN_TARGET_CUDA_FP16: return "cuda_fp16";
+    case DNN_TARGET_HDDL: return "hddl";
+    case DNN_TARGET_NPU: return "npu";
+    case DNN_TARGET_CPU_FP16: return "cpu_fp16";
+    default: return "unknown";
+    }
+}
+
 CV__DNN_INLINE_NS_END
 }}  // namespace cv::dnn
