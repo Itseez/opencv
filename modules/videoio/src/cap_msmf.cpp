@@ -1330,6 +1330,11 @@ bool CvCapture_MSMF::open(const cv::String& _filename, const Ptr<IStreamReader>&
             else
                 duration = 0;
         }
+        else
+        {
+            close();
+            return false;
+        }
     }
     if (isOpen && !openFinalize_(params))
     {
@@ -1476,113 +1481,102 @@ bool CvCapture_MSMF::grabVideoFrame()
     HRESULT hr;
     usedVideoSample.Release();
 
-    bool returnFlag = false;
-    bool stopFlag = false;
     if (audioStream != -1)
     {
         usedVideoSample.swap(impendingVideoSample);
         std::swap(usedVideoSampleTime, impendingVideoSampleTime);
     }
-    while (!stopFlag)
+    bool retry;
+    do
     {
-        for (;;)
+        retry = false;
+        CV_TRACE_REGION("ReadSample");
+        if (!SUCCEEDED(hr = videoFileSource->ReadSample(
+            dwVideoStreamIndex, // Stream index.
+            0,             // Flags.
+            &streamIndex,  // Receives the actual stream index.
+            &flags,        // Receives status flags.
+            &impendingVideoSampleTime,   // Receives the time stamp.
+            &impendingVideoSample   // Receives the sample or NULL.
+        )))
         {
-            CV_TRACE_REGION("ReadSample");
-            if (!SUCCEEDED(hr = videoFileSource->ReadSample(
-                dwVideoStreamIndex, // Stream index.
-                0,             // Flags.
-                &streamIndex,  // Receives the actual stream index.
-                &flags,        // Receives status flags.
-                &impendingVideoSampleTime,   // Receives the time stamp.
-                &impendingVideoSample   // Receives the sample or NULL.
-            )))
-                break;
-            if (streamIndex != dwVideoStreamIndex)
-                break;
-            if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ALLEFFECTSREMOVED | MF_SOURCE_READERF_ENDOFSTREAM))
-                break;
-            if (impendingVideoSample)
-                break;
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): ReadSample() method is not succeeded with error status: " << hr);
+            return false;
+        }
+        if (streamIndex != dwVideoStreamIndex)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Wrong stream read. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ERROR)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream reading error. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ALLEFFECTSREMOVED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream decoding error. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
+        {
+            vEOS = true;
+            lastFrame = true;
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): End of video stream detected");
+            return (audioStream != -1 && usedVideoSample);
+        }
+        if (!impendingVideoSample)
+        {
             if (flags & MF_SOURCE_READERF_STREAMTICK)
             {
                 CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream tick detected. Retrying to grab the frame");
             }
+            retry = true;
+            continue;
         }
-        if (SUCCEEDED(hr))
+
+        CV_LOG_DEBUG(NULL, "videoio(MSMF): got video frame with timestamp=" << impendingVideoSampleTime);
+        if (flags & MF_SOURCE_READERF_NEWSTREAM)
         {
-            if (streamIndex != dwVideoStreamIndex)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Wrong stream read. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ERROR)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream reading error. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ALLEFFECTSREMOVED)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream decoding error. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
-            {
-                vEOS = true;
-                lastFrame = true;
-                stopFlag = true;
-                if (audioStream == -1)
-                    returnFlag = false;
-                else if (usedVideoSample)
-                    returnFlag = true;
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): End of video stream detected");
-            }
-            else
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): got video frame with timestamp=" << impendingVideoSampleTime);
-                if (audioStream != -1)
-                {
-                    if (!usedVideoSample)
-                    {
-                        usedVideoSample.swap(impendingVideoSample);
-                        std::swap(usedVideoSampleTime, impendingVideoSampleTime);
-                        videoStartOffset = usedVideoSampleTime;
-                    }
-                    else
-                    {
-                        stopFlag = true;
-                    }
-                    if (impendingVideoSample)
-                    {
-                        nFrame++;
-                        videoSampleDuration = impendingVideoSampleTime - usedVideoSampleTime;
-                        requiredAudioTime = impendingVideoSampleTime - givenAudioTime;
-                        givenAudioTime += requiredAudioTime;
-                    }
-                }
-                else
-                {
-                    usedVideoSample.swap(impendingVideoSample);
-                    std::swap(usedVideoSampleTime, impendingVideoSampleTime);
-                    stopFlag = true;
-                    nFrame++;
-                }
-                if (flags & MF_SOURCE_READERF_NEWSTREAM)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): New stream detected");
-                }
-                if (flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream native media type changed");
-                }
-                if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream current media type changed");
-                }
-                returnFlag = true;
-            }
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): New stream detected");
         }
-    }
-    return returnFlag;
+        if (flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream native media type changed");
+        }
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream current media type changed");
+        }
+        if (audioStream != -1)
+        {
+            if (!usedVideoSample)
+            {
+                usedVideoSample.swap(impendingVideoSample);
+                std::swap(usedVideoSampleTime, impendingVideoSampleTime);
+                videoStartOffset = usedVideoSampleTime;
+                retry = true;
+                continue;
+            }
+            nFrame++;
+            videoSampleDuration = impendingVideoSampleTime - usedVideoSampleTime;
+            requiredAudioTime = impendingVideoSampleTime - givenAudioTime;
+            givenAudioTime += requiredAudioTime;
+            return true;
+        }
+        else
+        {
+            usedVideoSample.swap(impendingVideoSample);
+            std::swap(usedVideoSampleTime, impendingVideoSampleTime);
+            nFrame++;
+            return true;
+        }
+    } while (retry);
+
+    return false;
 }
 
 bool CvCapture_MSMF::configureAudioFrame()
@@ -1687,89 +1681,79 @@ bool CvCapture_MSMF::grabAudioFrame()
     {
         if (audioStartOffset - usedVideoSampleTime > videoSampleDuration)
             return true;
-        for (;;)
+        CV_TRACE_REGION("ReadSample");
+        if (!SUCCEEDED(hr = videoFileSource->ReadSample(
+            dwAudioStreamIndex, // Stream index.
+            0,             // Flags.
+            &streamIndex,  // Receives the actual stream index.
+            &flags,        // Receives status flags.
+            &audioSampleTime,   // Receives the time stamp.
+            &audioSample  // Receives the sample or NULL.
+        )))
         {
-            CV_TRACE_REGION("ReadSample");
-            if (!SUCCEEDED(hr = videoFileSource->ReadSample(
-                dwAudioStreamIndex, // Stream index.
-                0,             // Flags.
-                &streamIndex,  // Receives the actual stream index.
-                &flags,        // Receives status flags.
-                &audioSampleTime,   // Receives the time stamp.
-                &audioSample  // Receives the sample or NULL.
-            )))
-                break;
-            if (streamIndex != dwAudioStreamIndex)
-                break;
-            if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ALLEFFECTSREMOVED | MF_SOURCE_READERF_ENDOFSTREAM))
-                break;
-            if (audioSample)
-                break;
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): ReadSample() method is not succeeded with error status: " << hr);
+            return false;
+        }
+        if (streamIndex != dwAudioStreamIndex)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Wrong stream read. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ERROR)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream reading error. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ALLEFFECTSREMOVED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream decoding error. Abort capturing");
+            close();
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
+        {
+            aEOS = true;
+            if (videoStream != -1)
+                returnFlag = true;
+            if (videoStream == -1)
+                audioSamplePos += chunkLengthOfBytes/((captureAudioFormat.bit_per_sample/8)*captureAudioFormat.nChannels);
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): End of audio stream detected");
+            break;
+        }
+        if (!audioSample)
+        {
             if (flags & MF_SOURCE_READERF_STREAMTICK)
             {
                 CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream tick detected. Retrying to grab the frame");
             }
+            continue;
         }
-        if (SUCCEEDED(hr))
+        audioSamples.push_back(audioSample);
+        audioSample = NULL;
+        numberOfSamples++;
+        audioSamples[numberOfSamples]->GetSampleDuration(&audioSampleDuration);
+        CV_LOG_DEBUG(NULL, "videoio(MSMF): got audio frame with timestamp=" << audioSampleTime << "  duration=" << audioSampleDuration);
+        audioTime += (LONGLONG)(audioSampleDuration + bufferedAudioDuration*1e7);
+        if (nFrame == 1 && audioStartOffset == -1)
         {
-            if (streamIndex != dwAudioStreamIndex)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Wrong stream read. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ERROR)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream reading error. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ALLEFFECTSREMOVED)
-            {
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream decoding error. Abort capturing");
-                close();
-            }
-            else if (flags & MF_SOURCE_READERF_ENDOFSTREAM)
-            {
-                aEOS = true;
-                if (videoStream != -1)
-                    returnFlag = true;
-                if (videoStream == -1)
-                    audioSamplePos += chunkLengthOfBytes/((captureAudioFormat.bit_per_sample/8)*captureAudioFormat.nChannels);
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): End of audio stream detected");
-                break;
-            }
-            else
-            {
-                audioSamples.push_back(audioSample);
-                audioSample = NULL;
-                numberOfSamples++;
-                audioSamples[numberOfSamples]->GetSampleDuration(&audioSampleDuration);
-                CV_LOG_DEBUG(NULL, "videoio(MSMF): got audio frame with timestamp=" << audioSampleTime << "  duration=" << audioSampleDuration);
-                audioTime += (LONGLONG)(audioSampleDuration + bufferedAudioDuration*1e7);
-                if (nFrame == 1 && audioStartOffset == -1)
-                {
-                    audioStartOffset = audioSampleTime - audioSampleDuration;
-                    requiredAudioTime -= audioStartOffset;
-                }
-                if (flags & MF_SOURCE_READERF_NEWSTREAM)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): New stream detected");
-                }
-                if (flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream native media type changed");
-                }
-                if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
-                {
-                    CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream current media type changed");
-                }
-                returnFlag = true;
-            }
+            audioStartOffset = audioSampleTime - audioSampleDuration;
+            requiredAudioTime -= audioStartOffset;
         }
-        else
+        if (flags & MF_SOURCE_READERF_NEWSTREAM)
         {
-            CV_LOG_DEBUG(NULL, "videoio(MSMF): ReadSample() method is not succeeded");
-            return false;
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): New stream detected");
         }
+        if (flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream native media type changed");
+        }
+        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
+        {
+            CV_LOG_DEBUG(NULL, "videoio(MSMF): Stream current media type changed");
+        }
+        returnFlag = true;
     }
 
     returnFlag &= configureAudioFrame();
