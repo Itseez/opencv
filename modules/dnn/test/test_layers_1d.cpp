@@ -1910,6 +1910,105 @@ TEST(Layer_Range, ZeroDelta)
     }
 }
 
+typedef testing::TestWithParam<std::tuple<int64_t, int64_t, int64_t>> Layer_Range_EmptyInt64Reversed;
+TEST_P(Layer_Range_EmptyInt64Reversed, EmptyInt64ReversedRange)
+{
+    LayerParams lp;
+    lp.type = "Range";
+    lp.name = "range";
+    Ptr<Layer> layer = RangeLayer::create(lp);
+
+    int64_t s, l, d;
+    std::tie(s, l, d) = GetParam();
+    Mat start(MatShape{1}, CV_64S, Scalar::all(0));
+    Mat limit(MatShape{1}, CV_64S, Scalar::all(0));
+    Mat delta(MatShape{1}, CV_64S, Scalar::all(0));
+    start.at<int64_t>(0) = s;
+    limit.at<int64_t>(0) = l;
+    delta.at<int64_t>(0) = d;
+    std::vector<Mat> inputs{start, limit, delta}, outputs(1), internals;
+    layer->forward(inputs, outputs, internals);
+    EXPECT_EQ(shape(outputs[0]), MatShape({0}));
+    EXPECT_EQ(outputs[0].total(), 0u);
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Layer_Range_EmptyInt64Reversed, testing::Values(
+    std::make_tuple(int64_t{1} << 32, int64_t{10}, int64_t{1}),
+    std::make_tuple(int64_t{10}, int64_t{1} << 32, int64_t{-1})
+));
+
+TEST(Layer_Range, Int64Extremes)
+{
+    LayerParams lp;
+    lp.type = "Range";
+    lp.name = "range";
+    Ptr<Layer> layer = RangeLayer::create(lp);
+
+    const int64_t i64Min = std::numeric_limits<int64_t>::min();
+    const int64_t i64Max = std::numeric_limits<int64_t>::max();
+    {
+        Mat start(MatShape{1}, CV_64S), limit(MatShape{1}, CV_64S), delta(MatShape{1}, CV_64S);
+        start.at<int64_t>(0) = i64Min;
+        limit.at<int64_t>(0) = i64Max;
+        delta.at<int64_t>(0) = i64Max;
+        std::vector<Mat> inputs{start, limit, delta}, outputs(1), internals;
+        layer->forward(inputs, outputs, internals);
+        ASSERT_EQ(shape(outputs[0]), MatShape({3}));
+        EXPECT_EQ(outputs[0].at<int64_t>(0), i64Min);
+        EXPECT_EQ(outputs[0].at<int64_t>(1), -1);
+        EXPECT_EQ(outputs[0].at<int64_t>(2), i64Max - 1);
+    }
+    {
+        Mat start(MatShape{1}, CV_64S), limit(MatShape{1}, CV_64S), delta(MatShape{1}, CV_64S);
+        start.at<int64_t>(0) = i64Max;
+        limit.at<int64_t>(0) = i64Min;
+        delta.at<int64_t>(0) = i64Min;
+        std::vector<Mat> inputs{start, limit, delta}, outputs(1), internals;
+        layer->forward(inputs, outputs, internals);
+        ASSERT_EQ(shape(outputs[0]), MatShape({2}));
+        EXPECT_EQ(outputs[0].at<int64_t>(0), i64Max);
+        EXPECT_EQ(outputs[0].at<int64_t>(1), -1);
+    }
+}
+
+TEST(Layer_Range, OutputSizeOverflowAndNonFinite)
+{
+    LayerParams lp;
+    lp.type = "Range";
+    lp.name = "range";
+    Ptr<Layer> layer = RangeLayer::create(lp);
+
+    auto expectRangeError = [&](const Mat& start, const Mat& limit, const Mat& delta, const char* expectedMsg) {
+        std::vector<Mat> inputs{start, limit, delta}, outputs(1), internals;
+        try {
+            layer->forward(inputs, outputs, internals);
+            FAIL() << "Expected cv::Exception containing: " << expectedMsg;
+        } catch (const cv::Exception& e) {
+            EXPECT_NE(std::string(e.what()).find(expectedMsg), std::string::npos) << e.what();
+        }
+    };
+
+    {
+        Mat start(MatShape{1}, CV_64S), limit(MatShape{1}, CV_64S), delta(MatShape{1}, CV_64S);
+        start.at<int64_t>(0) = 0;
+        limit.at<int64_t>(0) = (int64_t{1} << 32) + 5;
+        delta.at<int64_t>(0) = 1;
+        expectRangeError(start, limit, delta, "output size exceeds INT_MAX");
+    }
+    {
+        Mat start(MatShape{1}, CV_32F, Scalar(0.0f));
+        Mat limit(MatShape{1}, CV_32F, Scalar(1e12f));
+        Mat delta(MatShape{1}, CV_32F, Scalar(1.0f));
+        expectRangeError(start, limit, delta, "output size exceeds INT_MAX");
+    }
+    {
+        Mat start(MatShape{1}, CV_32F, Scalar(0.0f));
+        Mat limit(MatShape{1}, CV_32F, Scalar(std::numeric_limits<float>::infinity()));
+        Mat delta(MatShape{1}, CV_32F, Scalar(1.0f));
+        expectRangeError(start, limit, delta, "must be finite");
+    }
+}
+
 TEST(Layer_CumProd, EmptyAxis)
 {
     // shape [2, 0]: two rows with no elements, so the scan axis (axis 1) has length 0

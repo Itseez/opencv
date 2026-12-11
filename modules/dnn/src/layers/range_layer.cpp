@@ -20,14 +20,46 @@ namespace dnn
 
 static int rangeSize(double start, double limit, double delta)
 {
-    return std::max((int)ceil((limit - start)/delta), 0);
+    CV_CheckTrue(std::isfinite(start) && std::isfinite(limit) && std::isfinite(delta),
+                 "Range: start, limit, and delta must be finite");
+    if ((delta > 0. && limit <= start) || (delta < 0. && start <= limit))
+        return 0;
+    double count = std::ceil((limit - start) / delta);
+    CV_CheckTrue(std::isfinite(count) && count <= static_cast<double>(std::numeric_limits<int>::max()),
+                 "Range: output size exceeds INT_MAX");
+    return std::max(static_cast<int>(count), 0);
 }
 
 static int rangeSize(int64_t start, int64_t limit, int64_t delta)
 {
-    return delta > 0 ?
-        std::max((int)((limit - start + delta - 1)/delta), 0) :
-        std::max((int)((start - limit - delta - 1)/-delta), 0);
+    uint64_t diff = 0;
+    uint64_t step = 0;
+    if (delta > 0) {
+        if (limit <= start)
+            return 0;
+        diff = static_cast<uint64_t>(limit) - static_cast<uint64_t>(start);
+        step = static_cast<uint64_t>(delta);
+    } else {
+        if (start <= limit)
+            return 0;
+        diff = static_cast<uint64_t>(start) - static_cast<uint64_t>(limit);
+        step = uint64_t(0) - static_cast<uint64_t>(delta);
+    }
+    uint64_t count = (diff - 1) / step + 1;
+    CV_CheckTrue(count <= static_cast<uint64_t>(std::numeric_limits<int>::max()),
+                 "Range: output size exceeds INT_MAX");
+    return static_cast<int>(count);
+}
+
+static inline double rangeStep(double start, int i, double delta)
+{
+    return start + i * delta;
+}
+
+static inline int64_t rangeStep(int64_t start, int i, int64_t delta)
+{
+    return static_cast<int64_t>(static_cast<uint64_t>(start) +
+                                static_cast<uint64_t>(i) * static_cast<uint64_t>(delta));
 }
 
 // out must be pre-allocated
@@ -45,7 +77,7 @@ static void makeRange(_Tp start, _Tp limit, _Tp delta, Mat& out)
     #define IMPL_RANGE(T) \
         T* outdata = (T*)outdata_; \
         for (int i = 0; i < nout; i++) \
-            outdata[i] = saturate_cast<T>(start + i*delta)
+            outdata[i] = saturate_cast<T>(rangeStep(start, i, delta))
 
     if (type == CV_32F) {
         IMPL_RANGE(float);
