@@ -16,11 +16,14 @@
 #include <cmath>
 #include <queue>
 #include <map>
+#include <utility>
 
 namespace cv
 {
 using std::vector;
 using std::pair;
+
+class QRDecode;
 
 static bool checkQRInputImage(InputArray img, Mat& gray)
 {
@@ -978,6 +981,7 @@ public:
     mutable vector<Point2f> updateQrCorners;
     mutable vector<QRCodeEncoder::ECIEncodings> encodings;
     bool useAlignmentMarkers = true;
+    bool detectInverted = false;
 
     bool detect(InputArray in, OutputArray points) const override;
     std::string decode(InputArray img, InputArray points, OutputArray straight_qrcode) const override;
@@ -994,6 +998,9 @@ public:
     std::string detectAndDecodeCurved(InputArray in, OutputArray points, OutputArray straight_qrcode);
 
     QRCodeEncoder::ECIEncodings getEncoding(int codeIdx);
+
+    virtual bool detectWithPolarity(InputArray in, vector<Point2f>& points, QRDecode* decoder,
+                                    bool curved, bool& decoder_ready) const;
 };
 
 QRCodeDetector::QRCodeDetector() {
@@ -1010,6 +1017,15 @@ QRCodeDetector& QRCodeDetector::setEpsY(double epsY) {
     return *this;
 }
 
+QRCodeDetector& QRCodeDetector::setDetectInverted(bool detectInverted) {
+    std::dynamic_pointer_cast<ImplContour>(p)->detectInverted = detectInverted;
+    return *this;
+}
+
+bool QRCodeDetector::getDetectInverted() const {
+    return std::dynamic_pointer_cast<ImplContour>(p)->detectInverted;
+}
+
 QRCodeEncoder::ECIEncodings QRCodeDetector::getEncoding(int codeIdx) {
     auto& encodings = std::dynamic_pointer_cast<ImplContour>(p)->encodings;
     CV_Assert(codeIdx >= 0);
@@ -1019,15 +1035,10 @@ QRCodeEncoder::ECIEncodings QRCodeDetector::getEncoding(int codeIdx) {
 
 bool ImplContour::detect(InputArray in, OutputArray points) const
 {
-    Mat inarr;
-    if (!checkQRInputImage(in, inarr))
+    vector<Point2f> pnts2f;
+    bool decoder_ready = false;
+    if (!detectWithPolarity(in, pnts2f, NULL, false, decoder_ready))
         return false;
-
-    QRDetect qrdet;
-    qrdet.init(inarr, epsX, epsY);
-    if (!qrdet.localization()) { return false; }
-    if (!qrdet.computeTransformationPoints()) { return false; }
-    vector<Point2f> pnts2f = qrdet.getTransformationPoints();
     updatePointsResult(points, pnts2f);
     return true;
 }
@@ -2937,11 +2948,61 @@ bool QRDecode::curvedDecodingProcess()
 
 QRDecode::QRDecode(bool _useAlignmentMarkers):
     useAlignmentMarkers(_useAlignmentMarkers),
+    eci(static_cast<QRCodeEncoder::ECIEncodings>(0)),
     version(0),
     version_size(0),
     test_perspective_size(0.f),
     mode(QRCodeEncoder::EncodeMode::MODE_AUTO)
     {}
+
+bool ImplContour::detectWithPolarity(InputArray in, vector<Point2f>& points, QRDecode* decoder,
+                                     bool curved, bool& decoder_ready) const
+{
+    decoder_ready = false;
+    Mat gray;
+    if (!checkQRInputImage(in, gray))
+        return false;
+
+    auto localize = [&](const Mat& image) {
+        QRDetect qrdet;
+        qrdet.init(image, epsX, epsY);
+        if (!qrdet.localization() || !qrdet.computeTransformationPoints())
+            return false;
+        points = qrdet.getTransformationPoints();
+        return true;
+    };
+
+    if (localize(gray))
+    {
+        return true;
+    }
+    if (!detectInverted)
+        return false;
+
+    Mat inverted;
+    bitwise_not(gray, inverted);
+    if (!localize(inverted))
+        return false;
+
+    QRDecode candidate(useAlignmentMarkers);
+    candidate.init(inverted, points);
+    bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
+    if (!curved && !ok && !decoder)
+    {
+        candidate = QRDecode(useAlignmentMarkers);
+        candidate.init(inverted, points);
+        ok = candidate.curvedDecodingProcess();
+    }
+    if (!ok)
+        return false;
+
+    if (decoder)
+    {
+        *decoder = std::move(candidate);
+        decoder_ready = true;
+    }
+    return true;
+}
 
 std::string ImplContour::decode(InputArray in, InputArray points, OutputArray straight_qrcode) const {
     Mat inarr;
@@ -2956,6 +3017,14 @@ std::string ImplContour::decode(InputArray in, InputArray points, OutputArray st
     QRDecode qrdec(useAlignmentMarkers);
     qrdec.init(inarr, src_points);
     bool ok = qrdec.straightDecodingProcess();
+
+    if (!ok && detectInverted) {
+        Mat inverted;
+        bitwise_not(inarr, inverted);
+        qrdec = QRDecode(useAlignmentMarkers);
+        qrdec.init(inverted, src_points);
+        ok = qrdec.straightDecodingProcess();
+    }
 
     std::string decoded_info = qrdec.getDecodeInformation();
     if (!ok && straight_qrcode.needed())
@@ -2994,6 +3063,15 @@ String ImplContour::decodeCurved(InputArray in, InputArray points, OutputArray s
     qrdec.init(inarr, src_points);
     bool ok = qrdec.curvedDecodingProcess();
 
+    if (!ok && detectInverted)
+    {
+        Mat inverted;
+        bitwise_not(inarr, inverted);
+        qrdec = QRDecode(useAlignmentMarkers);
+        qrdec.init(inverted, src_points);
+        ok = qrdec.curvedDecodingProcess();
+    }
+
     std::string decoded_info = qrdec.getDecodeInformation();
 
     if (!ok && straight_qrcode.needed())
@@ -3018,14 +3096,26 @@ std::string ImplContour::detectAndDecode(InputArray in, OutputArray points_, Out
     }
 
     vector<Point2f> points;
-    bool ok = detect(inarr, points);
+    QRDecode qrdec(useAlignmentMarkers);
+    bool decoder_ready = false;
+    bool ok = detectWithPolarity(inarr, points, &qrdec, false, decoder_ready);
     if (!ok)
     {
         points_.release();
         return std::string();
     }
     updatePointsResult(points_, points);
-    std::string decoded_info = decode(inarr, points, straight_qrcode);
+    if (!decoder_ready)
+        return decode(inarr, points, straight_qrcode);
+
+    std::string decoded_info = qrdec.getDecodeInformation();
+    if (straight_qrcode.needed())
+        qrdec.getStraightBarcode().convertTo(straight_qrcode, CV_8UC1);
+    if (!decoded_info.empty()) {
+        alignmentMarkers = {qrdec.alignment_coords};
+        updateQrCorners = qrdec.getOriginalPoints();
+    }
+    encodings.resize(1, qrdec.eci);
     return decoded_info;
 }
 
@@ -3046,14 +3136,22 @@ std::string ImplContour::detectAndDecodeCurved(InputArray in, OutputArray points
     }
 
     vector<Point2f> points;
-    bool ok = detect(inarr, points);
+    QRDecode qrdec(useAlignmentMarkers);
+    bool decoder_ready = false;
+    bool ok = detectWithPolarity(inarr, points, &qrdec, true, decoder_ready);
     if (!ok)
     {
         points_.release();
         return std::string();
     }
     updatePointsResult(points_, points);
-    std::string decoded_info = decodeCurved(inarr, points, straight_qrcode);
+    if (!decoder_ready)
+        return decodeCurved(inarr, points, straight_qrcode);
+
+    std::string decoded_info = qrdec.getDecodeInformation();
+    if (straight_qrcode.needed())
+        qrdec.getStraightBarcode().convertTo(straight_qrcode, CV_8UC1);
+    encodings.resize(1, qrdec.eci);
     return decoded_info;
 }
 
@@ -4668,26 +4766,100 @@ struct PimplQRAruco : public ImplContour {
     }
 
     bool detect(InputArray img, OutputArray points) const override {
-        vector<Point2f> corners, result;
-        bool flag = detectMulti(img, corners);
-        CV_Assert((int)corners.size() % 4 == 0);
+        vector<Point2f> result;
+        bool decoder_ready = false;
+        if (!detectWithPolarity(img, result, NULL, false, decoder_ready))
+            return false;
+        updatePointsResult(points, result);
+        return true;
+    }
 
-        Point2f imageCenter(((float)img.cols())/2.f, ((float)img.rows())/2.f);
-        size_t minQrId = 0ull;
-        float minDist = std::numeric_limits<float>::max();
-        for (size_t i = 0ull; i < corners.size(); i += 4ull) {
-            Point2f qrCenter((corners[i] + corners[i+1ull] + corners[i+2ull] + corners[i+3ull]) / 4.f);
-            float dist = std::sqrt(normL2Sqr<float>(qrCenter - imageCenter));
-            if (dist < minDist) {
-                minQrId = i;
-                minDist = dist;
+    bool detectWithPolarity(InputArray img, vector<Point2f>& result, QRDecode* decoder,
+                            bool curved, bool& decoder_ready) const override {
+        decoder_ready = false;
+        Mat gray;
+        if (!checkQRInputImage(img, gray))
+            return false;
+
+        auto detectCandidates = [&](const Mat& image, vector<Point2f>& corners) {
+            if (!detectMulti(image, corners))
+                return false;
+            CV_Assert((int)corners.size() % 4 == 0);
+            return true;
+        };
+
+        auto selectCandidate = [&](const vector<Point2f>& candidates, size_t candidate_id) {
+            result.assign(candidates.begin() + candidate_id * 4, candidates.begin() + (candidate_id + 1) * 4);
+        };
+
+        auto nearestCandidateOrder = [&](const vector<Point2f>& candidates) {
+            Point2f imageCenter(((float)gray.cols)/2.f, ((float)gray.rows)/2.f);
+            const size_t candidateCount = candidates.size() / 4;
+            vector<float> distances(candidateCount);
+            vector<size_t> order(candidateCount);
+            for (size_t i = 0ull; i < order.size(); i++) {
+                order[i] = i;
+                const size_t offset = i * 4;
+                Point2f center = (candidates[offset] + candidates[offset + 1] +
+                                  candidates[offset + 2] + candidates[offset + 3]) / 4.f;
+                distances[i] = normL2Sqr<float>(center - imageCenter);
             }
+            std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
+                if (distances[lhs] != distances[rhs])
+                    return distances[lhs] < distances[rhs];
+                return lhs < rhs;
+            });
+            return order;
+        };
+
+        vector<Point2f> candidates;
+        if (detectCandidates(gray, candidates))
+        {
+            Point2f imageCenter(((float)gray.cols)/2.f, ((float)gray.rows)/2.f);
+            size_t nearestCandidate = 0;
+            float minDistance = std::numeric_limits<float>::max();
+            for (size_t i = 0; i < candidates.size(); i += 4) {
+                Point2f center = (candidates[i] + candidates[i + 1] + candidates[i + 2] + candidates[i + 3]) / 4.f;
+                float distance = std::sqrt(normL2Sqr<float>(center - imageCenter));
+                if (distance < minDistance) {
+                    nearestCandidate = i / 4;
+                    minDistance = distance;
+                }
+            }
+            selectCandidate(candidates, nearestCandidate);
+            return true;
         }
-        if (flag) {
-            result = {corners[minQrId], corners[minQrId+1ull], corners[minQrId+2ull], corners[minQrId+3ull]};
-            updatePointsResult(points, result);
+        if (!detectInverted)
+            return false;
+
+        Mat inverted;
+        bitwise_not(gray, inverted);
+        if (!detectCandidates(inverted, candidates))
+            return false;
+
+        for (size_t candidate_id : nearestCandidateOrder(candidates))
+        {
+            selectCandidate(candidates, candidate_id);
+            QRDecode candidate(useAlignmentMarkers);
+            candidate.init(inverted, result);
+            bool ok = curved ? candidate.curvedDecodingProcess() : candidate.straightDecodingProcess();
+            if (!curved && !ok && !decoder)
+            {
+                candidate = QRDecode(useAlignmentMarkers);
+                candidate.init(inverted, result);
+                ok = candidate.curvedDecodingProcess();
+            }
+            if (!ok)
+                continue;
+
+            if (decoder)
+            {
+                *decoder = std::move(candidate);
+                decoder_ready = true;
+            }
+            return true;
         }
-        return flag;
+        return false;
     }
 };
 
@@ -4707,6 +4879,15 @@ const QRCodeDetectorAruco::Params& QRCodeDetectorAruco::getDetectorParameters() 
 QRCodeDetectorAruco& QRCodeDetectorAruco::setDetectorParameters(const QRCodeDetectorAruco::Params& params) {
     std::dynamic_pointer_cast<PimplQRAruco>(p)->qrParams = params;
     return *this;
+}
+
+QRCodeDetectorAruco& QRCodeDetectorAruco::setDetectInverted(bool detectInverted) {
+    std::dynamic_pointer_cast<PimplQRAruco>(p)->detectInverted = detectInverted;
+    return *this;
+}
+
+bool QRCodeDetectorAruco::getDetectInverted() const {
+    return std::dynamic_pointer_cast<PimplQRAruco>(p)->detectInverted;
 }
 
 const aruco::DetectorParameters& QRCodeDetectorAruco::getArucoParameters() const {

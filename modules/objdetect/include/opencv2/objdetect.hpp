@@ -238,6 +238,23 @@ public:
      */
     CV_WRAP QRCodeDetector& setUseAlignmentMarkers(bool useAlignmentMarkers);
 
+    /** @brief Enables or disables detection and decoding of inverted QR codes.
+     *
+     * Normal-polarity processing is always attempted first. If enabled, an
+     * additional inverted-image fallback is used for single-code operations.
+     * This option is disabled by default because the fallback requires extra
+     * processing when the normal-polarity operation fails.
+     *
+     * @param detectInverted If true, enable inverted QR code fallback for
+     * single-code detect(), decode(), detectAndDecode(), decodeCurved(), and
+     * detectAndDecodeCurved() operations. Inverted detections are accepted
+     * only after successful decoding. Multi-code operations are unchanged.
+     */
+    CV_WRAP QRCodeDetector& setDetectInverted(bool detectInverted);
+
+    /** @brief Returns whether inverted QR code fallback is enabled. */
+    CV_WRAP bool getDetectInverted() const;
+
     /** @brief Decodes QR code on a curved surface in image once it's found by the detect() method.
 
      Returns UTF8-encoded output string or empty string if the code cannot be decoded.
@@ -309,6 +326,22 @@ public:
 
     /** @brief Detector parameters setter. See cv::QRCodeDetectorAruco::Params */
     CV_WRAP QRCodeDetectorAruco& setDetectorParameters(const QRCodeDetectorAruco::Params& params);
+
+    /** @brief Enables or disables detection and decoding of inverted QR codes.
+     *
+     * Normal-polarity processing is always attempted first. If enabled, an
+     * additional inverted-image fallback is used for single-code operations.
+     * This option is disabled by default because the fallback requires extra
+     * processing when the normal-polarity operation fails.
+     *
+     * @param detectInverted If true, enable inverted QR code fallback for
+     * single-code detect(), decode(), and detectAndDecode() operations.
+     * Multi-code operations are unchanged.
+     */
+    CV_WRAP QRCodeDetectorAruco& setDetectInverted(bool detectInverted);
+
+    /** @brief Returns whether inverted QR code fallback is enabled. */
+    CV_WRAP bool getDetectInverted() const;
 
     /** @brief Aruco detector parameters are used to search for the finder patterns. */
     CV_WRAP const aruco::DetectorParameters& getArucoParameters() const;
