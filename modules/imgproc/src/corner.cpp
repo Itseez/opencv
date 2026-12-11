@@ -336,12 +336,13 @@ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
     const int borderTypeNI = borderType & ~BORDER_ISOLATED;
 
     const int sobel_lsz = 16;
+    const int radius = (aperture_size > 0 ? aperture_size : 3) >> 1;
     if ((aperture_size == 3 || aperture_size == 5 || aperture_size == 7 || aperture_size == -1) &&
         !(isolated && src.isSubmatrix()) &&
         (borderTypeNI == BORDER_CONSTANT || borderTypeNI == BORDER_REPLICATE ||
          borderTypeNI == BORDER_REFLECT || borderTypeNI == BORDER_REFLECT_101) &&
-        wholeSize.height > sobel_lsz + (aperture_size >> 1) &&
-        wholeSize.width > sobel_lsz + (aperture_size >> 1))
+        wholeSize.height > sobel_lsz + radius &&
+        wholeSize.width > sobel_lsz + radius)
     {
         CV_Assert(depth == CV_8U || depth == CV_32F);
 
