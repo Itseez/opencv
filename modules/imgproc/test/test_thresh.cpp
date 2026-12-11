@@ -608,4 +608,53 @@ TEST(Imgproc_Threshold, accuracy)
     checkThresholdInplaceAndRoi(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
 }
 
+TEST(Imgproc_Threshold, accuracyOtsu)
+{
+    RNG& rng = theRNG();
+    const int baseTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    Mat bimodal(48, 64, CV_8UC1);
+    rng.fill(bimodal.colRange(0, 32), RNG::UNIFORM, Scalar(20), Scalar(70));
+    rng.fill(bimodal.colRange(32, 64), RNG::UNIFORM, Scalar(170), Scalar(230));
+
+    Mat uniform(37, 53, CV_8UC1);
+    rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
+
+    Mat big(40, 40, CV_8UC1);
+    rng.fill(big, RNG::UNIFORM, Scalar(0), Scalar(256));
+    Mat roi = big(Rect(4, 5, 25, 23));
+
+    Mat constant(16, 16, CV_8UC1, Scalar(128));
+
+    const Mat inputs[] = { bimodal, uniform, roi, constant };
+    const double maxval = 215.0;
+
+    for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
+    {
+        const Mat& src = inputs[ii];
+        const double refThresh = calcOtsuThreshRef(src);
+
+        for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
+        {
+            const int baseType = baseTypes[ti];
+            Mat dst, ref;
+            const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_OTSU);
+            if (ii < 3)
+            {
+                EXPECT_DOUBLE_EQ(refThresh, retThresh)
+                    << "input=" << ii << " type=" << baseType;
+            }
+            calcThresholdRef(src, ref, retThresh, maxval, baseType);
+            EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                << "Otsu output mismatch: input=" << ii << " type=" << baseType;
+        }
+    }
+}
+
 }} // namespace
