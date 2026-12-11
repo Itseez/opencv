@@ -670,6 +670,16 @@ class JavaWrapperGenerator(object):
         else:
             return cast_from(t)
 
+    def resolveType(self, ctype, fi):
+        if not ctype:
+            return ctype
+        scope_parts = [p for p in fi.namespace.split(".") if p and p != "cv"] + [p for p in fi.classpath.split(".") if p]
+        for i in range(len(scope_parts), 0, -1):
+            candidate = "%s_%s" % ("_".join(scope_parts[:i]), ctype)
+            if candidate in type_dict:
+                return candidate
+        return ctype
+
     def gen_func(self, ci, fi, prop_name=''):
         logging.info("%s", fi)
         j_code   = ci.j_code
@@ -697,6 +707,7 @@ class JavaWrapperGenerator(object):
         # java comment
         j_code.write( "\n    //\n    // C++: %s\n    //\n\n" % c_decl )
         # check if we 'know' all the types
+        fi.ctype = self.resolveType(fi.ctype, fi)
         if fi.ctype not in type_dict: # unsupported ret type
             msg = "// Return type '%s' is not supported, skipping the function\n\n" % fi.ctype
             self.skipped_func_list.append(c_decl + "\n" + msg)
@@ -704,6 +715,7 @@ class JavaWrapperGenerator(object):
             logging.info("SKIP:" + c_decl.strip() + "\t due to RET type " + fi.ctype)
             return
         for a in fi.args:
+            a.ctype = self.resolveType(a.ctype, fi)
             if a.ctype not in type_dict:
                 if not a.defval and a.ctype.endswith("*"):
                     a.defval = 0
@@ -847,7 +859,7 @@ class JavaWrapperGenerator(object):
             logging.info("java: " + j_signature)
 
             if j_signature in j_signatures:
-                if args:
+                if args and args[-1].defval:
                     args.pop()
                     continue
                 else:
