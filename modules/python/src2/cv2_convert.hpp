@@ -91,6 +91,54 @@ template<> PyObject* pyopencv_from(const bool& value);
 template<> bool pyopencv_to(PyObject* o, cv::Mat& m, const ArgInfo& info);
 template<> PyObject* pyopencv_from(const cv::Mat& m);
 
+// --- arithmetic operand (an InputArray of cv::add/subtract/multiply/divide/absdiff, /AOS)
+
+// Is this object a scalar operand rather than an array one, i.e. a Python number, a tuple of up
+// to four elements, or a 1-D array of up to four elements (see issue #24057)?
+bool isArithmScalarObject(PyObject* o);
+
+// Read such an object as the four values of a Scalar.
+bool pyopencv_to_arithm_scalar(PyObject* o, cv::Scalar& scalar, const ArgInfo& info);
+
+/** A source operand of cv::add(), subtract(), multiply(), divide() or absdiff().
+ *
+ * A Python scalar given for one of those arguments has to reach the C++ function as a genuine
+ * Scalar, that is an _InputArray of MATX kind, the way a C++ caller passes it. Handing it over as
+ * a 4x1 CV_64F Mat instead makes it indistinguishable from an array operand of that exact shape,
+ * and cv::arithm_op() then has to guess which of the two it is: against a 1x1 or 0D array it takes
+ * both operands for arrays and broadcasts them, so cv.add(a_1x1, 1.0) returned a 4x1 result.
+ * See https://github.com/opencv/opencv/issues/31045
+ *
+ * The values are the same as before, and cv::Scalar keeps the 4x1 geometry of the Mat that used to
+ * be passed, so the operands that were already classified correctly are unaffected.
+ */
+template<typename TMat>
+struct PyArithmOperand
+{
+    // The operand to hand to the C++ function: a MATX scalar, or the array as converted.
+    cv::_InputArray arg() const
+    {
+        return isScalar ? cv::_InputArray(scalar) : cv::_InputArray(mat);
+    }
+
+    TMat mat;
+    cv::Scalar scalar;
+    bool isScalar = false;
+};
+
+template<typename TMat>
+bool pyopencv_to(PyObject* o, PyArithmOperand<TMat>& operand, const ArgInfo& info)
+{
+    if (info.arithm_op_src && isArithmScalarObject(o))
+    {
+        if (!pyopencv_to_arithm_scalar(o, operand.scalar, info))
+            return false;
+        operand.isScalar = true;
+        return true;
+    }
+    return pyopencv_to(o, operand.mat, info);
+}
+
 // --- Ptr
 template<typename T>
 struct PyOpenCV_Converter< cv::Ptr<T> >
