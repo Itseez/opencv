@@ -1593,6 +1593,108 @@ TEST(Core_Mat, zeros)
   cv::Mat1f mat = cv::Mat1f::zeros(3, dims);
 }
 
+template<typename T>
+void testInt64Construction()
+{
+    const T low = std::numeric_limits<T>::min();
+    const T high = std::numeric_limits<T>::max();
+    const T large = T(1) << 40;
+    const cv::Vec<T, 4> vec(low, T(0), large, high);
+    const cv::Mat_<T> fromVec(vec);
+    ASSERT_EQ(4, fromVec.rows);
+    ASSERT_EQ(1, fromVec.cols);
+    ASSERT_EQ(cv::traits::Type<T>::value, fromVec.type());
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(vec[i], fromVec(i));
+
+    const cv::Matx<T, 2, 2> matx(low, T(0), large, high);
+    const cv::Mat_<T> fromMatx(matx);
+    ASSERT_EQ(2, fromMatx.rows);
+    ASSERT_EQ(2, fromMatx.cols);
+    ASSERT_EQ(cv::traits::Type<T>::value, fromMatx.type());
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 2; ++x)
+            EXPECT_EQ(matx(y, x), fromMatx(y, x));
+
+    const cv::Point_<T> point(low, large);
+    const cv::Mat_<T> fromPoint(point);
+    ASSERT_EQ(2, fromPoint.rows);
+    ASSERT_EQ(1, fromPoint.cols);
+    EXPECT_EQ(point.x, fromPoint(0));
+    EXPECT_EQ(point.y, fromPoint(1));
+
+    const cv::Point3_<T> point3(low, large, high);
+    const cv::Mat_<T> fromPoint3(point3);
+    ASSERT_EQ(3, fromPoint3.rows);
+    ASSERT_EQ(1, fromPoint3.cols);
+    EXPECT_EQ(point3.x, fromPoint3(0));
+    EXPECT_EQ(point3.y, fromPoint3(1));
+    EXPECT_EQ(point3.z, fromPoint3(2));
+
+    const cv::Vec<T, 4> toVec = fromVec;
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(vec[i], toVec[i]);
+
+    const cv::Matx<T, 2, 2> toMatx = fromMatx;
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 2; ++x)
+            EXPECT_EQ(matx(y, x), toMatx(y, x));
+
+    cv::Mat_<T> filled(2, 2, large);
+    ASSERT_EQ(2, filled.rows);
+    ASSERT_EQ(2, filled.cols);
+    ASSERT_EQ(cv::traits::Type<T>::value, filled.type());
+    for (const T value : filled)
+        EXPECT_EQ(large, value);
+
+    const T replacement = large + 1;
+    filled = replacement;
+    for (const T value : filled)
+        EXPECT_EQ(replacement, value);
+}
+
+TEST(Core_Mat, int64Construction)
+{
+    testInt64Construction<int64_t>();
+}
+
+TEST(Core_Mat, uint64Construction)
+{
+    testInt64Construction<uint64_t>();
+}
+
+TEST(Core_Matx, normInt64)
+{
+    const int64_t large = (int64_t(1) << 32) + 3;
+    const cv::Matx<int64_t, 1, 2> signedValues(-large, 5);
+    const cv::Matx<uint64_t, 1, 2> unsignedValues(static_cast<uint64_t>(large), 5);
+    EXPECT_EQ(static_cast<double>(large), cv::norm(signedValues, cv::NORM_INF));
+    EXPECT_EQ(static_cast<double>(large), cv::norm(unsignedValues, cv::NORM_INF));
+    EXPECT_EQ(static_cast<double>(large + 5), cv::norm(signedValues, cv::NORM_L1));
+    EXPECT_EQ(static_cast<double>(large + 5), cv::norm(unsignedValues, cv::NORM_L1));
+}
+
+TEST(Core_Matx, normInt64AccumulatorRange)
+{
+    const int64_t large = int64_t(1) << 40;
+    const double magnitude = static_cast<double>(large);
+    const cv::Matx<int64_t, 1, 1> signedValue(-large);
+    const cv::Matx<uint64_t, 1, 1> unsignedValue(static_cast<uint64_t>(large));
+    EXPECT_EQ(magnitude, cv::norm(signedValue, cv::NORM_L2));
+    EXPECT_EQ(magnitude, cv::norm(unsignedValue, cv::NORM_L2));
+    EXPECT_EQ(magnitude * magnitude, cv::norm(signedValue, cv::NORM_L2SQR));
+    EXPECT_EQ(magnitude * magnitude, cv::norm(unsignedValue, cv::NORM_L2SQR));
+
+    const int64_t minValue = std::numeric_limits<int64_t>::min();
+    const uint64_t highBit = uint64_t(1) << 63;
+    const double highMagnitude = static_cast<double>(highBit);
+    const cv::Matx<int64_t, 1, 2> minValues(minValue, minValue);
+    const cv::Matx<uint64_t, 1, 2> highValues(highBit, highBit);
+    EXPECT_EQ(highMagnitude, cv::norm(minValues, cv::NORM_INF));
+    EXPECT_EQ(2 * highMagnitude, cv::norm(minValues, cv::NORM_L1));
+    EXPECT_EQ(2 * highMagnitude, cv::norm(highValues, cv::NORM_L1));
+}
+
 TEST(Core_Matx, fromMat_)
 {
     Mat_<double> a = Mat_<double>({2, 2}, {10, 11, 12, 13});
