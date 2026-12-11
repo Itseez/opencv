@@ -2290,6 +2290,9 @@ when the flag #WARP_INVERSE_MAP is set. Otherwise, the transformation is first i
 with #invertAffineTransform and then put in the formula above instead of M. The function cannot
 operate in-place.
 
+Each channel is interpolated independently, including images with more than four channels.
+CPU CV_16F images support linear, cubic, and Lanczos interpolation with float32 accumulation.
+
 @param src input image.
 @param dst output image that has the size dsize and the same type as src .
 @param M \f$2\times 3\f$ transformation matrix.
@@ -2314,6 +2317,27 @@ CV_EXPORTS_W void warpAffine( InputArray src, OutputArray dst,
                               const Scalar& borderValue = Scalar(),
                               AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
 
+/** @brief Applies an affine transformation with one border value per channel.
+
+The transformation and border modes match #warpAffine. borderValues is used for #BORDER_CONSTANT;
+it is a single-channel row or column vector containing exactly src.channels() values.
+Values are converted to the source depth before interpolation.
+
+@param src Input image.
+@param dst Output image with the same type as src.
+@param M 2-by-3 transformation matrix.
+@param dsize Output image size.
+@param borderValues Vector of constant border values, one per source channel.
+@param flags Interpolation method and optional #WARP_INVERSE_MAP flag.
+@param borderMode Pixel extrapolation method from #BorderTypes.
+@param hint Implementation modification flags from #AlgorithmHint.
+@sa warpAffine, remapWithBorderValues
+*/
+CV_EXPORTS_W void warpAffineWithBorderValues(InputArray src, OutputArray dst, InputArray M, Size dsize,
+                                             InputArray borderValues, int flags = INTER_LINEAR,
+                                             int borderMode = BORDER_CONSTANT,
+                                             AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
+
 /** @example samples/cpp/snippets/warpPerspective_demo.cpp
 An example program shows using cv::getPerspectiveTransform and cv::warpPerspective for image warping
 */
@@ -2327,6 +2351,9 @@ The function warpPerspective transforms the source image using the specified mat
 
 when the flag #WARP_INVERSE_MAP is set. Otherwise, the transformation is first inverted with invert
 and then put in the formula above instead of M. The function cannot operate in-place.
+
+Each channel is interpolated independently, including images with more than four channels.
+CPU CV_16F images support linear, cubic, and Lanczos interpolation with float32 accumulation.
 
 @param src input image.
 @param dst output image that has the size dsize and the same type as src .
@@ -2352,6 +2379,27 @@ CV_EXPORTS_W void warpPerspective( InputArray src, OutputArray dst,
                                    const Scalar& borderValue = Scalar(),
                                    AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
 
+/** @brief Applies a perspective transformation with one border value per channel.
+
+The transformation and border modes match #warpPerspective. borderValues is used for #BORDER_CONSTANT;
+it is a single-channel row or column vector containing exactly src.channels() values.
+Values are converted to the source depth before interpolation.
+
+@param src Input image.
+@param dst Output image with the same type as src.
+@param M 3-by-3 transformation matrix.
+@param dsize Output image size.
+@param borderValues Vector of constant border values, one per source channel.
+@param flags Interpolation method and optional #WARP_INVERSE_MAP flag.
+@param borderMode Pixel extrapolation method from #BorderTypes.
+@param hint Implementation modification flags from #AlgorithmHint.
+@sa warpPerspective, remapWithBorderValues
+*/
+CV_EXPORTS_W void warpPerspectiveWithBorderValues(InputArray src, OutputArray dst, InputArray M, Size dsize,
+                                             InputArray borderValues, int flags = INTER_LINEAR,
+                                             int borderMode = BORDER_CONSTANT,
+                                             AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
+
 /** @brief Applies a generic geometrical transformation to an image.
 
 The function remap transforms the source image using the specified map:
@@ -2373,6 +2421,9 @@ and are typically modest; measure before converting. In the converted case,
 cvFloor(y)) and \f$map_2\f$ contains indices in a table of interpolation coefficients.
 
 This function cannot operate in-place.
+
+Each channel is interpolated independently, including images with more than four channels.
+CPU CV_16F images support linear, cubic, and Lanczos interpolation with float32 accumulation.
 
 @param src Source image.
 @param dst Destination image. It has the same size as map1 and the same type as src .
@@ -2399,6 +2450,27 @@ CV_EXPORTS_W void remap( InputArray src, OutputArray dst,
                          int interpolation, int borderMode = BORDER_CONSTANT,
                          const Scalar& borderValue = Scalar(),
                          AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
+
+/** @brief Remaps an image with one border value per channel.
+
+The interpolation, map layouts, and border modes match #remap. borderValues is used for #BORDER_CONSTANT;
+it is a single-channel row or column vector containing exactly src.channels() values.
+Values are converted to the source depth before interpolation.
+
+@param src Input image.
+@param dst Output image with the same type as src and the same size as map1.
+@param map1 First coordinate map, as in #remap.
+@param map2 Second coordinate map, as in #remap.
+@param interpolation Interpolation method, optionally combined with #WARP_RELATIVE_MAP.
+@param borderValues Vector of constant border values, one per source channel.
+@param borderMode Pixel extrapolation method from #BorderTypes.
+@param hint Implementation modification flags from #AlgorithmHint.
+@sa remap, warpAffineWithBorderValues, warpPerspectiveWithBorderValues
+*/
+CV_EXPORTS_W void remapWithBorderValues(InputArray src, OutputArray dst, InputArray map1, InputArray map2,
+                                       int interpolation, InputArray borderValues,
+                                       int borderMode = BORDER_CONSTANT,
+                                       AlgorithmHint hint = cv::ALGO_HINT_DEFAULT);
 
 /** @brief Converts image transformation maps from one representation to another.
 
