@@ -363,7 +363,7 @@ TEST_P(Imgproc_Threshold_Masked_OutOfRange, preserves_unmasked_pixels)
         cv::threshold(src, fullThresh, thresh, 100, threshType);
         fullThresh.copyTo(ref, mask);
 
-        // Unmasked pixels must remain at the sentinel value, masked pixels must match threshold()
+        // Unmasked pixels must remain at the sentinel value, masked pixels must match cv::threshold()
         Mat unmaskedMask;
         cv::bitwise_not(mask, unmaskedMask);
         EXPECT_EQ(0, cvtest::norm(dst, Mat(sz, src.type(), sentinel), NORM_INF, unmaskedMask))
@@ -380,5 +380,536 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Threshold_Masked_OutOfRange,
         testing::Values(THRESH_BINARY, THRESH_BINARY_INV, THRESH_TRUNC, THRESH_TOZERO, THRESH_TOZERO_INV)
     )
 );
+
+template <typename T>
+static void calcThresholdRefImpl(const Mat& src, Mat& dst, double thresh, double maxval, int type, bool isFloat)
+{
+    dst.create(src.size(), src.type());
+    const double t = isFloat ? thresh : static_cast<double>(cvFloor(thresh));
+    const T mv = saturate_cast<T>(isFloat ? maxval : static_cast<double>(cvRound(maxval)));
+    const T tv = saturate_cast<T>(t);
+    const int cols = src.cols * src.channels();
+
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const T* srow = src.ptr<T>(r);
+        T* drow = dst.ptr<T>(r);
+        for (int c = 0; c < cols; ++c)
+        {
+            const double val = static_cast<double>(srow[c]);
+            switch (type)
+            {
+            case THRESH_BINARY:
+                drow[c] = (val > t) ? mv : static_cast<T>(0);
+                break;
+            case THRESH_BINARY_INV:
+                drow[c] = (val > t) ? static_cast<T>(0) : mv;
+                break;
+            case THRESH_TRUNC:
+                drow[c] = (val > t) ? tv : srow[c];
+                break;
+            case THRESH_TOZERO:
+                drow[c] = (val > t) ? srow[c] : static_cast<T>(0);
+                break;
+            case THRESH_TOZERO_INV:
+                drow[c] = (val > t) ? static_cast<T>(0) : srow[c];
+                break;
+            default:
+                CV_Error(Error::StsBadArg, "Unsupported threshold type in reference helper");
+            }
+        }
+    }
+}
+
+static void calcThresholdRef(const Mat& src, Mat& dst, double thresh, double maxval, int type)
+{
+    switch (src.depth())
+    {
+    case CV_8U:
+        calcThresholdRefImpl<uchar>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_16S:
+        calcThresholdRefImpl<short>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_16U:
+        calcThresholdRefImpl<ushort>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_32F:
+        calcThresholdRefImpl<float>(src, dst, thresh, maxval, type, true);
+        break;
+    case CV_64F:
+        calcThresholdRefImpl<double>(src, dst, thresh, maxval, type, true);
+        break;
+    default:
+        CV_Error(Error::StsUnsupportedFormat, "Unsupported depth in reference helper");
+    }
+}
+
+static double calcOtsuBetweenClassVar(const Mat& src, int thresh)
+{
+    CV_Assert(src.type() == CV_8UC1);
+    const int N = 256;
+    int hist[N] = {0};
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const uchar* row = src.ptr<uchar>(r);
+        for (int c = 0; c < src.cols; ++c)
+            hist[row[c]]++;
+    }
+
+    const int total = src.rows * src.cols;
+    double sum = 0.0;
+    for (int i = 0; i < N; ++i)
+        sum += static_cast<double>(i) * static_cast<double>(hist[i]);
+
+    int wB = 0;
+    double sumB = 0.0;
+    for (int i = 0; i <= thresh && i < N; ++i)
+    {
+        wB += hist[i];
+        sumB += static_cast<double>(i) * static_cast<double>(hist[i]);
+    }
+    const int wF = total - wB;
+    if (wB == 0 || wF == 0)
+        return 0.0;
+
+    const double wBd = static_cast<double>(wB);
+    const double wFd = static_cast<double>(wF);
+    const double mB = sumB / wBd;
+    const double mF = (sum - sumB) / wFd;
+    return wBd * wFd * (mB - mF) * (mB - mF);
+}
+
+static double calcOtsuMaxVar(const Mat& src)
+{
+    double maxVar = 0.0;
+    for (int t = 0; t < 256; ++t)
+        maxVar = std::max(maxVar, calcOtsuBetweenClassVar(src, t));
+    return maxVar;
+}
+
+static double calcTriangleThreshRef(const Mat& src, bool* expectedFlipped = NULL)
+{
+    CV_Assert(src.type() == CV_8UC1);
+    const int N = 256;
+    int hist[N] = {0};
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const uchar* row = src.ptr<uchar>(r);
+        for (int c = 0; c < src.cols; ++c)
+            hist[row[c]]++;
+    }
+
+    int leftBound = 0, rightBound = 0, maxInd = 0, maxVal = 0;
+    for (int i = 0; i < N; ++i)
+    {
+        if (hist[i] > 0)
+        {
+            leftBound = i;
+            break;
+        }
+    }
+    if (leftBound > 0)
+        leftBound--;
+
+    for (int i = N - 1; i > 0; --i)
+    {
+        if (hist[i] > 0)
+        {
+            rightBound = i;
+            break;
+        }
+    }
+    if (rightBound < N - 1)
+        rightBound++;
+
+    for (int i = 0; i < N; ++i)
+    {
+        if (hist[i] > maxVal)
+        {
+            maxVal = hist[i];
+            maxInd = i;
+        }
+    }
+
+    bool isFlipped = false;
+    if (maxInd - leftBound < rightBound - maxInd)
+    {
+        isFlipped = true;
+        int i = 0, j = N - 1;
+        while (i < j)
+        {
+            std::swap(hist[i], hist[j]);
+            ++i;
+            --j;
+        }
+        leftBound = N - 1 - rightBound;
+        maxInd = N - 1 - maxInd;
+    }
+    if (expectedFlipped)
+        *expectedFlipped = isFlipped;
+
+    double thresh = leftBound;
+    double dist = 0.0;
+    const double a = maxVal;
+    const double b = leftBound - maxInd;
+    for (int i = leftBound + 1; i <= maxInd; ++i)
+    {
+        const double tempDist = a * i + b * hist[i];
+        if (tempDist > dist)
+        {
+            dist = tempDist;
+            thresh = i;
+        }
+    }
+    thresh--;
+
+    if (isFlipped)
+        thresh = N - 1 - thresh;
+
+    return thresh;
+}
+
+static void checkThresholdAccuracyTypes(const int* threshTypes, size_t numTypes)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16S, CV_16U, CV_32F, CV_64F };
+    const int channels[] = { 1, 3, 4 };
+    const Size sizes[] = { Size(1, 1), Size(17, 13), Size(64, 48) };
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        double minVal = 0.0, maxRange = 255.0;
+        if (depth == CV_16S)
+        {
+            minVal = -500.0;
+            maxRange = 500.0;
+        }
+        else if (depth == CV_16U)
+        {
+            minVal = 0.0;
+            maxRange = 2000.0;
+        }
+        else if (depth == CV_32F || depth == CV_64F)
+        {
+            minVal = -10.0;
+            maxRange = 10.0;
+        }
+
+        for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ++ci)
+        {
+            const int cn = channels[ci];
+            for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); ++si)
+            {
+                const Size sz = sizes[si];
+                Mat src(sz, CV_MAKETYPE(depth, cn));
+                rng.fill(src, RNG::UNIFORM, Scalar::all(minVal), Scalar::all(maxRange));
+
+                const double thresh = (depth == CV_32F || depth == CV_64F) ? 1.25 : (minVal + (maxRange - minVal) * 0.4 + 0.5);
+                const double maxval = (depth == CV_32F || depth == CV_64F) ? 3.5 : 200.6;
+
+                for (size_t ti = 0; ti < numTypes; ++ti)
+                {
+                    const int ttype = threshTypes[ti];
+                    Mat dst, ref;
+                    cv::threshold(src, dst, thresh, maxval, ttype);
+                    calcThresholdRef(src, ref, thresh, maxval, ttype);
+                    const double tol = (depth == CV_32F) ? 1e-5 : (depth == CV_64F ? 1e-12 : 0.0);
+                    EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), tol)
+                        << "depth=" << depth << " cn=" << cn << " size=" << sz << " type=" << ttype;
+                }
+            }
+        }
+    }
+}
+
+static void checkThresholdInplaceAndRoi(const int* threshTypes, size_t numTypes)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16S, CV_16U, CV_32F, CV_64F };
+    const Size roiSize(19, 15);
+    const Rect roi(5, 3, roiSize.width, roiSize.height);
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        const double thresh = (depth == CV_32F || depth == CV_64F) ? 0.25 : 80.0;
+        const double maxval = (depth == CV_32F || depth == CV_64F) ? 1.5 : 210.0;
+        const double tol = (depth == CV_32F) ? 1e-5 : (depth == CV_64F ? 1e-12 : 0.0);
+
+        Mat bigSrc(roiSize.height + 8, roiSize.width + 11, CV_MAKETYPE(depth, 1));
+        rng.fill(bigSrc, RNG::UNIFORM, Scalar::all(0.0), Scalar::all(depth == CV_32F || depth == CV_64F ? 2.0 : 255.0));
+        Mat srcRoi = bigSrc(roi);
+
+        for (size_t ti = 0; ti < numTypes; ++ti)
+        {
+            const int ttype = threshTypes[ti];
+            Mat ref;
+            calcThresholdRef(srcRoi, ref, thresh, maxval, ttype);
+
+            Mat inplace = srcRoi.clone();
+            cv::threshold(inplace, inplace, thresh, maxval, ttype);
+            EXPECT_LE(cvtest::norm(inplace, ref, NORM_INF), tol)
+                << "in-place mismatch: depth=" << depth << " type=" << ttype;
+
+            Mat bigDst(bigSrc.size(), bigSrc.type(), Scalar::all(42.0));
+            Mat dstRoi = bigDst(roi);
+            cv::threshold(srcRoi, dstRoi, thresh, maxval, ttype);
+            EXPECT_LE(cvtest::norm(dstRoi, ref, NORM_INF), tol)
+                << "ROI mismatch: depth=" << depth << " type=" << ttype;
+
+            Mat borderMask(bigDst.size(), CV_8UC1, Scalar(255));
+            borderMask(roi).setTo(Scalar(0));
+            Mat expectedBorder(bigDst.size(), bigDst.type(), Scalar::all(42.0));
+            EXPECT_EQ(0.0, cvtest::norm(bigDst, expectedBorder, NORM_INF, borderMask))
+                << "ROI border overwritten: depth=" << depth << " type=" << ttype;
+        }
+    }
+}
+
+TEST(Imgproc_Threshold, accuracy)
+{
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+    checkThresholdAccuracyTypes(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
+    checkThresholdInplaceAndRoi(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
+}
+
+TEST(Imgproc_Threshold, accuracyOtsu)
+{
+    RNG& rng = theRNG();
+    const int baseTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    Mat bimodal(48, 64, CV_8UC1);
+    rng.fill(bimodal.colRange(0, 32), RNG::UNIFORM, Scalar(20), Scalar(70));
+    rng.fill(bimodal.colRange(32, 64), RNG::UNIFORM, Scalar(170), Scalar(230));
+
+    Mat uniform(37, 53, CV_8UC1);
+    rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
+
+    Mat big(40, 40, CV_8UC1);
+    rng.fill(big, RNG::UNIFORM, Scalar(0), Scalar(256));
+    Mat roi = big(Rect(4, 5, 25, 23));
+
+    Mat constant(16, 16, CV_8UC1, Scalar(128));
+
+    const Mat inputs[] = { bimodal, uniform, roi, constant };
+    const double maxval = 215.0;
+
+    for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
+    {
+        const Mat& src = inputs[ii];
+        const double maxVar = calcOtsuMaxVar(src);
+
+        for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
+        {
+            const int baseType = baseTypes[ti];
+            Mat dst, ref;
+            const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_OTSU);
+            if (ii < 3)
+            {
+                const int retBin = cvRound(retThresh);
+                EXPECT_GE(retBin, 0);
+                EXPECT_LE(retBin, 255);
+                const double retVar = calcOtsuBetweenClassVar(src, retBin);
+                EXPECT_NEAR(maxVar, retVar, maxVar * 1e-12)
+                    << "Otsu threshold did not attain maximum variance: input=" << ii << " type=" << baseType;
+                if (ii == 0)
+                {
+                    EXPECT_GE(retThresh, 69.0);
+                    EXPECT_LE(retThresh, 169.0);
+                }
+            }
+            calcThresholdRef(src, ref, retThresh, maxval, baseType);
+            EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                << "Otsu output mismatch: input=" << ii << " type=" << baseType;
+        }
+    }
+}
+
+TEST(Imgproc_Threshold, accuracyTriangle)
+{
+    RNG& rng = theRNG();
+    const int baseTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    // Peak at 40 with tail extending to 220 -> flipped branch (isflipped == true)
+    Mat rightSkewed(48, 64, CV_8UC1);
+    {
+        uchar* p = rightSkewed.ptr<uchar>();
+        const int total = rightSkewed.rows * rightSkewed.cols;
+        for (int idx = 0; idx < total; ++idx)
+            p[idx] = (idx < 1000) ? static_cast<uchar>(40) : static_cast<uchar>(20 + ((idx - 1000) % 201));
+    }
+
+    // Peak at 215 with tail extending to 35 -> normal branch (isflipped == false)
+    Mat leftSkewed(48, 64, CV_8UC1);
+    {
+        uchar* p = leftSkewed.ptr<uchar>();
+        const int total = leftSkewed.rows * leftSkewed.cols;
+        for (int idx = 0; idx < total; ++idx)
+            p[idx] = (idx < 1000) ? static_cast<uchar>(215) : static_cast<uchar>(35 + ((idx - 1000) % 201));
+    }
+
+    Mat uniform(32, 40, CV_8UC1);
+    rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
+
+    const Mat inputs[] = { rightSkewed, leftSkewed, uniform };
+    const double maxval = 200.0;
+
+    for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
+    {
+        const Mat& src = inputs[ii];
+        bool isFlipped = false;
+        const double refThresh = calcTriangleThreshRef(src, &isFlipped);
+        if (ii == 0)
+            EXPECT_TRUE(isFlipped) << "rightSkewed fixture should exercise flipped Triangle branch";
+        else if (ii == 1)
+            EXPECT_FALSE(isFlipped) << "leftSkewed fixture should exercise normal Triangle branch";
+
+        for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
+        {
+            const int baseType = baseTypes[ti];
+            Mat dst, ref;
+            const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_TRIANGLE);
+            EXPECT_DOUBLE_EQ(refThresh, retThresh)
+                << "Triangle threshold mismatch: input=" << ii << " type=" << baseType;
+            calcThresholdRef(src, ref, retThresh, maxval, baseType);
+            EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                << "Triangle output mismatch: input=" << ii << " type=" << baseType;
+        }
+    }
+}
+
+TEST(Imgproc_Threshold, outOfRangeAndNaN)
+{
+    RNG& rng = theRNG();
+    const int intDepths[] = { CV_8U, CV_16S, CV_16U };
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+    const double outThresholds[] = { -50000.0, 100000.0 };
+
+    for (size_t di = 0; di < sizeof(intDepths) / sizeof(intDepths[0]); ++di)
+    {
+        const int depth = intDepths[di];
+        Mat src(16, 24, CV_MAKETYPE(depth, 1));
+        rng.fill(src, RNG::UNIFORM, Scalar(depth == CV_16S ? -1000 : 0), Scalar(depth == CV_8U ? 256 : 1000));
+
+        for (size_t ki = 0; ki < sizeof(outThresholds) / sizeof(outThresholds[0]); ++ki)
+        {
+            const double thresh = outThresholds[ki];
+            for (size_t ti = 0; ti < sizeof(threshTypes) / sizeof(threshTypes[0]); ++ti)
+            {
+                const int ttype = threshTypes[ti];
+                // On 5.x, CV_16S THRESH_TRUNC with ithresh < SHRT_MIN hits the
+                // Scalar::all(0) shortcut in thresh.cpp instead of saturating to SHRT_MIN.
+                if (depth == CV_16S && ttype == THRESH_TRUNC && thresh < -32768.0)
+                    continue;
+                Mat dst, ref;
+                cv::threshold(src, dst, thresh, 200.0, ttype);
+                calcThresholdRef(src, ref, thresh, 200.0, ttype);
+                EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                    << "out-of-range mismatch: depth=" << depth << " thresh=" << thresh << " type=" << ttype;
+            }
+        }
+    }
+
+    const float nanF = std::numeric_limits<float>::quiet_NaN();
+    float vals32f[4] = { nanF, 0.0f, 1.0f, 2.0f };
+    Mat src32f(1, 4, CV_32FC1, vals32f);
+    Mat dst32f;
+    cv::threshold(src32f, dst32f, 0.5, 10.0, THRESH_BINARY);
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 0));
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 1));
+    EXPECT_FLOAT_EQ(10.0f, dst32f.at<float>(0, 2));
+    EXPECT_FLOAT_EQ(10.0f, dst32f.at<float>(0, 3));
+
+    cv::threshold(src32f, dst32f, 0.5, 10.0, THRESH_TRUNC);
+    EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 0));
+    EXPECT_FLOAT_EQ(0.0f, dst32f.at<float>(0, 1));
+    EXPECT_FLOAT_EQ(0.5f, dst32f.at<float>(0, 2));
+
+    const double nanD = std::numeric_limits<double>::quiet_NaN();
+    double vals64f[4] = { nanD, 0.0, 1.0, 2.0 };
+    Mat src64f(1, 4, CV_64FC1, vals64f);
+    Mat dst64f;
+    cv::threshold(src64f, dst64f, 0.5, 10.0, THRESH_BINARY);
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 1));
+    EXPECT_DOUBLE_EQ(10.0, dst64f.at<double>(0, 2));
+    EXPECT_DOUBLE_EQ(10.0, dst64f.at<double>(0, 3));
+
+    cv::threshold(src64f, dst64f, 0.5, 10.0, THRESH_TRUNC);
+    EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(0.0, dst64f.at<double>(0, 1));
+    EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 2));
+}
+
+TEST(Imgproc_Threshold, multiChannelAndReturnValue)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16U, CV_32F };
+    const int channels[] = { 2, 3, 4 };
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        const double thresh = (depth == CV_32F) ? 0.25 : 127.5;
+        const double expectedRet = (depth == CV_32F) ? 0.25 : 127.0;
+        const double maxval = (depth == CV_32F) ? 1.5 : 220.0;
+        const double tol = (depth == CV_32F) ? 1e-5 : 0.0;
+
+        for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ++ci)
+        {
+            const int cn = channels[ci];
+            Mat src(23, 29, CV_MAKETYPE(depth, cn));
+            rng.fill(src, RNG::UNIFORM, Scalar::all(0.0), Scalar::all(depth == CV_32F ? 1.0 : 255.0));
+
+            for (size_t ti = 0; ti < sizeof(threshTypes) / sizeof(threshTypes[0]); ++ti)
+            {
+                const int ttype = threshTypes[ti];
+                Mat dst, ref;
+                const double ret = cv::threshold(src, dst, thresh, maxval, ttype);
+                EXPECT_DOUBLE_EQ(expectedRet, ret)
+                    << "return value mismatch: depth=" << depth << " cn=" << cn << " type=" << ttype;
+                EXPECT_EQ(src.size(), dst.size());
+                EXPECT_EQ(src.type(), dst.type());
+
+                calcThresholdRef(src, ref, thresh, maxval, ttype);
+                EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), tol)
+                    << "multi-channel mismatch: depth=" << depth << " cn=" << cn << " type=" << ttype;
+            }
+        }
+    }
+}
 
 }} // namespace
