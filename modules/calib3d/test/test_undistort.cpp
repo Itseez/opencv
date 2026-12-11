@@ -2025,4 +2025,69 @@ TEST(Calib3d_initInverseRectificationMap, regression_20165)
     EXPECT_LE(cvtest::norm(dst, mapxy, NORM_INF), 2e-1);
 }
 
+TEST(Calib3d_getOptimalNewCameraMatrix, regression_27374)
+{
+    Size2f size(512, 512);
+    Matx33f cameraMatrix(
+        size.width / 2, 0, size.width / 2,
+        0, size.height / 2, size.height / 2,
+        0, 0, 1
+    );
+
+    // Case 1: Pincushion distortion (k1 only)
+    cv::Mat distCoeffs = (cv::Mat_<double>(1, 4) << 0.1, 0, 0, 0);
+
+    // Innermost pixels of ROI after undistortion are corners
+    std::vector<cv::Point2f> points = {
+        {0, 0}, {0, size.height}, {size.width, size.height}, {size.width, 0}
+    };
+
+    // getOptimalNewCameraMatrix() with alpha=0 should keep innermost pixels at roughly same position
+    std::vector<cv::Point2f> undistorted;
+    cv::Rect roi;
+    double alpha = 0;
+    cv::Mat newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                            false, false);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+
+    // Case 2: Barrel distortion, corner fails
+    distCoeffs = (cv::Mat_<double>(1, 4) << -0.1, 0, 0, 0);
+
+    // Innermost pixels of ROI after undistortion are along center lines
+    points = {
+        {0, size.height / 2},
+        {size.width, size.height / 2},
+        {size.width / 2, 0},
+        {size.width / 2, size.height}
+    };
+
+    // getOptimalNewCameraMatrix() with alpha=0 should keep innermost pixels at roughly same position
+    // this is achieved only if corner pixels are ignored
+    alpha = 0;
+    newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                    false, true);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+
+    // Case 3: Barrel distortion, corner succeeds
+    distCoeffs = (cv::Mat_<double>(1, 4) << -0.05, 0, 0, 0);
+
+    // Outermost pixels of ROI after undistortion are corners
+    points = {
+        {0, 0}, {0, size.height - 1}, {size.width - 1, size.height - 1}, {size.width - 1, 0}
+    };
+
+    // getOptimalNewCameraMatrix() with alpha=1 should keep outermost pixels at roughly same position
+    alpha = 1;
+    newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                    false, false);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+    newCameraMatrix = cv::getOptimalNewCameraMatrix(cameraMatrix, distCoeffs, size, alpha, size, &roi,
+                                                    false, true);
+    cv::undistortPoints(points, undistorted, cameraMatrix, distCoeffs, cv::noArray(), newCameraMatrix);
+    EXPECT_LE(cvtest::norm(points, undistorted, NORM_INF), 1);
+}
+
 }} // namespace
