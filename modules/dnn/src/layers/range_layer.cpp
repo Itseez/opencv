@@ -43,7 +43,7 @@ static int rangeSize(int64_t start, int64_t limit, int64_t delta)
         if (start <= limit)
             return 0;
         diff = static_cast<uint64_t>(start) - static_cast<uint64_t>(limit);
-        step = static_cast<uint64_t>(-(delta + 1)) + 1;
+        step = uint64_t(0) - static_cast<uint64_t>(delta);
     }
     uint64_t count = (diff - 1) / step + 1;
     CV_CheckTrue(count <= static_cast<uint64_t>(std::numeric_limits<int>::max()),
@@ -51,14 +51,12 @@ static int rangeSize(int64_t start, int64_t limit, int64_t delta)
     return static_cast<int>(count);
 }
 
-template <typename _Tp>
-static inline _Tp rangeStep(_Tp start, int i, _Tp delta)
+static inline double rangeStep(double start, int i, double delta)
 {
     return start + i * delta;
 }
 
-template <>
-inline int64_t rangeStep<int64_t>(int64_t start, int i, int64_t delta)
+static inline int64_t rangeStep(int64_t start, int i, int64_t delta)
 {
     return static_cast<int64_t>(static_cast<uint64_t>(start) +
                                 static_cast<uint64_t>(i) * static_cast<uint64_t>(delta));
