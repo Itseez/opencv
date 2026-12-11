@@ -33,7 +33,8 @@ echo "Cloning OpenCV Android SDK ... Done!"
 
 # drop cmake bin name and "bin" folder from path
 echo "ndk.dir=${ANDROID_NDK}" > "aar-build/samples/local.properties"
-echo "cmake.dir=$(dirname $(dirname $(which cmake)))" >> "aar-build/samples/local.properties"
+cmake_bin="$(command -v cmake)" || { echo "CMake not found in PATH" >&2; exit 1; }
+echo "cmake.dir=$(dirname "$(dirname "$cmake_bin")")" >> "aar-build/samples/local.properties"
 
 echo "Run gradle ..."
 (cd "aar-build/samples"; ./gradlew ${OPENCV_GRADLE_VERBOSE_OPTIONS} opencv:publishReleasePublicationToMyrepoRepository)

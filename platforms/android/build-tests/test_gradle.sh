@@ -33,7 +33,8 @@ echo "Cloning OpenCV Android SDK ... Done!"
 
 # drop cmake bin name and "bin" folder from path
 echo "ndk.dir=${ANDROID_NDK}" > "test-gradle/samples/local.properties"
-echo "cmake.dir=$(dirname $(dirname $(which cmake)))" >> "test-gradle/samples/local.properties"
+cmake_bin="$(command -v cmake)" || { echo "CMake not found in PATH" >&2; exit 1; }
+echo "cmake.dir=$(dirname "$(dirname "$cmake_bin")")" >> "test-gradle/samples/local.properties"
 
 echo "Run gradle ..."
 (cd "test-gradle/samples"; ./gradlew ${OPENCV_GRADLE_VERBOSE_OPTIONS} assemble)
