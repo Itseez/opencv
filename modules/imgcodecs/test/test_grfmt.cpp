@@ -584,6 +584,119 @@ TEST(Imgcodecs_Pam, read_write_without_tupltype)
     }
 }
 
+// PAM stores 3 and 4 channel samples as RGB(A). imread must return OpenCV's
+// BGR(A) order (RGB with IMREAD_COLOR_RGB) and imwrite must store RGB(A).
+static std::vector<uchar> makePamBuffer(int depth, int maxval, const char* tupltype,
+                                        const std::vector<uchar>& pixel)
+{
+    std::string header = cv::format("P7\nWIDTH 1\nHEIGHT 1\nDEPTH %d\nMAXVAL %d\n", depth, maxval);
+    if (tupltype)
+        header += cv::format("TUPLTYPE %s\n", tupltype);
+    header += "ENDHDR\n";
+    std::vector<uchar> buf(header.begin(), header.end());
+    buf.insert(buf.end(), pixel.begin(), pixel.end());
+    return buf;
+}
+
+TEST(Imgcodecs_Pam, decode_rgb_channel_order)
+{
+    // red = 10, green = 20, blue = 30
+    const std::vector<uchar> rgb = makePamBuffer(3, 255, "RGB", {10, 20, 30});
+    for (int flags : {IMREAD_COLOR, IMREAD_UNCHANGED})
+    {
+        Mat m = imdecode(rgb, flags);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_8UC3, m.type());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0)) << "flags=" << flags;
+    }
+    {
+        Mat m = imdecode(rgb, IMREAD_COLOR_RGB);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(10, 20, 30), m.at<Vec3b>(0, 0));
+    }
+
+    const std::vector<uchar> rgba = makePamBuffer(4, 255, "RGB_ALPHA", {10, 20, 30, 40});
+    {
+        Mat m = imdecode(rgba, IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_8UC4, m.type());
+        EXPECT_EQ(Vec4b(30, 20, 10, 40), m.at<Vec4b>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgba, IMREAD_COLOR);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgba, IMREAD_COLOR_RGB);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(10, 20, 30), m.at<Vec3b>(0, 0));
+    }
+
+    // 16-bit samples are big endian: red = 0x0100, green = 0x0200, blue = 0x0300
+    const std::vector<uchar> rgb16 = makePamBuffer(3, 65535, "RGB", {1, 0, 2, 0, 3, 0});
+    {
+        Mat m = imdecode(rgb16, IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        ASSERT_EQ(CV_16UC3, m.type());
+        EXPECT_EQ(Vec3w(768, 512, 256), m.at<Vec3w>(0, 0));
+    }
+    {
+        Mat m = imdecode(rgb16, IMREAD_COLOR);  // 16 bit -> 8 bit
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(3, 2, 1), m.at<Vec3b>(0, 0));
+    }
+}
+
+// Files without a TUPLTYPE line were written by older OpenCV versions, which
+// stored the samples in BGR(A) order. They keep being read as before.
+TEST(Imgcodecs_Pam, decode_without_tupltype_keeps_stored_order)
+{
+    {
+        Mat m = imdecode(makePamBuffer(4, 255, NULL, {30, 20, 10, 40}), IMREAD_UNCHANGED);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec4b(30, 20, 10, 40), m.at<Vec4b>(0, 0));
+    }
+    {
+        Mat m = imdecode(makePamBuffer(3, 255, NULL, {30, 20, 10}), IMREAD_COLOR);
+        ASSERT_FALSE(m.empty());
+        EXPECT_EQ(Vec3b(30, 20, 10), m.at<Vec3b>(0, 0));
+    }
+}
+
+TEST(Imgcodecs_Pam, encode_rgb_channel_order)
+{
+    const std::string endhdr = "ENDHDR\n";
+    struct Case { Mat img; std::vector<uchar> payload; const char* tupltype; };
+    std::vector<Case> cases;
+    cases.push_back({Mat(1, 1, CV_8UC3, Scalar(30, 20, 10)), {10, 20, 30}, "TUPLTYPE RGB\n"});
+    cases.push_back({Mat(1, 1, CV_8UC4, Scalar(30, 20, 10, 40)), {10, 20, 30, 40}, "TUPLTYPE RGB_ALPHA\n"});
+    cases.push_back({Mat(1, 1, CV_16UC3, Scalar(768, 512, 256)), {1, 0, 2, 0, 3, 0}, "TUPLTYPE RGB\n"});
+    for (const Case& c : cases)
+    {
+        std::vector<uchar> buf;
+        ASSERT_TRUE(imencode(".pam", c.img, buf)) << typeToString(c.img.type());
+        const std::string s(buf.begin(), buf.end());
+        const size_t pos = s.find(endhdr);
+        ASSERT_NE(std::string::npos, pos);
+        EXPECT_NE(std::string::npos, s.find(c.tupltype)) << typeToString(c.img.type());
+        const std::vector<uchar> payload(buf.begin() + pos + endhdr.size(), buf.end());
+        EXPECT_EQ(c.payload, payload) << typeToString(c.img.type());
+
+        Mat decoded = imdecode(buf, IMREAD_UNCHANGED);
+        ASSERT_FALSE(decoded.empty());
+        EXPECT_EQ(c.img.type(), decoded.type());
+        EXPECT_EQ(0, cvtest::norm(c.img, decoded, NORM_INF)) << typeToString(c.img.type());
+    }
+
+    // single channel images are not affected
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".pam", Mat(1, 1, CV_8UC1, Scalar(7)), buf));
+    const std::string s(buf.begin(), buf.end());
+    EXPECT_EQ(std::string::npos, s.find("TUPLTYPE"));
+    EXPECT_EQ(7, buf.back());
+}
+
 // Regression test: a 2-channel (GRAYSCALE_ALPHA) PAM decoded as single channel
 // used to overflow the output row in basic_conversion() (3 bytes written per
 // source pixel into a 1-channel row). Verify it decodes safely and correctly.

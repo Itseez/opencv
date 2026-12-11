@@ -241,6 +241,30 @@ basic_conversion (void *src, const struct channel_layout *layout, int src_sample
 }
 
 
+/*
+ * Swaps the first and the third sample of every pixel of a row with 3 or 4
+ * channels in place: RGB(A) <-> BGR(A).
+ */
+static void swap_red_blue_row(uchar* row, int width, int channels, int depth)
+{
+    const Size size(width, 1);
+    if (channels == 3)
+    {
+        if (depth == CV_16U)
+            icvCvt_RGB2BGR_16u_C3R((ushort*)row, 0, (ushort*)row, 0, size);
+        else
+            icvCvt_RGB2BGR_8u_C3R(row, 0, row, 0, size);
+    }
+    else
+    {
+        if (depth == CV_16U)
+            icvCvt_RGBA2BGRA_16u_C4R((ushort*)row, 0, (ushort*)row, 0, size);
+        else
+            icvCvt_RGBA2BGRA_8u_C4R(row, 0, row, 0, size);
+    }
+}
+
+
 static
 bool ReadPAMHeaderLine(
         cv::RLByteStream& strm,
@@ -362,6 +386,7 @@ PAMDecoder::PAMDecoder()
     m_offset = -1;
     m_buf_supported = true;
     bit_mode = false;
+    rgb_order = false;
     selected_fmt = IMWRITE_PAM_FORMAT_NULL;
     m_maxval = 0;
     m_channels = 0;
@@ -469,6 +494,8 @@ bool PAMDecoder::readHeader()
                         if (0 == strncmp(formats[i].name, value, MAX_PAM_HEADER_VALUE_LENGTH+1))
                         {
                             selected_fmt = formats[i].fmt;
+                            rgb_order = (selected_fmt == IMWRITE_PAM_FORMAT_RGB ||
+                                         selected_fmt == IMWRITE_PAM_FORMAT_RGB_ALPHA);
                             format_found = true;
                             break;
                         }
@@ -663,6 +690,14 @@ bool PAMDecoder::readData(Mat& img)
             }
         }
     }
+
+    /* PAM stores 3 and 4 channel data in RGB(A) order. When the number of channels
+       does not change the rows are copied as they are, so reorder them here. */
+    if (m_channels >= 3 && target_channels == m_channels && !bit_mode && rgb_order != m_use_rgb)
+    {
+        for (int y = 0; y < m_height; y++)
+            swap_red_blue_row(img.ptr(y), m_width, target_channels, img.depth());
+    }
     return true;
 }
 
@@ -726,6 +761,14 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
         }
     }
 
+    /* 3 and 4 channel data is stored in RGB(A) order, so say so in the header
+       unless the caller chose another tuple type explicitly */
+    if (!fmt && (img.channels() == 3 || img.channels() == 4))
+        fmt = &formats[img.channels() == 3 ? IMWRITE_PAM_FORMAT_RGB : IMWRITE_PAM_FORMAT_RGB_ALPHA];
+    const bool swap_rb = fmt &&
+        ((img.channels() == 3 && fmt->fmt == IMWRITE_PAM_FORMAT_RGB) ||
+         (img.channels() == 4 && fmt->fmt == IMWRITE_PAM_FORMAT_RGB_ALPHA));
+
     if( m_buf )
     {
         if( !strm.open(*m_buf) )
@@ -756,19 +799,29 @@ bool PAMEncoder::write( const Mat& img, const std::vector<int>& params )
 
     strm.putBytes( buffer, (int)strlen(buffer) );
     /* write data */
-    if (img.depth() == CV_8U)
-        strm.putBytes( data, stride*height );
-    else if (img.depth() == CV_16U) {
-        /* fix endianness */
-        if (!isBigEndian()) {
+    if (img.depth() == CV_8U) {
+        if (swap_rb) {
             for( y = 0; y < height; y++ ) {
                 memcpy( buffer, img.ptr(y), stride );
-                for( x = 0; x < stride; x += 2 )
-                {
-                    uchar v = buffer[x];
-                    buffer[x] = buffer[x + 1];
-                    buffer[x + 1] = v;
-                }
+                swap_red_blue_row( (uchar*)buffer, width, img.channels(), CV_8U );
+                strm.putBytes( buffer, stride );
+            }
+        } else
+            strm.putBytes( data, stride*height );
+    } else if (img.depth() == CV_16U) {
+        /* fix endianness */
+        if (!isBigEndian() || swap_rb) {
+            for( y = 0; y < height; y++ ) {
+                memcpy( buffer, img.ptr(y), stride );
+                if (swap_rb)
+                    swap_red_blue_row( (uchar*)buffer, width, img.channels(), CV_16U );
+                if (!isBigEndian())
+                    for( x = 0; x < stride; x += 2 )
+                    {
+                        uchar v = buffer[x];
+                        buffer[x] = buffer[x + 1];
+                        buffer[x + 1] = v;
+                    }
                 strm.putBytes( buffer, stride );
             }
         } else
