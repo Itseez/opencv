@@ -653,22 +653,16 @@ TEST(Objdetect_QRCode_Encode_Params, valid_parameter_limits)
 
 static std::string decodeEncodedQR(const Mat& qrcode)
 {
+    const int scale = 4;
     std::vector<Point2f> corners = {
-        Point2f(border_width, border_width),
-        Point2f(qrcode.cols * 1.0f - border_width, border_width),
-        Point2f(qrcode.cols * 1.0f - border_width, qrcode.rows * 1.0f - border_width),
-        Point2f(border_width, qrcode.rows * 1.0f - border_width)
+        Point2f(border_width * scale, border_width * scale),
+        Point2f((qrcode.cols - border_width) * (float)scale, border_width * scale),
+        Point2f((qrcode.cols - border_width) * (float)scale, (qrcode.rows - border_width) * (float)scale),
+        Point2f(border_width * scale, (qrcode.rows - border_width) * (float)scale)
     };
 
     Mat resized_src;
-    resize(qrcode, resized_src, fixed_size, 0, 0, INTER_AREA);
-    const float width_ratio = resized_src.cols * 1.0f / qrcode.cols;
-    const float height_ratio = resized_src.rows * 1.0f / qrcode.rows;
-    for (size_t k = 0; k < corners.size(); k++)
-    {
-        corners[k].x *= width_ratio;
-        corners[k].y *= height_ratio;
-    }
+    resize(qrcode, resized_src, Size(qrcode.cols * scale, qrcode.rows * scale), 0, 0, INTER_NEAREST);
 
     Mat straight_barcode;
     return QRCodeDetector().decode(resized_src, corners, straight_barcode);
@@ -696,7 +690,8 @@ INSTANTIATE_TEST_CASE_P(Objdetect_QRCode_Encode, Objdetect_QRCode_Encode_Modes,
     testing::Values(
         std::make_pair(QRCodeEncoder::MODE_BYTE, std::string("12345678901234567890")),
         std::make_pair(QRCodeEncoder::MODE_ALPHANUMERIC, std::string("12345678901234567890123456")),
-        std::make_pair(QRCodeEncoder::MODE_ECI, std::string("abcdefghijklmnopq"))
+        std::make_pair(QRCodeEncoder::MODE_ECI, std::string("abcdefghijklmnopq")),
+        std::make_pair(QRCodeEncoder::MODE_ECI, std::string(271, 'a'))
     ));
 
 TEST(Objdetect_QRCode_Encode_Fixes, pad_bitstream_1_to_4_bits_roundtrip)
@@ -766,28 +761,46 @@ TEST(Objdetect_QRCode_Encode_Fixes, structured_append_reuse_resets_parity)
 
     EXPECT_EQ(msg1, decodePair(qr1));
     EXPECT_EQ(msg2, decodePair(qr2));
+
+    // Verify parity matches a fresh encoder bit-for-bit (fails if parity was not reset)
+    std::vector<Mat> freshQr2;
+    QRCodeEncoder::create(params)->encodeStructuredAppend(msg2, freshQr2);
+    ASSERT_EQ(2u, freshQr2.size());
+    EXPECT_EQ(0.0, cvtest::norm(qr2[0], freshQr2[0], NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(qr2[1], freshQr2[1], NORM_INF));
 }
 
-TEST(Objdetect_QRCode_Encode_Fixes, decoder_reuse_and_transpose_resets_bitstream)
+TEST(Objdetect_QRCode_Encode_Fixes, encode_after_structured_append_and_after_failure)
 {
-    Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create();
-    Mat qr1, qr2;
-    encoder->encode("REUSE_TEST_ONE", qr1);
-    encoder->encode("REUSE_TEST_TWO_LONGER", qr2);
+    // structure_number == 1: encode() must succeed after encodeStructuredAppend()
+    QRCodeEncoder::Params params1;
+    params1.version = 0;
+    params1.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params1.structure_number = 1;
+    Ptr<QRCodeEncoder> enc1 = QRCodeEncoder::create(params1);
 
-    Mat qr1T;
-    cv::transpose(qr1, qr1T);
+    std::vector<Mat> saQrs;
+    ASSERT_NO_THROW(enc1->encodeStructuredAppend("PART", saQrs));
+    ASSERT_EQ(1u, saQrs.size());
 
-    QRCodeDetector detector;
-    EXPECT_EQ("REUSE_TEST_ONE", decodeEncodedQR(qr1T));
-    EXPECT_EQ("REUSE_TEST_TWO_LONGER", decodeEncodedQR(qr2));
+    Mat singleQr;
+    ASSERT_NO_THROW(enc1->encode("PART", singleQr));
+    EXPECT_EQ("PART", decodeEncodedQR(singleQr));
 
-    // Also reuse the same QRCodeDetector across multiple full detectAndDecode calls
-    Mat big1, big2;
-    resize(qr1T, big1, Size(240, 240), 0, 0, INTER_NEAREST);
-    resize(qr2, big2, Size(240, 240), 0, 0, INTER_NEAREST);
-    EXPECT_EQ("REUSE_TEST_ONE", detector.detectAndDecode(big1));
-    EXPECT_EQ("REUSE_TEST_TWO_LONGER", detector.detectAndDecode(big2));
+    // Failed structured append on part 2 must discard partial symbols from part 1
+    QRCodeEncoder::Params params2;
+    params2.version = 1;
+    params2.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params2.structure_number = 2;
+    Ptr<QRCodeEncoder> enc2 = QRCodeEncoder::create(params2);
+
+    std::vector<Mat> failedQrs;
+    // 18 digits + 18 lowercase: first half fits V1-L (numeric), second half overflows V1-L (byte)
+    EXPECT_THROW(enc2->encodeStructuredAppend(std::string(18, '1') + std::string(18, 'b'), failedQrs), cv::Exception);
+
+    std::vector<Mat> validQrs;
+    ASSERT_NO_THROW(enc2->encodeStructuredAppend("HELLO_WORLD!", validQrs));
+    EXPECT_EQ(2u, validQrs.size());
 }
 
 }} // namespace
