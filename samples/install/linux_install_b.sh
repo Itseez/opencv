@@ -1,5 +1,6 @@
 #!/bin/bash
 # This file contains documentation snippets for Linux installation tutorial
+set -e
 if [ "$1" = "--check" ] ; then
 sudo()
 {
@@ -31,7 +32,8 @@ git -C opencv checkout 5.x
 # [download]
 
 # [prepare]
-mkdir -p build && cd build
+mkdir -p build
+cd build
 # [prepare]
 
 # [configure]
