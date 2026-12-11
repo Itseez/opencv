@@ -27,6 +27,15 @@ Ptr<Backend> createHipBackend();
 }
 #endif
 
+#ifdef HAVE_METAL
+namespace metal_impl {
+//! the built-in Apple Metal backend (backend_metal.mm)
+Ptr<Backend> createMetalBackend();
+//! internal test hook for exercising StorageModePrivate staging on unified-memory Apple Silicon hosts
+CV_EXPORTS Ptr<Backend> createDiscreteBackendForTest();
+}
+#endif
+
 struct Device::Impl
 {
     Impl(const Ptr<Backend>& b, int i, int id_, detail::BackendAllocator* a);

@@ -11,6 +11,11 @@
 // the emulated devices run their work on threads
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
 
+#ifdef HAVE_METAL
+#include "../src/accel/accel_impl.hpp"
+#include <limits>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1079,7 +1084,7 @@ TEST_F(Core_Accel, flip_transpose_every_element_size)
     checkFlipTransposeEveryElementSize(emuDevice(EMU_SHARED));
 }
 
-#if defined(HAVE_CUDA) || defined(HAVE_HIP)
+#if defined(HAVE_CUDA) || defined(HAVE_HIP) || defined(HAVE_METAL)
 
 accel::Device gpuDevice(const std::string& backend)
 {
@@ -1131,6 +1136,7 @@ TEST_P(Core_Accel_GPU, failed_jit_runs_on_the_cpu)
 #ifndef OPENCV_TEST_ACCEL_HIP_JIT
     if (GetParam() == "hip") throw SkipTestException("HIP HAL uses AOT in this build");
 #endif
+    if (GetParam() == "metal") throw SkipTestException("Metal HAL uses embedded MSL compilation");
     const char* key = GetParam() == "hip" ? "OPENCV_ACCEL_HIPRTC_LIBRARY" : "OPENCV_ACCEL_NVRTC_LIBRARY";
     const String path = utils::getConfigurationParameterString(key, "");
     if (path.find("/nonexistent/") != 0)
@@ -1321,8 +1327,439 @@ INSTANTIATE_TEST_CASE_P(CUDA, Core_Accel_GPU, testing::Values(std::string("cuda"
 #ifdef HAVE_HIP
 INSTANTIATE_TEST_CASE_P(HIP, Core_Accel_GPU, testing::Values(std::string("hip")));
 #endif
+#ifdef HAVE_METAL
+INSTANTIATE_TEST_CASE_P(Metal, Core_Accel_GPU, testing::Values(std::string("metal")));
+#endif
 
-#endif // HAVE_CUDA || HAVE_HIP
+#ifdef HAVE_METAL
+
+TEST(Core_Accel_Metal, device_enumeration)
+{
+    const accel::Device d = gpuDevice("metal");
+    EXPECT_EQ("metal", d.backend());
+    EXPECT_EQ(0, d.index());
+    EXPECT_EQ("metal:0", d.name());
+    EXPECT_FALSE(d.description().empty());
+    EXPECT_EQ(d, accel::Device::find("metal"));
+    EXPECT_TRUE(d.ops<accel::CoreOps>("core") != NULL);
+    EXPECT_TRUE(d.ops<accel::CoreOps>("imgproc") == NULL);
+}
+
+TEST(Core_Accel_Metal, flip_and_transpose_all_element_sizes)
+{
+    const accel::Device d = gpuDevice("metal");
+    // Covers every supported element size: 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 bytes.
+    const int types[] = {
+        CV_8UC1, CV_16UC1, CV_8UC3, CV_32FC1, CV_16UC3,
+        CV_64FC1, CV_32FC3, CV_32FC4, CV_64FC3, CV_64FC4
+    };
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+    {
+        const Mat src = randomMat(Size(197, 113), types[t]);
+        UMat u = src.upload(d), tr;
+        for (int code = -1; code <= 1; code++)
+        {
+            UMat f;
+            cv::flip(u, f, code);
+            EXPECT_EQ(d, accel::getDevice(f));
+            EXPECT_TRUE(writtenByDevice(f)) << typeToString(types[t]) << ", code " << code;
+            Mat ef;
+            cv::flip(src, ef, code);
+            EXPECT_EQ(0, cvtest::norm(ef, toHost(f), NORM_INF)) << typeToString(types[t]) << ", code " << code;
+        }
+        cv::transpose(u, tr);
+        EXPECT_EQ(d, accel::getDevice(tr));
+        EXPECT_TRUE(writtenByDevice(tr)) << typeToString(types[t]);
+        Mat et;
+        cv::transpose(src, et);
+        EXPECT_EQ(0, cvtest::norm(et, toHost(tr), NORM_INF)) << typeToString(types[t]);
+    }
+}
+
+TEST(Core_Accel_Metal, edge_and_grid_stride_shapes)
+{
+    const accel::Device d = gpuDevice("metal");
+    const Size sizes[] = { Size(1, 1), Size(1, 513), Size(513, 1) };
+    const int types[] = { CV_8UC1, CV_8UC3, CV_32FC1, CV_32FC4 };
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++)
+    {
+        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+        {
+            const Mat src = randomMat(sizes[s], types[t]);
+            UMat u = src.upload(d), f, tr;
+            cv::flip(u, f, -1);
+            cv::transpose(u, tr);
+            EXPECT_TRUE(writtenByDevice(f));
+            EXPECT_TRUE(writtenByDevice(tr));
+            Mat ef, et;
+            cv::flip(src, ef, -1);
+            cv::transpose(src, et);
+            EXPECT_EQ(0, cvtest::norm(ef, toHost(f), NORM_INF)) << sizes[s] << " " << typeToString(types[t]);
+            EXPECT_EQ(0, cvtest::norm(et, toHost(tr), NORM_INF)) << sizes[s] << " " << typeToString(types[t]);
+        }
+    }
+
+    // Exercise grid-stride loops beyond kMaxGridDim (65535 * 32 for flip X / transpose32).
+    const Size gridStrideSizes[] = { Size(1, 2100000), Size(2100000, 1) };
+    for (size_t s = 0; s < sizeof(gridStrideSizes) / sizeof(gridStrideSizes[0]); s++)
+    {
+        const Mat src = randomMat(gridStrideSizes[s], CV_8UC1);
+        UMat u = src.upload(d), f, tr;
+        cv::flip(u, f, -1);
+        cv::transpose(u, tr);
+        EXPECT_TRUE(writtenByDevice(f));
+        EXPECT_TRUE(writtenByDevice(tr));
+        Mat ef, et;
+        cv::flip(src, ef, -1);
+        cv::transpose(src, et);
+        EXPECT_EQ(0, cvtest::norm(ef, toHost(f), NORM_INF)) << gridStrideSizes[s];
+        EXPECT_EQ(0, cvtest::norm(et, toHost(tr), NORM_INF)) << gridStrideSizes[s];
+    }
+}
+
+TEST(Core_Accel_Metal, in_place_all_element_sizes)
+{
+    const accel::Device d = gpuDevice("metal");
+    // Remaining element sizes (2, 6, 8, 12, 16, 32 bytes) beyond Core_Accel_GPU.in_place.
+    const int types[] = { CV_16UC1, CV_16UC3, CV_64FC1, CV_32FC3, CV_32FC4, CV_64FC4 };
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+    {
+        const Mat rect = randomMat(Size(133, 77), types[t]), square = randomMat(Size(73, 73), types[t]);
+        for (int code = -1; code <= 1; code++)
+        {
+            UMat u = rect.upload(d);
+            cv::flip(u, u, code);
+            EXPECT_TRUE(writtenByDevice(u));
+            Mat expected;
+            cv::flip(rect, expected, code);
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF)) << typeToString(types[t]) << ", code " << code;
+        }
+        UMat v = square.upload(d), w = rect.upload(d);
+        cv::transpose(v, v);
+        cv::transpose(w, w);
+        EXPECT_EQ(d, accel::getDevice(w));
+        EXPECT_TRUE(writtenByDevice(v));
+        EXPECT_TRUE(writtenByDevice(w));
+        EXPECT_EQ(0, cvtest::norm(square.t(), toHost(v), NORM_INF)) << typeToString(types[t]);
+        EXPECT_EQ(0, cvtest::norm(rect.t(), toHost(w), NORM_INF)) << typeToString(types[t]);
+    }
+}
+
+TEST(Core_Accel_Metal, unaligned_roi_offsets_and_steps)
+{
+    const accel::Device d = gpuDevice("metal");
+    // Slice odd byte offsets and odd byte steps from a CV_8UC1 parent and reshape to CV_8UC(esz),
+    // exercising the unaligned Bytes<N> (b2..b32) flip, transpose, and in-place transpose kernels.
+    const int elemSizes[] = { 2, 4, 6, 8, 12, 16, 24, 32 };
+    for (size_t i = 0; i < sizeof(elemSizes) / sizeof(elemSizes[0]); i++)
+    {
+        const int esz = elemSizes[i];
+        const int cols = 29, rows = 23, sq = 25;
+        const int rawW = std::max(cols, sq) * esz + 7; // odd byte step (esz is even)
+        const int rawH = std::max(rows, cols) + 11;
+        const Mat rawBase = randomMat(Size(rawW, rawH), CV_8UC1);
+        const Rect byteRoi(1, 2, cols * esz, rows);       // 2 * odd + 1 -> odd byte offset
+        const Rect dstByteRoi(3, 4, cols * esz, rows);    // 4 * odd + 3 -> odd byte offset
+        const Rect trByteRoi(3, 2, rows * esz, cols);     // 2 * odd + 3 -> odd byte offset
+        const Rect sqByteRoi(1, 2, sq * esz, sq);         // 2 * odd + 1 -> odd byte offset for square in-place
+
+        UMat dRaw = rawBase.upload(d);
+        UMat dSrc = dRaw(byteRoi).reshape(esz, 0);
+        ASSERT_EQ(1u, dSrc.offset & 1u);
+        ASSERT_EQ(1u, dSrc.step[0] & 1u);
+        Mat hSrc = rawBase(byteRoi).reshape(esz, 0);
+
+        UMat dFlipParent = Mat(Mat::zeros(rawBase.size(), CV_8UC1)).upload(d);
+        UMat dFlipDst = dFlipParent(dstByteRoi).reshape(esz, 0);
+        cv::flip(dSrc, dFlipDst, -1);
+        EXPECT_TRUE(writtenByDevice(dFlipDst)) << "unaligned flip esz=" << esz;
+        Mat hFlipParent = Mat::zeros(rawBase.size(), CV_8UC1);
+        Mat hFlipRef;
+        cv::flip(hSrc.clone(), hFlipRef, -1);
+        hFlipRef.copyTo(hFlipParent(dstByteRoi).reshape(esz, 0));
+        EXPECT_EQ(0, cvtest::norm(hFlipParent, toHost(dFlipParent), NORM_INF)) << "flip esz=" << esz;
+
+        UMat dTrParent = Mat(Mat::zeros(rawBase.size(), CV_8UC1)).upload(d);
+        UMat dTrDst = dTrParent(trByteRoi).reshape(esz, 0);
+        cv::transpose(dSrc, dTrDst);
+        EXPECT_TRUE(writtenByDevice(dTrDst)) << "unaligned transpose esz=" << esz;
+        Mat hTrParent = Mat::zeros(rawBase.size(), CV_8UC1);
+        // Compute CPU references on contiguous clones so CPU SIMD/typed paths do not hit
+        // misaligned-pointer UB or step truncation on odd-byte-offset CV_8UC(esz) views.
+        Mat hTrRef;
+        cv::transpose(hSrc.clone(), hTrRef);
+        hTrRef.copyTo(hTrParent(trByteRoi).reshape(esz, 0));
+        EXPECT_EQ(0, cvtest::norm(hTrParent, toHost(dTrParent), NORM_INF)) << "transpose esz=" << esz;
+
+        // In-place flip and in-place square transpose on unaligned ROIs preserve surrounding bytes.
+        UMat dIpFlip = rawBase.upload(d);
+        UMat dIpFlipRoi = dIpFlip(byteRoi).reshape(esz, 0);
+        cv::flip(dIpFlipRoi, dIpFlipRoi, 1);
+        EXPECT_TRUE(writtenByDevice(dIpFlipRoi)) << "unaligned inplace flip esz=" << esz;
+        Mat hIpFlip = rawBase.clone();
+        Mat hIpFlipRef;
+        cv::flip(hIpFlip(byteRoi).reshape(esz, 0).clone(), hIpFlipRef, 1);
+        hIpFlipRef.copyTo(hIpFlip(byteRoi).reshape(esz, 0));
+        EXPECT_EQ(0, cvtest::norm(hIpFlip, toHost(dIpFlip), NORM_INF)) << "inplace flip esz=" << esz;
+
+        UMat dIpTr = rawBase.upload(d);
+        UMat dIpTrRoi = dIpTr(sqByteRoi).reshape(esz, 0);
+        cv::transpose(dIpTrRoi, dIpTrRoi);
+        EXPECT_TRUE(writtenByDevice(dIpTrRoi)) << "unaligned inplace transpose esz=" << esz;
+        Mat hIpTr = rawBase.clone();
+        Mat hIpTrRef;
+        cv::transpose(hIpTr(sqByteRoi).reshape(esz, 0).clone(), hIpTrRef);
+        hIpTrRef.copyTo(hIpTr(sqByteRoi).reshape(esz, 0));
+        EXPECT_EQ(0, cvtest::norm(hIpTr, toHost(dIpTr), NORM_INF)) << "inplace transpose esz=" << esz;
+    }
+}
+
+TEST(Core_Accel_Metal, device_to_device_copies_contiguous_and_strided)
+{
+    const accel::Device d = gpuDevice("metal");
+    // Contiguous copy
+    const Mat src = randomMat(Size(257, 131), CV_8UC3);
+    UMat u = src.upload(d), copy;
+    copy.createOn(d, src.size(), src.type());
+    u.copyTo(copy);
+    EXPECT_EQ(d, accel::getDevice(copy));
+    EXPECT_EQ(0, cvtest::norm(src, toHost(copy), NORM_INF));
+
+    // Small strided ROI copy (<= blit row threshold) and large strided ROI copy (compute kernel path),
+    // including unaligned byte offsets/sizes (CV_8UC1 / CV_8UC3).
+    const Rect rois[] = { Rect(3, 5, 19, 17), Rect(5, 7, 129, 96) };
+    const int types[] = { CV_8UC1, CV_8UC3, CV_32FC1, CV_32FC4 };
+    for (size_t r = 0; r < sizeof(rois) / sizeof(rois[0]); r++)
+    {
+        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++)
+        {
+            const Mat bigSrc = randomMat(Size(200, 150), types[t]);
+            UMat dSrc = bigSrc.upload(d);
+            UMat dDst = Mat(Mat::zeros(Size(200, 150), types[t])).upload(d);
+            dSrc(rois[r]).copyTo(dDst(rois[r]));
+            EXPECT_TRUE(writtenByDevice(dDst));
+            Mat expected = Mat::zeros(Size(200, 150), types[t]);
+            bigSrc(rois[r]).copyTo(expected(rois[r]));
+            EXPECT_EQ(0, cvtest::norm(expected, toHost(dDst), NORM_INF))
+                << "ROI " << r << " " << typeToString(types[t]);
+        }
+    }
+}
+
+TEST(Core_Accel_Metal, same_buffer_overlapping_copies)
+{
+    const accel::Device d = gpuDevice("metal");
+    Mat hBig = randomMat(Size(128, 96), CV_8UC4);
+    UMat dBig = hBig.upload(d);
+
+    // Exact self-copy after a larger async op must be a no-op and must not let synchronize()
+    // skip waiting for earlier in-flight work on the same stream.
+    const Mat large = randomMat(Size(1024, 512), CV_32FC4);
+    UMat dLarge = large.upload(d), dTr;
+    cv::transpose(dLarge, dTr);
+    dBig.copyTo(dBig);
+    EXPECT_EQ(0, cvtest::norm(large.t(), toHost(dTr), NORM_INF));
+    EXPECT_EQ(0, cvtest::norm(hBig, toHost(dBig), NORM_INF));
+
+    // Overlapping horizontal right shift in same buffer (clone avoids Mat::copyTo row-overlap UB).
+    const Rect rSrc(8, 10, 80, 48), rDst(20, 10, 80, 48);
+    hBig(rSrc).clone().copyTo(hBig(rDst));
+    dBig(rSrc).copyTo(dBig(rDst));
+    EXPECT_EQ(0, cvtest::norm(hBig, toHost(dBig), NORM_INF));
+
+    // Overlapping horizontal left shift in same buffer.
+    const Rect rSrc2(24, 12, 72, 44), rDst2(10, 12, 72, 44);
+    hBig(rSrc2).clone().copyTo(hBig(rDst2));
+    dBig(rSrc2).copyTo(dBig(rDst2));
+    EXPECT_EQ(0, cvtest::norm(hBig, toHost(dBig), NORM_INF));
+
+    // Overlapping vertical shift in same buffer (both compute path > 32 rows and blit path <= 32 rows).
+    const Rect rSrc3(4, 8, 96, 50), rDst3(4, 18, 96, 50);
+    hBig(rSrc3).clone().copyTo(hBig(rDst3));
+    dBig(rSrc3).copyTo(dBig(rDst3));
+    EXPECT_EQ(0, cvtest::norm(hBig, toHost(dBig), NORM_INF));
+
+    const Rect rSrc4(4, 8, 96, 16), rDst4(4, 9, 96, 16);
+    hBig(rSrc4).clone().copyTo(hBig(rDst4));
+    dBig(rSrc4).copyTo(dBig(rDst4));
+    EXPECT_EQ(0, cvtest::norm(hBig, toHost(dBig), NORM_INF));
+}
+
+TEST(Core_Accel_Metal, live_view_fallback)
+{
+    const accel::Device d = gpuDevice("metal");
+    // Live Mat view forces CPU fallback instead of launching on device.
+    const Mat img = randomMat(Size(32, 24), CV_8UC4);
+    UMat um = img.upload(d), out;
+    {
+        Mat view = um.getMat(ACCESS_READ);
+        cv::flip(um, out, 0);
+        EXPECT_FALSE(writtenByDevice(out));
+    }
+    Mat expected;
+    cv::flip(img, expected, 0);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF));
+}
+
+TEST(Core_Accel_Metal, async_lifetime_and_chain)
+{
+    const accel::Device d = gpuDevice("metal");
+    const Mat src = randomMat(Size(640, 480), CV_8UC3);
+    UMat dst;
+    {
+        UMat u = src.upload(d), a, b;
+        for (int i = 0; i < 20; i++)
+        {
+            cv::flip(u, a, 1);
+            cv::flip(a, b, 1);
+        }
+        cv::transpose(b, dst);
+        // u, a, b drop immediately while the command buffers may still be running on the GPU.
+    }
+    Mat expected;
+    cv::transpose(src, expected);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+}
+
+TEST(Core_Accel_Metal, unified_memory_zero_copy_view)
+{
+    const accel::Device d = gpuDevice("metal");
+    const Mat src = randomMat(Size(64, 48), CV_8UC4);
+    UMat u = src.upload(d);
+    if (!u.u->copyOnMap())
+    {
+        // Unified-memory GPU (Apple Silicon / Intel iGPU): CPU maps device memory directly in place.
+        Mat view = u.getMat(ACCESS_READ);
+        EXPECT_EQ(u.u->data + u.offset, view.data);
+        EXPECT_EQ(0, cvtest::norm(src, view, NORM_INF));
+    }
+}
+
+TEST(Core_Accel_Metal, buffer_pool_reuse)
+{
+    const accel::Device d = gpuDevice("metal");
+    const Mat src = randomMat(Size(640, 480), CV_8UC3);
+    UMat big = Mat(Mat::zeros(500, 700, CV_8UC3)).upload(d);
+    for (int iter = 0; iter < 10; iter++)
+    {
+        UMat u = src.upload(d), a;
+        cv::flip(u, a, 1);
+        cv::flip(a, big(Rect(30, 10, 640, 480)), 1);
+    }
+    Mat expected = Mat::zeros(500, 700, CV_8UC3);
+    src.copyTo(expected(Rect(30, 10, 640, 480)));
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(big), NORM_INF));
+}
+
+TEST(Core_Accel_Metal, opencl_declines_metal_memory)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    struct ScopedOpenCL
+    {
+        bool prev;
+        ScopedOpenCL() : prev(cv::ocl::useOpenCL()) { cv::ocl::setUseOpenCL(true); }
+        ~ScopedOpenCL() { cv::ocl::setUseOpenCL(prev); }
+    } oclGuard;
+
+    const accel::Device d = gpuDevice("metal");
+    const Mat src = randomMat(Size(33, 21), CV_8UC(5)); // declined by Metal core ops -> reaches OCL guard -> CPU fallback
+    UMat u = src.upload(d), dst;
+#ifdef HAVE_OPENCL
+    EXPECT_FALSE(cv::ocl::internal::isCLBuffer(u));
+#endif
+    EXPECT_FALSE(cv::ocl::Image2D::canCreateAlias(u));
+    cv::flip(u, dst, 1);
+    EXPECT_EQ(d, accel::getDevice(dst));
+    Mat expected;
+    cv::flip(src, expected, 1);
+    EXPECT_EQ(0, cvtest::norm(expected, toHost(dst), NORM_INF));
+}
+
+TEST(Core_Accel_Metal, discrete_storage_mode_private_staging_and_oom)
+{
+    Ptr<accel::Backend> discrete = accel::metal_impl::createDiscreteBackendForTest();
+    if (!discrete || discrete->deviceCount() <= 0)
+        throw SkipTestException("no Metal device");
+
+    struct ScopedDeviceHandle
+    {
+        accel::Backend* backend;
+        void* handle;
+        ScopedDeviceHandle(accel::Backend* b, void* h) : backend(b), handle(h) {}
+        ~ScopedDeviceHandle() { if (handle) backend->deallocate(0, handle); }
+    };
+
+    // Oversized allocation must return nullptr cleanly instead of throwing.
+    EXPECT_EQ((void*)0, discrete->allocate(0, 0));
+    EXPECT_EQ((void*)0, discrete->allocate(0, std::numeric_limits<size_t>::max()));
+
+    // Declare device buffers before the stream so stack unwind destroys/drains the stream before deallocate().
+    const size_t rows = 64, cols = 96, step = 128;
+    ScopedDeviceHandle bufA(discrete.get(), discrete->allocate(0, rows * step));
+    ScopedDeviceHandle bufB(discrete.get(), discrete->allocate(0, rows * step));
+    ASSERT_NE((void*)0, bufA.handle);
+    ASSERT_NE((void*)0, bufB.handle);
+    EXPECT_EQ((void*)0, discrete->hostAddress(0, bufA.handle));
+
+    Ptr<accel::Stream> s = discrete->createStream(0);
+    ASSERT_TRUE(s);
+
+    Mat hostSrc = randomMat(Size((int)cols, (int)rows), CV_8UC1);
+    Mat hostUploadBuf = hostSrc.clone();
+    Mat hostDst = Mat::zeros(hostSrc.size(), CV_8UC1);
+
+    // Staged H2D -> mutate host source (H2D must have read it) -> D2D -> overlapping D2D -> self-copy -> D2H.
+    discrete->copy(0, accel::COPY_HOST_TO_DEVICE,
+                   accel::DeviceRef(bufA.handle, 0), step,
+                   accel::DeviceRef(hostUploadBuf.data, 0), hostUploadBuf.step[0],
+                   cols, rows, *s);
+    hostUploadBuf.setTo(Scalar(0));
+    discrete->copy(0, accel::COPY_DEVICE_TO_DEVICE,
+                   accel::DeviceRef(bufB.handle, 0), step,
+                   accel::DeviceRef(bufA.handle, 0), step,
+                   cols, rows, *s);
+    // Overlapping copy within bufB (shift right by 16 bytes on rows 0..31).
+    discrete->copy(0, accel::COPY_DEVICE_TO_DEVICE,
+                   accel::DeviceRef(bufB.handle, 16), step,
+                   accel::DeviceRef(bufB.handle, 0), step,
+                   48, 32, *s);
+    // Exact self-copy must short-circuit without masking earlier async D2D work on *s.
+    discrete->copy(0, accel::COPY_DEVICE_TO_DEVICE,
+                   accel::DeviceRef(bufB.handle, 0), step,
+                   accel::DeviceRef(bufB.handle, 0), step,
+                   cols, rows, *s);
+    // D2H must complete synchronously before copy() returns (no extra s->synchronize() needed).
+    discrete->copy(0, accel::COPY_DEVICE_TO_HOST,
+                   accel::DeviceRef(hostDst.data, 0), hostDst.step[0],
+                   accel::DeviceRef(bufB.handle, 0), step,
+                   cols, rows, *s);
+
+    Mat expected = hostSrc.clone();
+    hostSrc(Rect(0, 0, 48, 32)).copyTo(expected(Rect(16, 0, 48, 32)));
+    EXPECT_EQ(0, cvtest::norm(expected, hostDst, NORM_INF));
+
+    // Odd offset and odd width exercise discrete StorageModePrivate non-blit compute staging (copy2d_u8).
+    const size_t oddRows = 17, oddCols = 47, oddStep = 51, oddOff = 3;
+    Mat oddSrc = randomMat(Size((int)oddCols, (int)oddRows), CV_8UC1);
+    Mat oddUploadBuf = oddSrc.clone();
+    Mat oddDst = Mat::zeros(oddSrc.size(), CV_8UC1);
+    discrete->copy(0, accel::COPY_HOST_TO_DEVICE,
+                   accel::DeviceRef(bufA.handle, oddOff), oddStep,
+                   accel::DeviceRef(oddUploadBuf.data, 0), oddUploadBuf.step[0],
+                   oddCols, oddRows, *s);
+    oddUploadBuf.setTo(Scalar(0));
+    discrete->copy(0, accel::COPY_DEVICE_TO_HOST,
+                   accel::DeviceRef(oddDst.data, 0), oddDst.step[0],
+                   accel::DeviceRef(bufA.handle, oddOff), oddStep,
+                   oddCols, oddRows, *s);
+    EXPECT_EQ(0, cvtest::norm(oddSrc, oddDst, NORM_INF));
+}
+
+#endif // HAVE_METAL
+
+#endif // HAVE_CUDA || HAVE_HIP || HAVE_METAL
 
 }} // namespace
 

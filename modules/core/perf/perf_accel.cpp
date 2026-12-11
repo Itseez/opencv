@@ -14,14 +14,16 @@ using namespace perf;
 
 typedef perf::TestBaseWithParam<tuple<Size, MatType> > Accel_Size_MatType;
 
-// the first device of the built-in CUDA backend, else of the HIP one; the tests are skipped without one
+// the first device of the built-in CUDA backend, else of the HIP or Metal one; the tests are skipped without one
 static accel::Device gpu()
 {
     accel::Device d = accel::Device::find("cuda");
     if (d.empty())
         d = accel::Device::find("hip");
     if (d.empty())
-        throw SkipTestException("no CUDA or HIP device");
+        d = accel::Device::find("metal");
+    if (d.empty())
+        throw SkipTestException("no CUDA, HIP or Metal device");
     return d;
 }
 

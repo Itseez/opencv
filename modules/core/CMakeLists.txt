@@ -214,6 +214,7 @@ ocv_target_link_libraries(${the_module} PRIVATE
     "${GLX_LIBRARIES}"
     "${LAPACK_LIBRARIES}" "${CPUFEATURES_LIBRARIES}"
     "${ITT_LIBRARIES}"
+    "${METAL_LIBRARIES}"
     "${OPENCV_HAL_LINKER_LIBS}"
 )
 
