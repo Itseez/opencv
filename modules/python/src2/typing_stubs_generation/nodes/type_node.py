@@ -517,12 +517,63 @@ class ConditionalAliasTypeNode(TypeNode):
         )
 
 
+class TypeVarTypeNode(TypeNode):
+    """Type node representing a `typing.TypeVar` exported from `cv2.typing`.
+
+    It is used to link types of several arguments and the returned value of
+    a function, so type checkers can infer the output type from the input.
+    Example:
+    ```python
+    NumPyScalarT = _typing.TypeVar("NumPyScalarT", "numpy.uint8", "numpy.float32")
+    ```
+    is defined as follows:
+    ```python
+    TypeVarTypeNode("NumPyScalarT", constraints=("numpy.uint8", "numpy.float32"))
+    ```
+    Constraints (or the bound) are written as strings, so they are never
+    evaluated in runtime.
+    """
+    def __init__(self, ctype_name: str, bound: Optional[str] = None,
+                 constraints: Sequence[str] = (),
+                 required_modules: Tuple[str, ...] = ()) -> None:
+        super().__init__(ctype_name, required_modules)
+        self.bound = bound
+        self.constraints = tuple(constraints)
+
+    @property
+    def typename(self) -> str:
+        return self.ctype_name
+
+    @property
+    def full_typename(self) -> str:
+        return "cv2.typing." + self.typename
+
+    @property
+    def required_definition_imports(self) -> Generator[str, None, None]:
+        yield "import numpy"
+        yield "import typing as _typing"
+
+    @property
+    def required_usage_imports(self) -> Generator[str, None, None]:
+        yield "import cv2.typing"
+
+    @property
+    def definition(self) -> str:
+        args = [f'"{c}"' for c in self.constraints]
+        if self.bound is not None:
+            args.append(f'bound="{self.bound}"')
+        return f'_typing.TypeVar("{self.typename}"' + "".join(f", {a}" for a in args) + ")"
+
+
 class NDArrayTypeNode(TypeNode):
     """Type node representing NumPy ndarray.
+
+    `dtype` is either a string with a dtype expression or a `TypeVarTypeNode`
+    that makes the array type generic over its dtype.
     """
     def __init__(self, ctype_name: str,
                  shape: Optional[Tuple[int, ...]] = None,
-                 dtype: Optional[str] = None,
+                 dtype: Union[str, TypeVarTypeNode, None] = None,
                  use_numpy_generics: bool = True) -> None:
         super().__init__(ctype_name)
         self.shape = shape
@@ -533,7 +584,12 @@ class NDArrayTypeNode(TypeNode):
     def typename(self) -> str:
         if self._use_numpy_generics:
             # NOTE: Shape is not fully supported yet
-            dtype = self.dtype if self.dtype is not None else "numpy.generic"
+            if self.dtype is None:
+                dtype = "numpy.generic"
+            elif isinstance(self.dtype, TypeNode):
+                dtype = self.dtype.full_typename
+            else:
+                dtype = self.dtype
             return f"numpy.ndarray[_typing.Any, numpy.dtype[{dtype}]]"
         return "numpy.ndarray"
 
@@ -542,6 +598,8 @@ class NDArrayTypeNode(TypeNode):
         yield "import numpy"
         # if self.shape is None:
         yield "import typing as _typing"
+        if isinstance(self.dtype, TypeNode):
+            yield from self.dtype.required_usage_imports
 
 
 class ASTNodeTypeNode(TypeNode):

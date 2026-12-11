@@ -1,7 +1,8 @@
 from .nodes.type_node import (
     AliasTypeNode, AliasRefTypeNode, PrimitiveTypeNode,
     ASTNodeTypeNode, NDArrayTypeNode, NoneTypeNode, SequenceTypeNode,
-    TupleTypeNode, UnionTypeNode, AnyTypeNode, ConditionalAliasTypeNode
+    TupleTypeNode, UnionTypeNode, AnyTypeNode, ConditionalAliasTypeNode,
+    TypeVarTypeNode
 )
 
 # Set of predefined types used to cover cases when library doesn't
@@ -39,6 +40,19 @@ _PREDEFINED_TYPES = (
     ConditionalAliasTypeNode.numpy_array_(
         "NumPyArrayNumeric",
         dtype="numpy.integer[_typing.Any] | numpy.floating[_typing.Any]"
+    ),
+    # Links dtypes of the input and the output arrays for functions that
+    # preserve the type of the input array, see `api_refinement.py`.
+    # Only dtypes that the Python Mat converter always keeps are listed.
+    # int64 is not one of them: arrays with values that fit in int32 are
+    # converted to CV_32S, so the result can be int32. Such arrays are solved
+    # to the last (broad) constraint.
+    TypeVarTypeNode(
+        "NumPyScalarT",
+        constraints=("numpy.uint8", "numpy.int8", "numpy.uint16", "numpy.int16",
+                     "numpy.int32", "numpy.float16", "numpy.float32",
+                     "numpy.float64",
+                     "numpy.integer[_typing.Any] | numpy.floating[_typing.Any]")
     ),
     ConditionalAliasTypeNode.numpy_array_("NumPyArrayFloat32", dtype="numpy.float32"),
     ConditionalAliasTypeNode.numpy_array_("NumPyArrayFloat64", dtype="numpy.float64"),

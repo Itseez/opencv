@@ -22,7 +22,8 @@ from .nodes import (ASTNode, ASTNodeType, NamespaceNode, ClassNode,
 
 from .nodes.type_node import (TypeNode, AliasTypeNode, AliasRefTypeNode,
                               AggregatedTypeNode, ASTNodeTypeNode,
-                              ConditionalAliasTypeNode, PrimitiveTypeNode)
+                              ConditionalAliasTypeNode, PrimitiveTypeNode,
+                              TypeVarTypeNode)
 
 
 def _clean_stale_stubs_dirs(stubs_root: Path) -> None:
@@ -814,6 +815,7 @@ def _generate_typing_module(root: NamespaceNode, output_path: Path) -> None:
     required_imports: Set[str] = set()
     aliases: Dict[str, str] = {}
     conditional_type_nodes: Dict[str, ConditionalAliasTypeNode] = {}
+    type_var_nodes: Dict[str, TypeVarTypeNode] = {}
 
     # Resolve each node and register aliases
     TypeNode.compatible_to_runtime_usage = True
@@ -827,6 +829,9 @@ def _generate_typing_module(root: NamespaceNode, output_path: Path) -> None:
             register_alias(node)
         elif isinstance(node, ConditionalAliasTypeNode):
             conditional_type_nodes[node.ctype_name] = node
+        elif isinstance(node, TypeVarTypeNode):
+            type_var_nodes[node.typename] = node
+            required_imports.update(node.required_definition_imports)
 
     for node in conditional_type_nodes.values():
         for required_import in node.required_definition_imports:
@@ -834,7 +839,7 @@ def _generate_typing_module(root: NamespaceNode, output_path: Path) -> None:
 
     output_stream = StringIO()
     output_stream.write("__all__ = [\n")
-    for alias_name in aliases:
+    for alias_name in (*aliases, *type_var_nodes):
         output_stream.write(f'    "{alias_name}",\n')
     output_stream.write("]\n\n")
 
@@ -848,6 +853,9 @@ def _generate_typing_module(root: NamespaceNode, output_path: Path) -> None:
 
     for alias_name, alias_type in aliases.items():
         output_stream.write(f"{alias_name} = {alias_type}\n")
+
+    for type_var_name, type_var_node in type_var_nodes.items():
+        output_stream.write(f"{type_var_name} = {type_var_node.definition}\n")
 
     TypeNode.compatible_to_runtime_usage = False
     (output_path / "__init__.py").write_text(output_stream.getvalue())
