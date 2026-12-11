@@ -74,6 +74,11 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+        // The other backends map the coordinates with output/input size,
+        // so they would sample from the wrong place here.
+        if (useScaleFromZoomFactor)
+            return backendId == DNN_BACKEND_OPENCV;
+
         if (backendId == DNN_BACKEND_CUDA)
             return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
 
