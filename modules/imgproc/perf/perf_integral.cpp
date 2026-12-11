@@ -79,8 +79,12 @@ PERF_TEST_P(Size_MatType_OutMatDepth, integral_sqsum,
 
     TEST_CYCLE() integral(src, sum, sqsum, sdepth);
 
-    SANITY_CHECK(sum, 1e-6);
-    SANITY_CHECK(sqsum, 1e-6);
+    // A CV_32F sum/sqsum above 2^24 carries a float32 ULP that depends on the SIMD
+    // width and accumulation order (the SIMD path now runs here where it used to fall
+    // back to scalar), so compare those relatively; CV_32S/CV_64F outputs stay exact.
+    // Mirrors the tilted check below.
+    SANITY_CHECK(sum,   1e-6, sum.depth()   > CV_32S ? ERROR_RELATIVE : ERROR_ABSOLUTE);
+    SANITY_CHECK(sqsum, 1e-6, sqsum.depth() > CV_32S ? ERROR_RELATIVE : ERROR_ABSOLUTE);
 }
 
 static std::vector<std::tuple<MatType, IntegralOutputDepths>> GetFullSqsumDepthPairs() {
@@ -157,6 +161,46 @@ PERF_TEST_P( Size_MatType_OutMatDepth, integral_sqsum_tilted,
     SANITY_CHECK(sum, 1e-6);
     SANITY_CHECK(sqsum, 1e-6);
     SANITY_CHECK(tilted, 1e-6, tilted.depth() > CV_32S ? ERROR_RELATIVE : ERROR_ABSOLUTE);
+}
+
+// Enabled coverage for the combinations the widened 8-bit integral sqsum path
+// vectorizes: 8-bit source, every channel count, and every sum/sqsum output-depth
+// pair that now has a SIMD path. (The full 12-combo matrix lives in the DISABLED
+// test above; this curated subset is cheap enough to run by default.) Correctness
+// is covered by the Imgproc_Integral.accuracy test.
+static std::vector<std::tuple<MatType, IntegralOutputDepths>> GetSqsum8UDepthPairs() {
+    const auto full_pairs = GetFullSqsumDepthPairs();
+    std::vector<std::tuple<MatType, IntegralOutputDepths>> valid_pairs;
+    for (int cn = 1; cn <= 4; ++cn)
+        for (const auto& pair : full_pairs)
+            if (std::get<0>(pair) == CV_MAKETYPE(CV_8U, cn))
+                valid_pairs.push_back(pair);
+    return valid_pairs;
+}
+
+PERF_TEST_P(Size_MatType_OutMatDepthArray, integral_sqsum_8u,
+            testing::Combine(
+                testing::Values(TYPICAL_MAT_SIZES),
+                testing::ValuesIn(GetSqsum8UDepthPairs())
+                )
+            )
+{
+    Size sz = get<0>(GetParam());
+    auto depths = get<1>(GetParam());
+    int matType = get<0>(depths);
+    int sdepth  = extraOutputDepths[get<1>(depths)][0];
+    int sqdepth = extraOutputDepths[get<1>(depths)][1];
+
+    Mat src(sz, matType);
+    Mat sum(sz, sdepth);
+    Mat sqsum(sz, sqdepth);
+
+    declare.in(src, WARMUP_RNG).out(sum, sqsum);
+    declare.time(100);
+
+    TEST_CYCLE() integral(src, sum, sqsum, sdepth, sqdepth);
+
+    SANITY_CHECK_NOTHING();
 }
 
 } // namespace
