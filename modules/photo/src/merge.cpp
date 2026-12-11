@@ -68,7 +68,6 @@ public:
         CV_Assert(depth == CV_8U || depth == CV_16U || depth == CV_32F);
 
         int channels = images[0].channels();
-        CV_Assert(channels == 1 || channels == 3);
         Size size = images[0].size();
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
 
@@ -190,7 +189,6 @@ public:
         checkImageDimensions(images);
 
         int channels = images[0].channels();
-        CV_Assert(channels == 1 || channels == 3);
         Size size = images[0].size();
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
 
@@ -349,7 +347,7 @@ public:
         std::vector<Mat> images;
         src.getMatVector(images);
         checkImageDimensions(images);
-        Mat times = validateExposureTimes(_times, images.size(), false);
+        Mat times = validateExposureTimes(_times, images.size(), true);
         int depth = images[0].depth();
         CV_Assert(depth == CV_8U || depth == CV_16U || depth == CV_32F);
 

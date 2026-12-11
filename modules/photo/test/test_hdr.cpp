@@ -532,10 +532,28 @@ TEST(Photo_HDR_TimesValidation, accepts_double_times_and_rejects_invalid_times)
     std::vector<float> zeroTimes = { 0.0f, 1.0f, 2.0f };
     Mat out;
     EXPECT_THROW(createMergeDebevec()->process(imgs, out, zeroTimes), cv::Exception);
+    EXPECT_THROW(createMergeRobertson()->process(imgs, out, zeroTimes), cv::Exception);
     EXPECT_THROW(createCalibrateDebevec()->process(imgs, out, zeroTimes), cv::Exception);
     EXPECT_THROW(createCalibrateRobertson()->process(imgs, out, zeroTimes), cv::Exception);
 
     std::vector<float> negTimes = { -1.0f, 1.0f, 2.0f };
     EXPECT_THROW(createMergeRobertson()->process(imgs, out, negTimes), cv::Exception);
+
+    // Preserve 2-channel and 4-channel support in Debevec merge/calibrate
+    for (int chCount : { 2, 4 })
+    {
+        std::vector<Mat> multiImgs;
+        std::vector<float> multiTimes;
+        makeSyntheticExposureSeq(sz, CV_8U, chCount, multiImgs, multiTimes);
+
+        Mat multiResp, multiHdr;
+        ASSERT_NO_THROW(createCalibrateDebevec(20, 10.f, false)->process(multiImgs, multiResp, multiTimes));
+        EXPECT_EQ(CV_MAKETYPE(CV_32F, chCount), multiResp.type());
+        EXPECT_TRUE(cv::checkRange(multiResp));
+
+        ASSERT_NO_THROW(createMergeDebevec()->process(multiImgs, multiHdr, multiTimes, multiResp));
+        EXPECT_EQ(CV_MAKETYPE(CV_32F, chCount), multiHdr.type());
+        EXPECT_TRUE(cv::checkRange(multiHdr));
+    }
 }
 }} // namespace

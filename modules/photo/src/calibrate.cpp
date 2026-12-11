@@ -73,7 +73,6 @@ public:
 
         // create output
         int channels = images[0].channels();
-        CV_Assert(channels == 1 || channels == 3);
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
         int rows = images[0].rows;
         int cols = images[0].cols;
