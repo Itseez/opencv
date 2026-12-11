@@ -1324,6 +1324,221 @@ getThreshVal_Triangle_8u( const Mat& _src, const Mat& _mask = cv::Mat() )
     return thresh;
 }
 
+// maps fp16/bf16 bits to an int16 that orders like the float value, with -0 == +0
+static inline short halfKey(short v)
+{
+    short m = (short)(v & 0x7fff);
+    return v < 0 ? (short)-m : m;
+}
+
+static inline bool halfGt(short v, short K)
+{
+    return halfKey(v) > K;
+}
+
+static inline bool halfLe(short v, short K)
+{
+    return halfKey(v) <= K;
+}
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+static inline v_int16 halfKey(const v_int16& v)
+{
+    v_int16 m = v_and(v, vx_setall_s16(0x7fff)), s = v_shr<15>(v);
+    return v_sub(v_xor(m, s), s);
+}
+
+static inline v_int16 halfGtMask(const v_int16& v, const v_int16& vK)
+{
+    return v_gt(halfKey(v), vK);
+}
+
+static inline v_int16 halfLeMask(const v_int16& v, const v_int16& vK)
+{
+    return v_le(halfKey(v), vK);
+}
+#endif
+
+static void threshHalfImpl(const Mat& _src, Mat& _dst,
+                           short K, short maxBits, short truncBits, int type)
+{
+    Size roi = _src.size();
+    roi.width *= _src.channels();
+    const short* src = _src.ptr<short>();
+    short* dst = _dst.ptr<short>();
+    size_t src_step = _src.step/sizeof(src[0]);
+    size_t dst_step = _dst.step/sizeof(dst[0]);
+
+    if( _src.isContinuous() && _dst.isContinuous() )
+    {
+        roi.width *= roi.height;
+        roi.height = 1;
+    }
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = VTraits<v_int16>::vlanes();
+    v_int16 vK = vx_setall_s16(K);
+    v_int16 vmax = vx_setall_s16(maxBits), vtrunc = vx_setall_s16(truncBits);
+#endif
+
+    int i = 0, j;
+    switch( type )
+    {
+    case THRESH_BINARY:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+                v_store(dst + j, v_and(halfGtMask(vx_load(src + j), vK), vmax));
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K) ? maxBits : (short)0;
+        }
+        return;
+
+    case THRESH_BINARY_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+                v_store(dst + j, v_and(halfLeMask(vx_load(src + j), vK), vmax));
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfLe(src[j], K) ? maxBits : (short)0;
+        }
+        return;
+
+    case THRESH_TRUNC:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_select(halfGtMask(v, vK), vtrunc, v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K) ? truncBits : src[j];
+        }
+        return;
+
+    case THRESH_TOZERO:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_and(halfGtMask(v, vK), v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfGt(src[j], K) ? src[j] : (short)0;
+        }
+        return;
+
+    case THRESH_TOZERO_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step )
+        {
+            j = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            for( ; j <= roi.width - vlanes; j += vlanes )
+            {
+                v_int16 v = vx_load(src + j);
+                v_store(dst + j, v_and(halfLeMask(v, vK), v));
+            }
+#endif
+            for( ; j < roi.width; j++ )
+                dst[j] = halfLe(src[j], K) ? src[j] : (short)0;
+        }
+        return;
+
+    default:
+        CV_Error( cv::Error::StsBadArg, "" );
+    }
+}
+
+static void threshHalfWithMask(const Mat& _src, Mat& _dst, const Mat& _mask,
+                               short K, short maxBits, short truncBits, int type)
+{
+    Size roi = _src.size();
+    const int cn = _src.channels();
+    roi.width *= cn;
+    const short* src = _src.ptr<short>();
+    short* dst = _dst.ptr<short>();
+    const uchar* mask = _mask.ptr<uchar>();
+    size_t src_step = _src.step/sizeof(src[0]);
+    size_t dst_step = _dst.step/sizeof(dst[0]);
+    size_t mask_step = _mask.step;
+
+    int i = 0, j;
+    switch( type )
+    {
+    case THRESH_BINARY:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K) ? maxBits : (short)0;
+        return;
+
+    case THRESH_BINARY_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfLe(src[j], K) ? maxBits : (short)0;
+        return;
+
+    case THRESH_TRUNC:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K) ? truncBits : src[j];
+        return;
+
+    case THRESH_TOZERO:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfGt(src[j], K) ? src[j] : (short)0;
+        return;
+
+    case THRESH_TOZERO_INV:
+        for( ; i < roi.height; i++, src += src_step, dst += dst_step, mask += mask_step )
+            for( j = 0; j < roi.width; j++ )
+                if( mask[j/cn] != 0 )
+                    dst[j] = halfLe(src[j], K) ? src[j] : (short)0;
+        return;
+
+    default:
+        CV_Error( cv::Error::StsBadArg, "" );
+    }
+}
+
+// compares the 16-bit pattern directly; nothing is converted to float per pixel
+template <typename T>
+static void threshHalf(const Mat& src, Mat& dst, const Mat& mask, float thresh, float maxval, int type)
+{
+    T t(thresh), mv(maxval);
+    short tBits, maxBits;
+    std::memcpy(&tBits, &t, sizeof(tBits));
+    std::memcpy(&maxBits, &mv, sizeof(maxBits));
+
+    // K is the largest representable value <= thresh, so the threshold is not quantized
+    short K = halfKey(tBits);
+    if( (float)t > thresh )
+        K--;
+
+    if( mask.empty() )
+        threshHalfImpl(src, dst, K, maxBits, tBits, type);
+    else
+        threshHalfWithMask(src, dst, mask, K, maxBits, tBits, type);
+}
+
 class ThresholdRunner : public ParallelLoopBody
 {
 public:
@@ -1390,6 +1605,10 @@ public:
             else
                 thresh_64f(srcStripe, dstStripe, thresh, maxval, thresholdType);
         }
+        else if( srcStripe.depth() == CV_16F )
+            threshHalf<hfloat>( srcStripe, dstStripe, useMask ? mask.rowRange(row0, row1) : Mat(), (float)thresh, (float)maxval, thresholdType );
+        else if( srcStripe.depth() == CV_16BF )
+            threshHalf<bfloat>( srcStripe, dstStripe, useMask ? mask.rowRange(row0, row1) : Mat(), (float)thresh, (float)maxval, thresholdType );
     }
 
 private:
@@ -1608,6 +1827,8 @@ double cv::threshold( InputArray _src, OutputArray _dst, double thresh, double m
         ;
     else if( src.depth() == CV_64F )
         ;
+    else if( isHalfFloat(src.depth()) )
+        ;
     else
         CV_Error( cv::Error::StsUnsupportedFormat, "" );
 
@@ -1758,6 +1979,8 @@ double cv::thresholdWithMask( InputArray _src, InputOutputArray _dst, InputArray
     else if( src.depth() == CV_32F )
         ;
     else if( src.depth() == CV_64F )
+        ;
+    else if( isHalfFloat(src.depth()) )
         ;
     else
         CV_Error( cv::Error::StsUnsupportedFormat, "" );
