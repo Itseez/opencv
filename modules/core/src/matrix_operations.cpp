@@ -812,6 +812,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
                op == REDUCE_MIN || op == REDUCE_AVG ||
                op == REDUCE_SUM2);
 
+    // A 1D Mat has a single axis to reduce along. Normalize it before the OCL
+    // path so the OpenCL and CPU backends reduce over the same axis.
+    if (_src.dims() == 1)
+    {
+        CV_CheckEQ(dim, 0, "reduce: dim is out of range for a 1D input");
+        dim = 1;
+    }
+
     CV_OCL_RUN(_dst.isUMat(),
                ocl_reduce(_src, _dst, dim, op, op0, stype, dtype))
 
@@ -829,18 +837,14 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     {
         if (src.dims <= 1)
         {
-            CV_CheckEQ(dim, 0, "1D input can only be reduced along dim 0");
+            // dim has already been normalized to 1 for 1D input above.
             src = src.reshape(cn, {1, src.cols});
             dim = 1;
         }
         cv::reduce(src, _dst, cv::ReduceParams(op, {dim}, true, ddepth));
         return;
     }
-    if (src.dims <= 1) {
-        CV_Assert(dim == 0);
-        dim = 1;
-    }
-
+    // A 1D source keeps the same 1x1 2D result as every other depth.
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 

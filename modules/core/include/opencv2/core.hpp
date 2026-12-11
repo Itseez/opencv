@@ -1292,6 +1292,8 @@ CV_EXPORTS_W void rotate(InputArray src, OutputArray dst, int rotateCode);
 The function cv::repeat duplicates the input array one or more times along each of the two axes:
 \f[\texttt{dst} _{ij}= \texttt{src} _{i\mod src.rows, \; j\mod src.cols }\f]
 The second variant of the function is more convenient to use with @ref MatrixExpressions.
+@note A one-dimensional input stays one-dimensional when `ny == 1`, holding `nx`
+concatenated copies; with `ny > 1` the result has two dimensions.
 @param src input array to replicate.
 @param ny Flag to specify how many times the `src` is repeated along the
 vertical axis.
@@ -1912,6 +1914,8 @@ CV_EXPORTS_W void mulTransposed( InputArray src, OutputArray dst, bool aTa,
 
 The function cv::transpose transposes the matrix src :
 \f[\texttt{dst} (i,j) =  \texttt{src} (j,i)\f]
+@note A one-dimensional input is returned as a one-dimensional array with the same
+shape; it is not promoted to a 2D matrix.
 @note No complex conjugation is done in case of a complex matrix. It
 should be done separately if needed.
 @param src input array.

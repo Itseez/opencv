@@ -528,6 +528,16 @@ void transpose( InputArray _src, OutputArray _dst )
     int type = _src.type(), esz = CV_ELEM_SIZE(type);
     CV_Assert( _src.dims() <= 2 && esz <= 32 );
 
+    // A 1D Mat is its own transpose (numpy: transpose of a 1-D array stays 1D).
+    // This has to run before the accel and OpenCL paths, whose kernels always
+    // produce a 2D output; copying through _InputArray keeps a UMat input on
+    // the device and preserves its 1D shape.
+    if( _src.dims() == 1 )
+    {
+        _src.copyTo(_dst);
+        return;
+    }
+
     if (accel_transpose(_src, _dst))
         return;
 
