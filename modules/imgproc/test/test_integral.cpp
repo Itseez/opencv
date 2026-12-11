@@ -128,8 +128,8 @@ TEST(Imgproc_Integral, accuracy)
     };
 
     RNG& rng = theRNG();
-    const int channels[] = { 1, 3, 4 };
-    const Size sizes[] = { Size(1, 1), Size(7, 5), Size(19, 13) };
+    const int channels[] = { 1, 2, 3, 4 };
+    const Size sizes[] = { Size(1, 1), Size(7, 5), Size(19, 13), Size(131, 17) };
 
     for (size_t di = 0; di < sizeof(combos) / sizeof(combos[0]); ++di)
     {
@@ -138,25 +138,22 @@ TEST(Imgproc_Integral, accuracy)
         const int sqdepth = combos[di].sqdepth;
 
         double minVal = 0.0;
-        double maxVal = 200.0;
+        double maxVal = 256.0;
         if (depth == CV_16S)
         {
-            minVal = -200.0;
-            maxVal = 200.0;
+            minVal = -32768.0;
+            maxVal = 32768.0;
         }
         else if (depth == CV_16U)
         {
             minVal = 0.0;
-            maxVal = 500.0;
+            maxVal = 65536.0;
         }
         else if (depth == CV_32F || depth == CV_64F)
         {
             minVal = -5.0;
             maxVal = 5.0;
         }
-
-        const double tolSum = (sdepth == CV_32F && depth >= CV_32F) ? 5e-4 : ((sdepth == CV_64F && depth >= CV_32F) ? 1e-11 : 0.0);
-        const double tolSq = (sqdepth == CV_32F && depth >= CV_32F) ? 2e-3 : ((sqdepth == CV_64F && depth >= CV_32F) ? 1e-10 : 0.0);
 
         for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ++ci)
         {
@@ -167,9 +164,16 @@ TEST(Imgproc_Integral, accuracy)
                 Mat parent(sz.height + 4, sz.width + 6, CV_MAKETYPE(depth, cn));
                 rng.fill(parent, RNG::UNIFORM, Scalar::all(minVal), Scalar::all(maxVal));
 
-                Mat src = (si == 2) ? parent(Rect(3, 2, sz.width, sz.height)) : parent(Rect(0, 0, sz.width, sz.height)).clone();
+                Mat src = (si >= 2) ? parent(Rect(3, 2, sz.width, sz.height)) : parent(Rect(0, 0, sz.width, sz.height)).clone();
                 Mat refSum, refSq;
                 calcIntegralRef(src, refSum, refSq, sdepth, sqdepth);
+
+                const double tolSum = (sdepth == CV_32F && depth >= CV_32F)
+                    ? std::max(5e-4, cvtest::norm(refSum, NORM_INF) * 1e-5)
+                    : ((sdepth == CV_64F && depth >= CV_32F) ? 1e-11 : 0.0);
+                const double tolSq = (sqdepth == CV_32F)
+                    ? std::max(2e-3, cvtest::norm(refSq, NORM_INF) * 1e-5)
+                    : ((sqdepth == CV_64F && depth >= CV_32F) ? 1e-10 : 0.0);
 
                 Mat sum1;
                 cv::integral(src, sum1, sdepth);
