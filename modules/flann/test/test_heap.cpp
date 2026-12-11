@@ -51,6 +51,20 @@ TEST(Flann_Heap, insert_respects_capacity)
     EXPECT_EQ(heap.size(), capacity);
 }
 
+// reserve() sets the limit for the next search even when the storage has
+// already grown past it: after clear() and reserve(3) on a heap built for
+// 64, only 3 inserts are kept, and capacity() reports the same limit.
+TEST(Flann_Heap, insert_respects_reserved_limit_after_clear)
+{
+    Heap<int> heap(64);
+    heap.clear();
+    heap.reserve(3);
+    for (int i = 0; i < 10; ++i)
+        heap.insert(i);
+    EXPECT_EQ(heap.size(), 3);
+    EXPECT_EQ(heap.capacity(), 3);
+}
+
 #if !defined(OPENCV_DISABLE_THREAD_SUPPORT)
 
 // getPooledInstance() is no longer used on the FLANN search hot path, but it
