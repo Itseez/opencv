@@ -106,4 +106,46 @@ TEST(Calib3d_Affine3f, accuracy_rvec)
     }
 }
 
+template<typename T> static void checkAffine3RvecBands(double tolerance)
+{
+    const double d = 5e-6;
+    const cv::Vec3d cases[] = {
+        cv::Vec3d(0, 0, 0), cv::Vec3d(9e-6, 0, 0), cv::Vec3d(1e-6, -2e-6, 3e-6),
+        cv::Vec3d(0, 5e-6, -5e-6), cv::Vec3d(CV_PI - d, 0, 0),
+        cv::Vec3d(-(CV_PI - d), 0, 0), cv::Vec3d(0, CV_PI - d, 0),
+        cv::Vec3d(0, 0, -(CV_PI - d)),
+        cv::Vec3d(0, 1, 1)*((CV_PI - d)/std::sqrt(2.)),
+        cv::Vec3d(1, -2, 3)*((CV_PI - 1e-7)/std::sqrt(14.)),
+        cv::Vec3d(CV_PI - 2e-8, 0, 0), cv::Vec3d(CV_PI, 0, 0)
+    };
+    for (const cv::Vec3d& r0 : cases)
+    {
+        SCOPED_TRACE(cv::format("rvec=(%.17g, %.17g, %.17g)", r0[0], r0[1], r0[2]));
+        cv::Matx<T, 3, 3> R, reconstructed;
+        const cv::Vec<T, 3> input(r0);
+        cv::Rodrigues(input, R);
+        const cv::Vec<T, 3> actual = cv::Affine3<T>(R).rvec();
+        cv::Vec<T, 3> expected;
+        cv::Rodrigues(R, expected);
+        cv::Rodrigues(actual, reconstructed);
+        EXPECT_LE(cvtest::norm(R, reconstructed, cv::NORM_INF), tolerance);
+        // At pi the axis sign is ambiguous; compare rotations there.
+        if (cv::norm(r0) < CV_PI - 1e-6)
+        {
+            EXPECT_LE(cv::norm(cv::Vec3d(actual) - r0), tolerance);
+            EXPECT_LE(cv::norm(actual - expected), tolerance);
+        }
+    }
+}
+
+TEST(Calib3d_Affine3f, accuracy_rvec_small_and_near_pi)
+{
+    checkAffine3RvecBands<float>(1e-6);
+}
+
+TEST(Calib3d_Affine3d, accuracy_rvec_small_and_near_pi)
+{
+    checkAffine3RvecBands<double>(1e-12);
+}
+
 }} // namespace

@@ -492,45 +492,36 @@ typename cv::Affine3<T>::Vec3 cv::Affine3<T>::rvec() const
     cv::SVD::compute(R, w, u, vt, cv::SVD::FULL_UV + cv::SVD::MODIFY_A);
     R = u * vt;
 
-    double rx = R.val[7] - R.val[5];
-    double ry = R.val[2] - R.val[6];
-    double rz = R.val[3] - R.val[1];
+    cv::Vec3d r(R.val[7] - R.val[5], R.val[2] - R.val[6], R.val[3] - R.val[1]);
 
-    double s = std::sqrt((rx*rx + ry*ry + rz*rz)*0.25);
+    double s = std::sqrt(r.dot(r)*0.25);
     double c = (R.val[0] + R.val[4] + R.val[8] - 1) * 0.5;
     c = c > 1.0 ? 1.0 : c < -1.0 ? -1.0 : c;
-    double theta = std::acos(c);
+    double theta = std::atan2(s, c);
 
     if( s < 1e-5 )
     {
         if( c > 0 )
-            rx = ry = rz = 0;
+            r *= 0.5*(1. + s*s/6.);
         else
         {
-            double t;
-            t = (R.val[0] + 1) * 0.5;
-            rx = std::sqrt(std::max(t, 0.0));
-            t = (R.val[4] + 1) * 0.5;
-            ry = std::sqrt(std::max(t, 0.0)) * (R.val[1] < 0 ? -1.0 : 1.0);
-            t = (R.val[8] + 1) * 0.5;
-            rz = std::sqrt(std::max(t, 0.0)) * (R.val[2] < 0 ? -1.0 : 1.0);
-
-            if( fabs(rx) < fabs(ry) && fabs(rx) < fabs(rz) && (R.val[5] > 0) != (ry*rz > 0) )
-                rz = -rz;
-            theta /= std::sqrt(rx*rx + ry*ry + rz*rz);
-            rx *= theta;
-            ry *= theta;
-            rz *= theta;
+            // Match Rodrigues: recover the axis from the symmetric part,
+            // and choose its sign using the skew-symmetric part.
+            cv::Matx33d B = (R + R.t())*0.5 - c*cv::Matx33d::eye();
+            int k = B(0, 0) >= B(1, 1) ? (B(0, 0) >= B(2, 2) ? 0 : 2) : (B(1, 1) >= B(2, 2) ? 1 : 2);
+            cv::Vec3d n(B(0, k), B(1, k), B(2, k));
+            n *= 1./cv::norm(n);
+            if( n.dot(r) < 0 )
+                n = -n;
+            r = n*theta;
         }
     }
     else
     {
-        double vth = 1/(2*s);
-        vth *= theta;
-        rx *= vth; ry *= vth; rz *= vth;
+        r *= theta/(2*s);
     }
 
-    return cv::Vec3d(rx, ry, rz);
+    return r;
 }
 
 template<typename T> inline
