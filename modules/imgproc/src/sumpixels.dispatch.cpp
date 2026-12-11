@@ -188,6 +188,14 @@ static bool ipp_integral(
 
 namespace hal {
 
+struct BoolPixel
+{
+    uchar val;
+    operator int() const { return val != 0 ? 1 : 0; }
+    operator float() const { return val != 0 ? 1.f : 0.f; }
+    operator double() const { return val != 0 ? 1.0 : 0.0; }
+};
+
 template<typename T, typename ST, typename QT> static
 void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 QT* sqsum, size_t _sqsumstep, ST* tilted, size_t _tiltedstep,
@@ -226,7 +234,7 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 ST s = sum[-cn] = 0;
                 for( x = 0; x < width; x += cn )
                 {
-                    s += src[x];
+                    s += (ST)src[x];
                     sum[x] = sum[x - sumstep] + s;
                 }
             }
@@ -244,8 +252,8 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 for( x = 0; x < width; x += cn )
                 {
                     T it = src[x];
-                    s += it;
-                    sq += (QT)it*it;
+                    s += (ST)it;
+                    sq += (QT)it*(QT)it;
                     ST t = sum[x - sumstep] + s;
                     QT tq = sqsum[x - sqsumstep] + sq;
                     sum[x] = t;
@@ -267,9 +275,9 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
             for( x = 0, s = 0, sq = 0; x < width; x += cn )
             {
                 T it = src[x];
-                buf[x] = tilted[x] = it;
-                s += it;
-                sq += (QT)it*it;
+                buf[x] = tilted[x] = (ST)it;
+                s += (ST)it;
+                sq += (QT)it*(QT)it;
                 sum[x] = s;
                 if( sqsum )
                     sqsum[x] = sq;
@@ -298,8 +306,8 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
             for( k = 0; k < cn; k++, src++, sum++, tilted++, buf++ )
             {
                 T it = src[0];
-                ST t0 = s = it;
-                QT tq0 = sq = (QT)it*it;
+                ST t0 = s = (ST)it;
+                QT tq0 = sq = (QT)it*(QT)it;
 
                 sum[-cn] = 0;
                 if( sqsum )
@@ -315,8 +323,8 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 {
                     ST t1 = buf[x];
                     buf[x - cn] = t1 + t0;
-                    t0 = it = src[x];
-                    tq0 = (QT)it*it;
+                    t0 = (ST)(it = src[x]);
+                    tq0 = (QT)it*(QT)it;
                     s += t0;
                     sq += tq0;
                     sum[x] = sum[x - sumstep] + s;
@@ -330,8 +338,8 @@ void integral_( const T* src, size_t _srcstep, ST* sum, size_t _sumstep,
                 {
                     ST t1 = buf[x];
                     buf[x - cn] = t1 + t0;
-                    t0 = it = src[x];
-                    tq0 = (QT)it*it;
+                    t0 = (ST)(it = src[x]);
+                    tq0 = (QT)it*(QT)it;
                     s += t0;
                     sq += tq0;
                     sum[x] = sum[x - sumstep] + s;
@@ -379,34 +387,46 @@ void integral(
         return;
 
 #define ONE_CALL(A, B, C) integral_<A, B, C>((const A*)src, srcstep, (B*)sum, sumstep, (C*)sqsum, sqsumstep, (B*)tilted, tstep, width, height, cn)
+#define DISPATCH_8BIT_INT(D, A) \
+    else if( depth == (D) && sdepth == CV_32S && sqdepth == CV_64F ) ONE_CALL(A, int, double); \
+    else if( depth == (D) && sdepth == CV_32S && sqdepth == CV_32F ) ONE_CALL(A, int, float); \
+    else if( depth == (D) && sdepth == CV_32S && sqdepth == CV_32S ) ONE_CALL(A, int, int); \
+    else if( depth == (D) && sdepth == CV_32F && sqdepth == CV_64F ) ONE_CALL(A, float, double); \
+    else if( depth == (D) && sdepth == CV_32F && sqdepth == CV_32F ) ONE_CALL(A, float, float); \
+    else if( depth == (D) && sdepth == CV_64F && sqdepth == CV_64F ) ONE_CALL(A, double, double)
+#define DISPATCH_FLOAT_COMBOS(D, A) \
+    else if( depth == (D) && sdepth == CV_32F && sqdepth == CV_64F ) ONE_CALL(A, float, double); \
+    else if( depth == (D) && sdepth == CV_32F && sqdepth == CV_32F ) ONE_CALL(A, float, float); \
+    else if( depth == (D) && sdepth == CV_64F && sqdepth == CV_64F ) ONE_CALL(A, double, double)
 
-    if( depth == CV_8U && sdepth == CV_32S && sqdepth == CV_64F )
-        ONE_CALL(uchar, int, double);
-    else if( depth == CV_8U && sdepth == CV_32S && sqdepth == CV_32F )
-        ONE_CALL(uchar, int, float);
-    else if( depth == CV_8U && sdepth == CV_32S && sqdepth == CV_32S )
-        ONE_CALL(uchar, int, int);
-    else if( depth == CV_8U && sdepth == CV_32F && sqdepth == CV_64F )
-        ONE_CALL(uchar, float, double);
-    else if( depth == CV_8U && sdepth == CV_32F && sqdepth == CV_32F )
-        ONE_CALL(uchar, float, float);
-    else if( depth == CV_8U && sdepth == CV_64F && sqdepth == CV_64F )
-        ONE_CALL(uchar, double, double);
+    if( false ) {}
+    DISPATCH_8BIT_INT(CV_8U, uchar);
+    DISPATCH_8BIT_INT(CV_8S, schar);
+    DISPATCH_8BIT_INT(CV_Bool, BoolPixel);
     else if( depth == CV_16U && sdepth == CV_64F && sqdepth == CV_64F )
         ONE_CALL(ushort, double, double);
     else if( depth == CV_16S && sdepth == CV_64F && sqdepth == CV_64F )
         ONE_CALL(short, double, double);
-    else if( depth == CV_32F && sdepth == CV_32F && sqdepth == CV_64F )
-        ONE_CALL(float, float, double);
-    else if( depth == CV_32F && sdepth == CV_32F && sqdepth == CV_32F )
-        ONE_CALL(float, float, float);
-    else if( depth == CV_32F && sdepth == CV_64F && sqdepth == CV_64F )
-        ONE_CALL(float, double, double);
+    else if( depth == CV_32U && sdepth == CV_64F && sqdepth == CV_64F )
+        ONE_CALL(unsigned, double, double);
+    else if( depth == CV_32S && sdepth == CV_64F && sqdepth == CV_64F )
+        ONE_CALL(int, double, double);
+    else if( depth == CV_64U && sdepth == CV_64F && sqdepth == CV_64F )
+        ONE_CALL(uint64, double, double);
+    else if( depth == CV_64S && sdepth == CV_64F && sqdepth == CV_64F )
+        ONE_CALL(int64, double, double);
+    DISPATCH_FLOAT_COMBOS(CV_16F, hfloat);
+    DISPATCH_FLOAT_COMBOS(CV_16BF, bfloat);
+    DISPATCH_FLOAT_COMBOS(CV_32F, float);
+    DISPATCH_FLOAT_COMBOS(CV_8F_E4M3FN, fp8_t);
+    DISPATCH_FLOAT_COMBOS(CV_8F_E4M3FNUZ, fp8a_t);
     else if( depth == CV_64F && sdepth == CV_64F && sqdepth == CV_64F )
         ONE_CALL(double, double, double);
     else
         CV_Error(Error::StsUnsupportedFormat, "");
 
+#undef DISPATCH_FLOAT_COMBOS
+#undef DISPATCH_8BIT_INT
 #undef ONE_CALL
 }
 
@@ -418,7 +438,7 @@ void integral(InputArray _src, OutputArray _sum, OutputArray _sqsum, OutputArray
 
     int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
     if( sdepth <= 0 )
-        sdepth = depth == CV_8U ? CV_32S : CV_64F;
+        sdepth = (depth == CV_8U || depth == CV_8S || depth == CV_Bool) ? CV_32S : CV_64F;
     if ( sqdepth <= 0 )
          sqdepth = CV_64F;
     sdepth = CV_MAT_DEPTH(sdepth), sqdepth = CV_MAT_DEPTH(sqdepth);

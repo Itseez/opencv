@@ -2829,17 +2829,20 @@ example. In case of multi-channel images, sums for each channel are accumulated 
 
 @anchor integral_depths
 Supported depth combinations:
-Input depth (src.depth()) | sdepth    | sqdepth
---------------------------|-----------|---------------------------
-CV_8U                     | -1/CV_32S | -1/CV_32S/CV_32F/CV_64F
-CV_8U                     | CV_32F    | -1/CV_32F/CV_64F
-CV_8U                     | CV_64F    | -1/CV_64F
-CV_16U/CV_16S             | -1/CV_64F | -1/CV_64F
-CV_32F                    | CV_32F    | -1/CV_32F/CV_64F
-CV_32F                    | -1/CV_64F | -1/CV_64F
-CV_64F                    | -1/CV_64F | -1/CV_64F
+Input depth (src.depth())               | sdepth    | sqdepth
+----------------------------------------|-----------|---------------------------
+CV_8U / CV_8S / CV_Bool                 | -1/CV_32S | -1/CV_32S/CV_32F/CV_64F
+CV_8U / CV_8S / CV_Bool                 | CV_32F    | -1/CV_32F/CV_64F
+CV_8U / CV_8S / CV_Bool                 | CV_64F    | -1/CV_64F
+CV_16U / CV_16S                         | -1/CV_64F | -1/CV_64F
+CV_16F / CV_16BF / CV_8F_*              | CV_32F    | -1/CV_32F/CV_64F
+CV_16F / CV_16BF / CV_8F_*              | -1/CV_64F | -1/CV_64F
+CV_32U / CV_32S / CV_64U / CV_64S       | -1/CV_64F | -1/CV_64F
+CV_32F                                  | CV_32F    | -1/CV_32F/CV_64F
+CV_32F                                  | -1/CV_64F | -1/CV_64F
+CV_64F                                  | -1/CV_64F | -1/CV_64F
 
-When sdepth is -1, it means CV_32S for CV_8U input and CV_64F otherwise. When sqdepth is -1, it
+When sdepth is -1, it means CV_32S for CV_8U, CV_8S, and CV_Bool inputs, and CV_64F otherwise. When sqdepth is -1, it
 means CV_64F. Other combinations raise an error, except in the OpenCL case below.
 
 @note When src is CV_8UC1, sum is a UMat, OpenCL is used and tilted is not requested, any sdepth and
@@ -2853,7 +2856,7 @@ original image are shown, as well as the relative pixels in the integral images 
 
 ![integral calculation example](pics/integral.png)
 
-@param src input image as \f$W \times H\f$, 8-bit, 16-bit or floating-point (32f or 64f).
+@param src input image as \f$W \times H\f$, 8-bit, 16-bit, 32-bit, 64-bit, or floating-point (8f, 16f, 16bf, 32f, or 64f).
 @param sum integral image as \f$(W+1)\times (H+1)\f$ , 32-bit integer or floating-point (32f or 64f).
 @param sqsum integral image for squared pixel values; it is \f$(W+1)\times (H+1)\f$ array of depth
 sqdepth (double-precision floating-point (64f) by default).
