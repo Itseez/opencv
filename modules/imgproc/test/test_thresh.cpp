@@ -760,4 +760,49 @@ TEST(Imgproc_Threshold, outOfRangeAndNaN)
     EXPECT_DOUBLE_EQ(0.5, dst64f.at<double>(0, 2));
 }
 
+TEST(Imgproc_Threshold, multiChannelAndReturnValue)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16U, CV_32F };
+    const int channels[] = { 2, 3, 4 };
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        const double thresh = (depth == CV_32F) ? 0.25 : 127.5;
+        const double expectedRet = (depth == CV_32F) ? 0.25 : 127.0;
+        const double maxval = (depth == CV_32F) ? 1.5 : 220.0;
+        const double tol = (depth == CV_32F) ? 1e-5 : 0.0;
+
+        for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ++ci)
+        {
+            const int cn = channels[ci];
+            Mat src(23, 29, CV_MAKETYPE(depth, cn));
+            rng.fill(src, RNG::UNIFORM, Scalar::all(0.0), Scalar::all(depth == CV_32F ? 1.0 : 255.0));
+
+            for (size_t ti = 0; ti < sizeof(threshTypes) / sizeof(threshTypes[0]); ++ti)
+            {
+                const int ttype = threshTypes[ti];
+                Mat dst, ref;
+                const double ret = cv::threshold(src, dst, thresh, maxval, ttype);
+                EXPECT_DOUBLE_EQ(expectedRet, ret)
+                    << "return value mismatch: depth=" << depth << " cn=" << cn << " type=" << ttype;
+                EXPECT_EQ(src.size(), dst.size());
+                EXPECT_EQ(src.type(), dst.type());
+
+                calcThresholdRef(src, ref, thresh, maxval, ttype);
+                EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), tol)
+                    << "multi-channel mismatch: depth=" << depth << " cn=" << cn << " type=" << ttype;
+            }
+        }
+    }
+}
+
 }} // namespace
