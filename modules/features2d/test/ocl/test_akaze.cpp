@@ -73,6 +73,144 @@ TEST(Features2d_AKAZE, ocl_accuracy)
     EXPECT_GT(match_rate, 0.95f) << "Descriptor match rate should be > 95%, got " << match_rate;
 }
 
+static void requireDiscreteOpenCL()
+{
+    if (!cv::ocl::useOpenCL() || cv::ocl::Device::getDefault().hostUnifiedMemory())
+        throw SkipTestException("Requires OpenCL device without host-unified memory");
+}
+
+static Mat makeSyntheticFeatureImage(RNG& rng)
+{
+    Mat img(280, 340, CV_8UC1);
+    rng.fill(img, RNG::UNIFORM, 15, 95);
+    for (int r = 0; r < 14; ++r)
+        for (int c = 0; c < 17; ++c)
+            if ((r * 3 + c) % 2 == 0)
+                img(Rect(c * 20 + 2, r * 20 + 2, 14, 14)).setTo(Scalar(225));
+    return img;
+}
+
+// The parameter is a class_id outside the 4 levels (0..3) of 2 octaves with 2 sublevels each
+typedef testing::TestWithParam<int> Features2d_AKAZE_OclInvalidClassId;
+
+TEST_P(Features2d_AKAZE_OclInvalidClassId, ocl_rejects_invalid_class_id)
+{
+#if defined(_M_IX86) || defined(__i386__)
+    throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
+#else
+    requireDiscreteOpenCL();
+    const int badLevel = GetParam();
+    Mat img = makeSyntheticFeatureImage(theRNG());
+    UMat uimg;
+    img.copyTo(uimg);
+
+    Ptr<AKAZE> akaze = AKAZE::create(AKAZE::DESCRIPTOR_MLDB_UPRIGHT, 0, 3, 0.001f, 2, 2);
+    vector<KeyPoint> detected;
+    akaze->detect(img, detected);
+    ASSERT_GE(detected.size(), 2u);
+
+    vector<KeyPoint> kps = { detected[0], detected[1] };
+    kps[1].class_id = badLevel;
+
+    UMat udesc(1, 61, CV_8UC1, Scalar::all(0xAB));
+    EXPECT_THROW(akaze->compute(uimg, kps, udesc), cv::Exception);
+
+    // Pre-filled output buffer must remain untouched when validation fails before allocation
+    Mat check = udesc.getMat(ACCESS_READ);
+    ASSERT_EQ(1, check.rows);
+    ASSERT_EQ(61, check.cols);
+    EXPECT_EQ(0xAB, check.at<uchar>(0, 0));
+#endif
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_AKAZE_OclInvalidClassId, testing::Values(-1, 2 * 2));
+
+typedef testing::TestWithParam<testing::tuple<float, float> > Features2d_AKAZE_OclTieRounding;
+
+static std::string akazeOclTieRoundingName(
+    const testing::TestParamInfo<Features2d_AKAZE_OclTieRounding::ParamType>& info)
+{
+    const int off100 = cvRound(testing::get<0>(info.param) * 100.0f);
+    const int sz = cvRound(testing::get<1>(info.param));
+    std::ostringstream oss;
+    oss << "off_" << (off100 / 100);
+    const int frac = off100 % 100;
+    if (frac != 0)
+        oss << '_' << (frac % 10 == 0 ? frac / 10 : frac);
+    oss << "_sz_" << sz;
+    return oss.str();
+}
+
+TEST_P(Features2d_AKAZE_OclTieRounding, ocl_matches_cpu_at_tie_sizes_and_half_pixels)
+{
+#if defined(_M_IX86) || defined(__i386__)
+    throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
+#else
+    requireDiscreteOpenCL();
+    const float off = testing::get<0>(GetParam());
+    const float sz = testing::get<1>(GetParam());
+
+    Mat img = makeSyntheticFeatureImage(theRNG());
+    UMat uimg;
+    img.copyTo(uimg);
+
+    Ptr<AKAZE> akaze = AKAZE::create(AKAZE::DESCRIPTOR_MLDB_UPRIGHT);
+
+    vector<KeyPoint> kpsCpu, kpsOcl;
+    // Include a near-border point (11.5 - 12 -> sample -0.5) and interior grid points in octave 0
+    kpsCpu.push_back(KeyPoint(11.0f + off, 11.0f + off, sz, 0.0f, 1.0f, 0, 2));
+    for (int y = 60; y <= 200; y += 35)
+        for (int x = 60; x <= 270; x += 35)
+            kpsCpu.push_back(KeyPoint((float)x + off, (float)y + off, sz, 0.0f, 1.0f, 0, 2));
+    kpsOcl = kpsCpu;
+
+    Mat descCpu;
+    UMat descOclU;
+    akaze->compute(img, kpsCpu, descCpu);
+    akaze->compute(uimg, kpsOcl, descOclU);
+    Mat descOcl = descOclU.getMat(ACCESS_READ);
+    ASSERT_EQ(descCpu.size(), descOcl.size());
+    EXPECT_EQ(0.0, cvtest::norm(descCpu, descOcl, NORM_HAMMING))
+        << "off=" << off << " sz=" << sz;
+#endif
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_AKAZE_OclTieRounding,
+    testing::Combine(
+        testing::Values(0.0f, 0.25f, 0.5f),
+        testing::Values(4.0f, 5.0f, 6.0f, 7.0f, 9.0f, 11.0f, 13.0f)),
+    akazeOclTieRoundingName);
+
+TEST(Features2d_AKAZE, ocl_rounds_octave1_tie_scale_to_even)
+{
+#if defined(_M_IX86) || defined(__i386__)
+    throw SkipTestException("AKAZE OpenCL path is disabled on 32-bit x86");
+#else
+    requireDiscreteOpenCL();
+    Mat img = makeSyntheticFeatureImage(theRNG());
+    UMat uimg;
+    img.copyTo(uimg);
+
+    Ptr<AKAZE> akaze = AKAZE::create(AKAZE::DESCRIPTOR_MLDB_UPRIGHT);
+
+    // Octave 1 (octave_ratio = 2, class_id = 4): size 10 gives scale_f = 2.5 -> even scale 2
+    vector<KeyPoint> kpsLo, kpsTie, kpsHi;
+    for (int y = 70; y <= 190; y += 40)
+        for (int x = 70; x <= 250; x += 45)
+        {
+            kpsLo.push_back(KeyPoint((float)x, (float)y, 9.6f, 0.0f, 1.0f, 1, 4));
+            kpsTie.push_back(KeyPoint((float)x, (float)y, 10.0f, 0.0f, 1.0f, 1, 4));
+            kpsHi.push_back(KeyPoint((float)x, (float)y, 10.4f, 0.0f, 1.0f, 1, 4));
+        }
+    UMat uLo, uTie, uHi;
+    akaze->compute(uimg, kpsLo, uLo);
+    akaze->compute(uimg, kpsTie, uTie);
+    akaze->compute(uimg, kpsHi, uHi);
+    EXPECT_EQ(0.0, cvtest::norm(uTie.getMat(ACCESS_READ), uLo.getMat(ACCESS_READ), NORM_HAMMING));
+    EXPECT_GT(cvtest::norm(uTie.getMat(ACCESS_READ), uHi.getMat(ACCESS_READ), NORM_HAMMING), 50.0);
+#endif
+}
+
 TEST(Features2d_KAZE, ocl_accuracy)
 {
     Mat testImg(640, 480, CV_8U);
@@ -134,6 +272,42 @@ TEST(Features2d_KAZE, ocl_accuracy)
     EXPECT_GT(matched_kpts, (int)(kp_cpu.size() * 0.9f)) << "Should match at least 90% of keypoints by position";
     EXPECT_LT(avg_diff, 0.01f) << "Average descriptor difference should be < 0.01, got " << avg_diff;
 }
+
+// The parameters pick the extended descriptor and the keypoint size
+typedef testing::TestWithParam<testing::tuple<bool, float> > Features2d_KAZE_OclTieRounding;
+
+TEST_P(Features2d_KAZE_OclTieRounding, ocl_rounds_tie_scale_to_even)
+{
+    requireDiscreteOpenCL();
+    const bool extended = testing::get<0>(GetParam());
+    const float sz = testing::get<1>(GetParam());
+    Mat img = makeSyntheticFeatureImage(theRNG());
+    UMat uimg;
+    img.copyTo(uimg);
+
+    Ptr<KAZE> kaze = KAZE::create(extended, true, 0.001f, 4, 4, KAZE::DIFF_PM_G2);
+    auto computeAtSize = [&](float s) -> Mat {
+        vector<KeyPoint> kps;
+        for (int y = 70; y <= 210; y += 35)
+            for (int x = 70; x <= 280; x += 35)
+                kps.push_back(KeyPoint((float)x, (float)y, s, 0.0f, 1.0f, 0, 2));
+        UMat udesc;
+        kaze->compute(uimg, kps, udesc);
+        return udesc.getMat(ACCESS_READ).clone();
+    };
+
+    // Even-half ties (5/2=2.5 -> 2, 9/2=4.5 -> 4) must match s - 0.2 and differ from s + 0.2;
+    // odd-half ties (7/2=3.5 -> 4, 11/2=5.5 -> 6) must match s + 0.2 and differ from s - 0.2
+    const bool evenHalf = sz == 5.0f || sz == 9.0f;
+    Mat dLo = computeAtSize(sz - 0.2f);
+    Mat dAt = computeAtSize(sz);
+    Mat dHi = computeAtSize(sz + 0.2f);
+    EXPECT_LE(cvtest::norm(dAt, evenHalf ? dLo : dHi, NORM_INF), 1e-6);
+    EXPECT_GT(cvtest::norm(dAt, evenHalf ? dHi : dLo, NORM_INF), 1e-2);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Features2d_KAZE_OclTieRounding, testing::Combine(
+    testing::Bool(), testing::Values(5.0f, 7.0f, 9.0f, 11.0f)));
 
 }} // namespace
 
