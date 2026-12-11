@@ -820,6 +820,1155 @@ TEST(Test_TFLite_Importer, TransposeConvolutionOptions)
     expectTFLiteRejected(transposeConv(transposeConvParams(2, 0)), "stride_h must be positive");
 }
 
+namespace tflite_input_bounds_fixture {
+
+using flatbuffers::FlatBufferBuilder;
+using flatbuffers::Offset;
+using namespace opencv_tflite;
+
+enum OptionsKind
+{
+    OPT_NONE = 0,
+    OPT_ADD,
+    OPT_CONV2D,
+    OPT_DW_CONV2D,
+    OPT_RESHAPE,
+    OPT_CONCAT,
+    OPT_PACK,
+    OPT_RESIZE_BILINEAR,
+    OPT_REDUCER,
+    OPT_SPLIT,
+    OPT_STRIDED_SLICE,
+    OPT_FULLY_CONNECTED,
+    OPT_POOL2D
+};
+
+struct QuantSpec
+{
+    bool present = false;
+    bool hasScale = true;
+    std::vector<float> scale{0.5f};
+    bool hasZeroPoint = true;
+    std::vector<int64_t> zeroPoint{0};
+
+    static QuantSpec valid(float s = 0.5f, int64_t zp = 0)
+    {
+        QuantSpec q;
+        q.present = true;
+        q.hasScale = true;
+        q.scale = {s};
+        q.hasZeroPoint = true;
+        q.zeroPoint = {zp};
+        return q;
+    }
+};
+
+struct Spec
+{
+    BuiltinOperator op = BuiltinOperator_ADD;
+    const char* customCode = nullptr;
+    OptionsKind optionsKind = OPT_NONE;
+    std::vector<int32_t> reshapeNewShape;
+    bool hasCustomOptions = false;
+    std::vector<uint8_t> customOptions;
+    std::vector<int32_t> inputs;
+    std::vector<int32_t> outputs;
+    bool hasSecondOp = false;
+    BuiltinOperator secondOp = BuiltinOperator_ADD;
+    OptionsKind secondOptionsKind = OPT_NONE;
+    std::vector<int32_t> secondInputs;
+    std::vector<int32_t> secondOutputs;
+    std::vector<int32_t> graphInputs;
+    std::vector<int32_t> graphOutputs;
+    std::vector<std::vector<int32_t> > shapes;
+    std::vector<TensorType> types;
+    std::vector<uint32_t> tensorBuffers;
+    std::vector<std::vector<uint8_t> > buffers{std::vector<uint8_t>()};
+    bool quantized = false;
+    std::vector<QuantSpec> tensorQuants;
+    int unnamedTensor = -1;
+    int shapelessTensor = -1;
+};
+
+template <typename T>
+static std::vector<uint8_t> rawBytes(const std::vector<T>& values)
+{
+    std::vector<uint8_t> bytes(values.size() * sizeof(T));
+    if (!bytes.empty())
+        std::memcpy(bytes.data(), values.data(), bytes.size());
+    return bytes;
+}
+
+static std::vector<uint8_t> floatBytes(const std::vector<float>& values)
+{
+    return rawBytes<float>(values);
+}
+
+static void makeBuiltinOptions(FlatBufferBuilder& fbb, OptionsKind kind,
+                               const std::vector<int32_t>& reshapeNewShape,
+                               int32_t packValuesCount,
+                               BuiltinOptions& builtinType, Offset<void>& builtin)
+{
+    builtinType = BuiltinOptions_NONE;
+    builtin = 0;
+    switch (kind)
+    {
+    case OPT_ADD:
+        builtinType = BuiltinOptions_AddOptions;
+        builtin = CreateAddOptions(fbb, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_CONV2D:
+        builtinType = BuiltinOptions_Conv2DOptions;
+        builtin = CreateConv2DOptions(fbb, Padding_SAME, 1, 1, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_DW_CONV2D:
+        builtinType = BuiltinOptions_DepthwiseConv2DOptions;
+        builtin = CreateDepthwiseConv2DOptions(fbb, Padding_SAME, 1, 1, 1, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_RESHAPE:
+        builtinType = BuiltinOptions_ReshapeOptions;
+        builtin = CreateReshapeOptionsDirect(fbb, reshapeNewShape.empty() ? nullptr : &reshapeNewShape).Union();
+        break;
+    case OPT_CONCAT:
+        builtinType = BuiltinOptions_ConcatenationOptions;
+        builtin = CreateConcatenationOptions(fbb, 1, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_PACK:
+        builtinType = BuiltinOptions_PackOptions;
+        builtin = CreatePackOptions(fbb, packValuesCount, 0).Union();
+        break;
+    case OPT_RESIZE_BILINEAR:
+        builtinType = BuiltinOptions_ResizeBilinearOptions;
+        builtin = CreateResizeBilinearOptions(fbb, false, false).Union();
+        break;
+    case OPT_REDUCER:
+        builtinType = BuiltinOptions_ReducerOptions;
+        builtin = CreateReducerOptions(fbb, false).Union();
+        break;
+    case OPT_SPLIT:
+        builtinType = BuiltinOptions_SplitOptions;
+        builtin = CreateSplitOptions(fbb, 1).Union();
+        break;
+    case OPT_STRIDED_SLICE:
+        builtinType = BuiltinOptions_StridedSliceOptions;
+        builtin = CreateStridedSliceOptions(fbb, 0, 0, 0, 0, 0).Union();
+        break;
+    case OPT_FULLY_CONNECTED:
+        builtinType = BuiltinOptions_FullyConnectedOptions;
+        builtin = CreateFullyConnectedOptions(fbb, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_POOL2D:
+        builtinType = BuiltinOptions_Pool2DOptions;
+        builtin = CreatePool2DOptions(fbb, Padding_SAME, 2, 2, 2, 2, ActivationFunctionType_NONE).Union();
+        break;
+    case OPT_NONE:
+    default:
+        break;
+    }
+}
+
+static std::vector<char> buildModel(const Spec& s)
+{
+    FlatBufferBuilder fbb;
+    std::vector<Offset<OperatorCode> > codes;
+    codes.push_back(CreateOperatorCodeDirect(fbb, static_cast<int8_t>(s.op), s.customCode, 1, s.op));
+    if (s.hasSecondOp)
+        codes.push_back(CreateOperatorCodeDirect(fbb, static_cast<int8_t>(s.secondOp), nullptr, 1, s.secondOp));
+
+    std::vector<float> defaultScale{0.5f};
+    std::vector<int64_t> defaultZero{0};
+
+    std::vector<Offset<Tensor> > tensors;
+    for (size_t i = 0; i < s.shapes.size(); ++i)
+    {
+        const std::string name = i == 0 ? "input" : cv::format("tensor%d", (int)i);
+        const TensorType tt = i < s.types.size() ? s.types[i] : TensorType_FLOAT32;
+        const uint32_t bufIdx = i < s.tensorBuffers.size() ? s.tensorBuffers[i] : 0u;
+        Offset<QuantizationParameters> qp = 0;
+        if (i < s.tensorQuants.size())
+        {
+            const QuantSpec& q = s.tensorQuants[i];
+            if (q.present)
+            {
+                qp = CreateQuantizationParametersDirect(
+                    fbb, nullptr, nullptr,
+                    q.hasScale ? &q.scale : nullptr,
+                    q.hasZeroPoint ? &q.zeroPoint : nullptr);
+            }
+        }
+        else if (s.quantized)
+        {
+            qp = CreateQuantizationParametersDirect(fbb, nullptr, nullptr, &defaultScale, &defaultZero);
+        }
+        tensors.push_back(CreateTensorDirect(fbb,
+                                             (int)i == s.shapelessTensor ? nullptr : &s.shapes[i],
+                                             tt, bufIdx,
+                                             (int)i == s.unnamedTensor ? nullptr : name.c_str(),
+                                             qp, false, 0, nullptr, true));
+    }
+
+    Offset<void> builtin = 0;
+    BuiltinOptions builtinType = BuiltinOptions_NONE;
+    makeBuiltinOptions(fbb, s.optionsKind, s.reshapeNewShape,
+                       static_cast<int32_t>(s.inputs.size()), builtinType, builtin);
+
+    std::vector<Offset<Operator> > operators;
+    operators.push_back(CreateOperatorDirect(fbb, 0, &s.inputs, &s.outputs, builtinType, builtin,
+                                             s.hasCustomOptions ? &s.customOptions : nullptr));
+    if (s.hasSecondOp)
+    {
+        Offset<void> secondBuiltin = 0;
+        BuiltinOptions secondBuiltinType = BuiltinOptions_NONE;
+        makeBuiltinOptions(fbb, s.secondOptionsKind, s.reshapeNewShape,
+                           static_cast<int32_t>(s.secondInputs.size()), secondBuiltinType, secondBuiltin);
+        operators.push_back(CreateOperatorDirect(fbb, 1, &s.secondInputs, &s.secondOutputs,
+                                                 secondBuiltinType, secondBuiltin));
+    }
+
+    std::vector<Offset<SubGraph> > subgraphs;
+    subgraphs.push_back(CreateSubGraphDirect(fbb, &tensors, &s.graphInputs, &s.graphOutputs, &operators, "main"));
+
+    std::vector<Offset<Buffer> > buffers;
+    for (size_t i = 0; i < s.buffers.size(); ++i)
+        buffers.push_back(s.buffers[i].empty() ? CreateBuffer(fbb) : CreateBufferDirect(fbb, &s.buffers[i]));
+
+    FinishModelBuffer(fbb, CreateModelDirect(fbb, 3, &codes, &subgraphs, "input_bounds", &buffers));
+    return std::vector<char>(fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
+}
+
+static void expectRejected(const Spec& s, const char* reason)
+{
+    SCOPED_TRACE(reason);
+    const std::vector<char> model = buildModel(s);
+    try
+    {
+        (void)readNetFromTFLite(model.data(), model.size());
+        FAIL() << "Invalid TFLite model was accepted";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+    }
+}
+
+static Net expectAccepted(const Spec& s)
+{
+    const std::vector<char> model = buildModel(s);
+    Net net;
+    EXPECT_NO_THROW(net = readNetFromTFLite(model.data(), model.size()));
+    return net;
+}
+
+static Spec makeBinaryAdd(bool int8Mode = false)
+{
+    Spec s;
+    s.op = BuiltinOperator_ADD;
+    s.optionsKind = OPT_ADD;
+    s.shapes = {{1, 4}, {1, 4}, {1, 4}};
+    s.types = int8Mode
+        ? std::vector<TensorType>{TensorType_INT8, TensorType_INT8, TensorType_INT8}
+        : std::vector<TensorType>{TensorType_FLOAT32, TensorType_FLOAT32, TensorType_FLOAT32};
+    s.tensorBuffers = {0, 0, 0};
+    s.inputs = {0, 1};
+    s.outputs = {2};
+    s.graphInputs = {0, 1};
+    s.graphOutputs = {2};
+    s.quantized = int8Mode;
+    if (int8Mode)
+        s.tensorQuants = {QuantSpec::valid(), QuantSpec::valid(), QuantSpec::valid()};
+    return s;
+}
+
+static Spec makeConv(BuiltinOperator op, bool int8Mode = false, bool withBias = false)
+{
+    Spec s;
+    s.op = op;
+    s.optionsKind = (op == BuiltinOperator_CONV_2D) ? OPT_CONV2D : OPT_DW_CONV2D;
+    if (withBias)
+    {
+        // Tensors: 0=input, 1=filter, 2=bias, 3=output
+        s.shapes = {{1, 2, 2, 1}, {1, 1, 1, 1}, {1}, {1, 2, 2, 1}};
+        if (int8Mode)
+        {
+            s.types = {TensorType_INT8, TensorType_INT8, TensorType_INT32, TensorType_INT8};
+            s.buffers = {std::vector<uint8_t>(), std::vector<uint8_t>{1}, rawBytes<int32_t>({0})};
+            s.quantized = true;
+            s.tensorQuants = {QuantSpec::valid(), QuantSpec::valid(), QuantSpec::valid(), QuantSpec::valid()};
+        }
+        else
+        {
+            s.types = {TensorType_FLOAT32, TensorType_FLOAT32, TensorType_FLOAT32, TensorType_FLOAT32};
+            s.buffers = {std::vector<uint8_t>(), floatBytes({2.0f}), floatBytes({0.0f})};
+        }
+        s.tensorBuffers = {0, 1, 2, 0};
+        s.inputs = {0, 1, 2};
+        s.outputs = {3};
+        s.graphInputs = {0};
+        s.graphOutputs = {3};
+        return s;
+    }
+
+    // OHWI filter [1, 1, 1, 1] works for both CONV_2D and DEPTHWISE_CONV_2D
+    s.shapes = {{1, 2, 2, 1}, {1, 1, 1, 1}, {1, 2, 2, 1}};
+    if (int8Mode)
+    {
+        s.types = {TensorType_INT8, TensorType_INT8, TensorType_INT8};
+        s.buffers = {std::vector<uint8_t>(), std::vector<uint8_t>{1}};
+        s.quantized = true;
+        s.tensorQuants = {QuantSpec::valid(), QuantSpec::valid(), QuantSpec::valid()};
+    }
+    else
+    {
+        s.types = {TensorType_FLOAT32, TensorType_FLOAT32, TensorType_FLOAT32};
+        s.buffers = {std::vector<uint8_t>(), floatBytes({2.0f})};
+    }
+    s.tensorBuffers = {0, 1, 0};
+    s.inputs = {0, 1, -1};
+    s.outputs = {2};
+    s.graphInputs = {0};
+    s.graphOutputs = {2};
+    return s;
+}
+
+}  // namespace tflite_input_bounds_fixture
+
+TEST(Test_TFLite_Importer, EltwiseOmittedAndUnderArityInputs)
+{
+    using namespace tflite_input_bounds_fixture;
+
+    // Benign two-input FP32 ADD control with forward verification.
+    {
+        Spec ok = makeBinaryAdd(false);
+        Net net = expectAccepted(ok);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat a = (Mat_<float>(1, 4) << 1.0f, 2.0f, 3.0f, 4.0f);
+        Mat b = (Mat_<float>(1, 4) << 10.0f, 20.0f, 30.0f, 40.0f);
+        net.setInput(a, "input");
+        net.setInput(b, "tensor1");
+        Mat out = net.forward();
+        Mat ref = (Mat_<float>(1, 4) << 11.0f, 22.0f, 33.0f, 44.0f);
+        normAssert(ref, out);
+    }
+
+    // Primary reproducer pattern: trailing omitted optional input (-1), under-arity, and out-of-range inputs in ADD.
+    {
+        Spec trailingMinus1 = makeBinaryAdd(false);
+        trailingMinus1.inputs = {0, 1, -1};
+        expectRejected(trailingMinus1, "ADD input 2 must not be omitted");
+
+        Spec secondMinus1 = makeBinaryAdd(false);
+        secondMinus1.inputs = {0, -1};
+        expectRejected(secondMinus1, "ADD input 1 must not be omitted");
+
+        Spec firstMinus1 = makeBinaryAdd(false);
+        firstMinus1.inputs = {-1, 0};
+        expectRejected(firstMinus1, "ADD input 0 must not be omitted");
+
+        Spec oneInput = makeBinaryAdd(false);
+        oneInput.inputs = {0};
+        expectRejected(oneInput, "ADD operator requires at least 2 input(s)");
+
+        Spec zeroInputs = makeBinaryAdd(false);
+        zeroInputs.inputs = {};
+        expectRejected(zeroInputs, "ADD operator requires at least 2 input(s)");
+
+        Spec outOfRange = makeBinaryAdd(false);
+        outOfRange.inputs = {0, 99};
+        expectRejected(outOfRange, "operator input tensor index out of range");
+
+        Spec negTwo = makeBinaryAdd(false);
+        negTwo.inputs = {0, -2};
+        expectRejected(negTwo, "operator input tensor index must be non-negative or -1");
+
+        // Absent AddOptions falls back to ActivationFunctionType_NONE safely.
+        Spec noOpts = makeBinaryAdd(false);
+        noOpts.optionsKind = OPT_NONE;
+        expectAccepted(noOpts);
+    }
+
+    // Benign FP32 ADD with a constant second tensor, plus unnamed constant rejection.
+    {
+        Spec constAdd = makeBinaryAdd(false);
+        constAdd.graphInputs = {0};
+        constAdd.tensorBuffers = {0, 1, 0};
+        constAdd.buffers = {std::vector<uint8_t>(), floatBytes({0.5f, 1.5f, 2.5f, 3.5f})};
+        Net net = expectAccepted(constAdd);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat a = (Mat_<float>(1, 4) << 1.0f, 2.0f, 3.0f, 4.0f);
+        net.setInput(a, "input");
+        Mat out = net.forward();
+        Mat ref = (Mat_<float>(1, 4) << 1.5f, 3.5f, 5.5f, 7.5f);
+        normAssert(ref, out);
+
+        Spec unnamedConst = constAdd;
+        unnamedConst.unnamedTensor = 1;
+        expectRejected(unnamedConst, "tensorName");
+    }
+
+    // Unary Eltwise (NEG): valid 1-input control and negative arity / -1 cases.
+    {
+        Spec neg;
+        neg.op = BuiltinOperator_NEG;
+        neg.shapes = {{1, 4}, {1, 4}};
+        neg.tensorBuffers = {0, 0};
+        neg.inputs = {0};
+        neg.outputs = {1};
+        neg.graphInputs = {0};
+        neg.graphOutputs = {1};
+        expectAccepted(neg);
+
+        Spec negEmpty = neg;
+        negEmpty.inputs = {};
+        expectRejected(negEmpty, "NEG operator requires at least 1 input(s)");
+
+        Spec negOmitted = neg;
+        negOmitted.inputs = {-1};
+        expectRejected(negOmitted, "NEG input 0 must not be omitted");
+
+        Spec negTrailingOmitted = neg;
+        negTrailingOmitted.inputs = {0, -1};
+        expectRejected(negTrailingOmitted, "NEG input 1 must not be omitted");
+    }
+
+    // INT8 ADD: valid control, omitted -1 rejection, and every scalar quantization invariant conjunct.
+    {
+        Spec int8Add = makeBinaryAdd(true);
+        expectAccepted(int8Add);
+
+        Spec int8Omitted = int8Add;
+        int8Omitted.inputs = {0, -1};
+        expectRejected(int8Omitted, "ADD input 1 must not be omitted");
+
+        // Output tensor quantization conjuncts (tensor index 2).
+        {
+            Spec noQuant = int8Add;
+            noQuant.tensorQuants[2].present = false;
+            expectRejected(noQuant, "ADD output tensor is missing quantization parameters");
+
+            Spec noScale = int8Add;
+            noScale.tensorQuants[2].hasScale = false;
+            expectRejected(noScale, "ADD output tensor is missing quantization scale");
+
+            Spec emptyScale = int8Add;
+            emptyScale.tensorQuants[2].scale.clear();
+            expectRejected(emptyScale, "ADD output tensor quantization scale must have 1 element");
+
+            Spec multiScale = int8Add;
+            multiScale.tensorQuants[2].scale = {0.5f, 0.25f};
+            expectRejected(multiScale, "ADD output tensor quantization scale must have 1 element");
+
+            Spec noZero = int8Add;
+            noZero.tensorQuants[2].hasZeroPoint = false;
+            expectRejected(noZero, "ADD output tensor is missing quantization zero_point");
+
+            Spec emptyZero = int8Add;
+            emptyZero.tensorQuants[2].zeroPoint.clear();
+            expectRejected(emptyZero, "ADD output tensor quantization zero_point must have 1 element");
+
+            Spec multiZero = int8Add;
+            multiZero.tensorQuants[2].zeroPoint = {0, 1};
+            expectRejected(multiZero, "ADD output tensor quantization zero_point must have 1 element");
+
+            Spec zeroScale = int8Add;
+            zeroScale.tensorQuants[2].scale = {0.0f};
+            expectRejected(zeroScale, "ADD output quantization scale must be non-zero");
+
+            Spec overflowZero = int8Add;
+            overflowZero.tensorQuants[2].zeroPoint = {std::numeric_limits<int64_t>::max()};
+            expectRejected(overflowZero, "ADD output tensor quantization zero_point out of int range");
+        }
+
+        // Input tensor quantization conjuncts (tensor indices 0 and 1).
+        {
+            Spec noQuant = int8Add;
+            noQuant.tensorQuants[1].present = false;
+            expectRejected(noQuant, "ADD input tensor is missing quantization parameters");
+
+            Spec noScale = int8Add;
+            noScale.tensorQuants[0].hasScale = false;
+            expectRejected(noScale, "ADD input tensor is missing quantization scale");
+
+            Spec emptyScale = int8Add;
+            emptyScale.tensorQuants[1].scale.clear();
+            expectRejected(emptyScale, "ADD input tensor quantization scale must have 1 element");
+
+            Spec multiScale = int8Add;
+            multiScale.tensorQuants[1].scale = {0.5f, 0.25f};
+            expectRejected(multiScale, "ADD input tensor quantization scale must have 1 element");
+
+            Spec noZero = int8Add;
+            noZero.tensorQuants[1].hasZeroPoint = false;
+            expectRejected(noZero, "ADD input tensor is missing quantization zero_point");
+
+            Spec emptyZero = int8Add;
+            emptyZero.tensorQuants[1].zeroPoint.clear();
+            expectRejected(emptyZero, "ADD input tensor quantization zero_point must have 1 element");
+
+            Spec multiZero = int8Add;
+            multiZero.tensorQuants[0].zeroPoint = {0, 1};
+            expectRejected(multiZero, "ADD input tensor quantization zero_point must have 1 element");
+
+            Spec underflowZero = int8Add;
+            underflowZero.tensorQuants[1].zeroPoint = {std::numeric_limits<int64_t>::min()};
+            expectRejected(underflowZero, "ADD input tensor quantization zero_point out of int range");
+        }
+    }
+}
+
+TEST(Test_TFLite_Importer, ConvAndReshapeOptionalInputs)
+{
+    using namespace tflite_input_bounds_fixture;
+
+    // FP32 CONV_2D with omitted optional bias (-1) stays accepted and runs forward cleanly.
+    {
+        Spec conv = makeConv(BuiltinOperator_CONV_2D, false);
+        Net net = expectAccepted(conv);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat inp(std::vector<int>{1, 1, 2, 2}, CV_32F, Scalar(1.0f));
+        net.setInput(inp, "input");
+        Mat out = net.forward();
+        normAssert(Mat(std::vector<int>{1, 1, 2, 2}, CV_32F, Scalar(2.0f)), out);
+
+        Spec omitInp = conv;
+        omitInp.inputs = {-1, 1};
+        expectRejected(omitInp, "CONV_2D required input 0 must not be omitted");
+
+        Spec omitFilter = conv;
+        omitFilter.inputs = {0, -1};
+        expectRejected(omitFilter, "CONV_2D required input 1 must not be omitted");
+
+        Spec underArity = conv;
+        underArity.inputs = {0};
+        expectRejected(underArity, "CONV_2D operator requires at least 2 input(s)");
+
+        Spec extraOmitted = conv;
+        extraOmitted.inputs = {0, 1, -1, -1};
+        expectRejected(extraOmitted, "CONV_2D input 3 must not be omitted");
+
+        Spec non4dFilter = conv;
+        non4dFilter.shapes[1] = {1, 1};
+        expectRejected(non4dFilter, "convolution filter must be a non-empty 4D constant tensor");
+
+        Spec empty4dFilter = conv;
+        empty4dFilter.shapes[1] = {0, 1, 1, 1};
+        expectRejected(empty4dFilter, "convolution filter must be a non-empty 4D constant tensor");
+
+        Spec int8ConvNoBias = makeConv(BuiltinOperator_CONV_2D, true, false);
+        expectRejected(int8ConvNoBias, "INT8 convolution requires a bias tensor");
+
+        Spec int8ConvValid = makeConv(BuiltinOperator_CONV_2D, true, true);
+        expectAccepted(int8ConvValid);
+
+        Spec int8ConvNoFilterQuant = int8ConvValid;
+        int8ConvNoFilterQuant.tensorQuants[1].present = false;
+        expectRejected(int8ConvNoFilterQuant, "INT8 convolution filter is missing quantization parameters");
+
+        Spec int8ConvNoFilterScale = int8ConvValid;
+        int8ConvNoFilterScale.tensorQuants[1].hasScale = false;
+        expectRejected(int8ConvNoFilterScale, "INT8 convolution filter is missing quantization scale");
+    }
+
+    // FP32 DEPTHWISE_CONV_2D with omitted optional bias (-1) stays accepted; required slots and INT8 quant guarded.
+    {
+        Spec dw = makeConv(BuiltinOperator_DEPTHWISE_CONV_2D, false);
+        Net net = expectAccepted(dw);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat inp(std::vector<int>{1, 1, 2, 2}, CV_32F, Scalar(1.0f));
+        net.setInput(inp, "input");
+        Mat out = net.forward();
+        normAssert(Mat(std::vector<int>{1, 1, 2, 2}, CV_32F, Scalar(2.0f)), out);
+
+        Spec omitInp = dw;
+        omitInp.inputs = {-1, 1};
+        expectRejected(omitInp, "DEPTHWISE_CONV_2D required input 0 must not be omitted");
+
+        Spec omitFilter = dw;
+        omitFilter.inputs = {0, -1};
+        expectRejected(omitFilter, "DEPTHWISE_CONV_2D required input 1 must not be omitted");
+
+        Spec underArity = dw;
+        underArity.inputs = {0};
+        expectRejected(underArity, "DEPTHWISE_CONV_2D operator requires at least 2 input(s)");
+
+        Spec extraOmitted = dw;
+        extraOmitted.inputs = {0, 1, -1, -1};
+        expectRejected(extraOmitted, "DEPTHWISE_CONV_2D input 3 must not be omitted");
+
+        Spec non4dFilter = dw;
+        non4dFilter.shapes[1] = {1, 1};
+        expectRejected(non4dFilter, "depthwise convolution filter must be a non-empty 4D constant tensor");
+
+        Spec int8DwNoBias = makeConv(BuiltinOperator_DEPTHWISE_CONV_2D, true, false);
+        expectRejected(int8DwNoBias, "INT8 depthwise convolution requires a bias tensor");
+
+        Spec int8DwValid = makeConv(BuiltinOperator_DEPTHWISE_CONV_2D, true, true);
+        expectAccepted(int8DwValid);
+
+        Spec int8DwNoFilterQuant = int8DwValid;
+        int8DwNoFilterQuant.tensorQuants[1].present = false;
+        expectRejected(int8DwNoFilterQuant, "INT8 depthwise convolution filter is missing quantization parameters");
+
+        Spec int8DwNoFilterScale = int8DwValid;
+        int8DwNoFilterScale.tensorQuants[1].hasScale = false;
+        expectRejected(int8DwNoFilterScale, "INT8 depthwise convolution filter is missing quantization scale");
+    }
+
+    // FULLY_CONNECTED: omitted optional bias (-1) runs forward cleanly; required inputs 0/1 and extra -1 guarded.
+    {
+        Spec fc;
+        fc.op = BuiltinOperator_FULLY_CONNECTED;
+        fc.optionsKind = OPT_FULLY_CONNECTED;
+        fc.shapes = {{1, 2}, {2, 2}, {1, 2}};
+        fc.tensorBuffers = {0, 1, 0};
+        fc.buffers = {std::vector<uint8_t>(), floatBytes({1.0f, 0.0f, 0.0f, 2.0f})};
+        fc.inputs = {0, 1, -1};
+        fc.outputs = {2};
+        fc.graphInputs = {0};
+        fc.graphOutputs = {2};
+        Net net = expectAccepted(fc);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat inp = (Mat_<float>(1, 2) << 3.0f, 4.0f);
+        net.setInput(inp, "input");
+        Mat out = net.forward();
+        Mat ref = (Mat_<float>(1, 2) << 3.0f, 8.0f);
+        normAssert(ref, out);
+
+        Spec omitInp = fc;
+        omitInp.inputs = {-1, 1};
+        expectRejected(omitInp, "FULLY_CONNECTED required input 0 must not be omitted");
+
+        Spec omitWeights = fc;
+        omitWeights.inputs = {0, -1};
+        expectRejected(omitWeights, "FULLY_CONNECTED required input 1 must not be omitted");
+
+        Spec underArity = fc;
+        underArity.inputs = {0};
+        expectRejected(underArity, "FULLY_CONNECTED operator requires at least 2 input(s)");
+
+        Spec extraOmitted = fc;
+        extraOmitted.inputs = {0, 1, -1, -1};
+        expectRejected(extraOmitted, "FULLY_CONNECTED input 3 must not be omitted");
+    }
+
+    // Convolution2DTransposeBias: required inputs 0/1, extra -1, and 4D filter guarded.
+    {
+        Spec deconv;
+        deconv.op = BuiltinOperator_CUSTOM;
+        deconv.customCode = "Convolution2DTransposeBias";
+        deconv.hasCustomOptions = true;
+        deconv.customOptions = tflite_fixture::transposeConvParams();
+        deconv.shapes = {{1, 2, 2, 1}, {1, 2, 2, 1}, {1}, {1, 4, 4, 1}};
+        deconv.tensorBuffers = {0, 1, 2, 0};
+        deconv.buffers = {std::vector<uint8_t>(),
+                          std::vector<uint8_t>(4 * sizeof(float), 0),
+                          std::vector<uint8_t>(sizeof(float), 0)};
+        deconv.inputs = {0, 1, 2};
+        deconv.outputs = {3};
+        deconv.graphInputs = {0};
+        deconv.graphOutputs = {3};
+
+        Spec omitInp = deconv;
+        omitInp.inputs = {-1, 1, 2};
+        expectRejected(omitInp, "Convolution2DTransposeBias required input 0 must not be omitted");
+
+        Spec omitFilter = deconv;
+        omitFilter.inputs = {0, -1, 2};
+        expectRejected(omitFilter, "Convolution2DTransposeBias required input 1 must not be omitted");
+
+        Spec underArity = deconv;
+        underArity.inputs = {0};
+        expectRejected(underArity, "Convolution2DTransposeBias operator requires at least 2 input(s)");
+
+        Spec extraOmitted = deconv;
+        extraOmitted.inputs = {0, 1, 2, -1};
+        expectRejected(extraOmitted, "Convolution2DTransposeBias input 3 must not be omitted");
+
+        Spec non4dFilter = deconv;
+        non4dFilter.shapes[1] = {2, 2};
+        expectRejected(non4dFilter, "deconvolution filter must be a non-empty 4D constant tensor");
+    }
+
+    // RESHAPE: omitted optional shape tensor (-1) falls back to ReshapeOptions; input 0 and options guarded.
+    {
+        Spec reshape;
+        reshape.op = BuiltinOperator_RESHAPE;
+        reshape.optionsKind = OPT_RESHAPE;
+        reshape.reshapeNewShape = {1, 4};
+        reshape.shapes = {{1, 2, 2}, {1, 4}};
+        reshape.tensorBuffers = {0, 0};
+        reshape.inputs = {0, -1};
+        reshape.outputs = {1};
+        reshape.graphInputs = {0};
+        reshape.graphOutputs = {1};
+        Net net = expectAccepted(reshape);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat inp(std::vector<int>{1, 2, 2}, CV_32F, Scalar(1.0f));
+        net.setInput(inp, "input");
+        Mat out = net.forward();
+        EXPECT_EQ(shape(out), MatShape({1, 4}));
+
+        Spec omitInp = reshape;
+        omitInp.inputs = {-1};
+        expectRejected(omitInp, "RESHAPE required input 0 must not be omitted");
+
+        Spec zeroInps = reshape;
+        zeroInps.inputs = {};
+        expectRejected(zeroInps, "RESHAPE operator requires at least 1 input(s)");
+
+        Spec extraOmitted = reshape;
+        extraOmitted.inputs = {0, -1, -1};
+        expectRejected(extraOmitted, "RESHAPE input 2 must not be omitted");
+
+        Spec missingOpts = reshape;
+        missingOpts.optionsKind = OPT_NONE;
+        expectRejected(missingOpts, "options");
+
+        Spec missingNewShape = reshape;
+        missingNewShape.reshapeNewShape.clear();
+        expectRejected(missingNewShape, "options->new_shape()");
+    }
+}
+
+TEST(Test_TFLite_Importer, SiblingOperatorsInputBounds)
+{
+    using namespace tflite_input_bounds_fixture;
+
+    // CONCATENATION: valid 2-input control, omitted -1, empty inputs, and unnamed const tensor.
+    {
+        Spec concat;
+        concat.op = BuiltinOperator_CONCATENATION;
+        concat.optionsKind = OPT_CONCAT;
+        concat.shapes = {{1, 2}, {1, 2}, {1, 4}};
+        concat.tensorBuffers = {0, 1, 0};
+        concat.buffers = {std::vector<uint8_t>(), floatBytes({1.0f, 2.0f})};
+        concat.inputs = {0, 1};
+        concat.outputs = {2};
+        concat.graphInputs = {0};
+        concat.graphOutputs = {2};
+        expectAccepted(concat);
+
+        Spec omitSecond = concat;
+        omitSecond.inputs = {0, -1};
+        expectRejected(omitSecond, "CONCATENATION input 1 must not be omitted");
+
+        Spec omitFirst = concat;
+        omitFirst.inputs = {-1, 0};
+        expectRejected(omitFirst, "CONCATENATION input 0 must not be omitted");
+
+        Spec empty = concat;
+        empty.inputs = {};
+        expectRejected(empty, "CONCATENATION operator requires at least 1 input(s)");
+
+        Spec unnamed = concat;
+        unnamed.unnamedTensor = 1;
+        expectRejected(unnamed, "tensorName");
+    }
+
+    // PACK: valid control, omitted -1, empty inputs, unnamed input tensor, and shapeless input tensor.
+    {
+        Spec pack;
+        pack.op = BuiltinOperator_PACK;
+        pack.optionsKind = OPT_PACK;
+        pack.shapes = {{1, 2}, {1, 2}, {2, 1, 2}};
+        pack.tensorBuffers = {0, 0, 0};
+        pack.inputs = {0, 1};
+        pack.outputs = {2};
+        pack.graphInputs = {0, 1};
+        pack.graphOutputs = {2};
+        expectAccepted(pack);
+
+        Spec unnamed = pack;
+        unnamed.unnamedTensor = 1;
+        unnamed.graphInputs = {0};
+        expectRejected(unnamed, "inpName");
+
+        Spec shapeless = pack;
+        shapeless.shapelessTensor = 1;
+        shapeless.graphInputs = {0};
+        expectRejected(shapeless, "inpShape");
+
+        Spec omitSecond = pack;
+        omitSecond.inputs = {0, -1};
+        expectRejected(omitSecond, "PACK input 1 must not be omitted");
+
+        Spec omitFirst = pack;
+        omitFirst.inputs = {-1, 0};
+        expectRejected(omitFirst, "PACK input 0 must not be omitted");
+
+        Spec empty = pack;
+        empty.inputs = {};
+        expectRejected(empty, "PACK operator requires at least 1 input(s)");
+    }
+
+    // PAD, RESIZE_BILINEAR, TRANSPOSE, MEAN (parseReduce), SPLIT, PRELU: 2 required inputs, no -1.
+    auto checkBinaryOp = [](BuiltinOperator op, OptionsKind optKind, const char* opName) {
+        Spec s;
+        s.op = op;
+        s.optionsKind = optKind;
+        s.shapes = {{1, 2, 2, 1}, {2}, {1, 2, 2, 1}};
+        s.types = {TensorType_FLOAT32, TensorType_INT32, TensorType_FLOAT32};
+        s.tensorBuffers = {0, 0, 0};
+        s.outputs = {2};
+        s.graphInputs = {0};
+        s.graphOutputs = {2};
+
+        s.inputs = {0, -1};
+        expectRejected(s, cv::format("%s input 1 must not be omitted", opName).c_str());
+        s.inputs = {-1, 1};
+        expectRejected(s, cv::format("%s input 0 must not be omitted", opName).c_str());
+        s.inputs = {0};
+        expectRejected(s, cv::format("%s operator requires at least 2 input(s)", opName).c_str());
+    };
+    checkBinaryOp(BuiltinOperator_PAD, OPT_NONE, "PAD");
+    checkBinaryOp(BuiltinOperator_RESIZE_BILINEAR, OPT_RESIZE_BILINEAR, "RESIZE_BILINEAR");
+    checkBinaryOp(BuiltinOperator_TRANSPOSE, OPT_NONE, "TRANSPOSE");
+    checkBinaryOp(BuiltinOperator_MEAN, OPT_REDUCER, "MEAN");
+    checkBinaryOp(BuiltinOperator_SPLIT, OPT_SPLIT, "SPLIT");
+    checkBinaryOp(BuiltinOperator_PRELU, OPT_NONE, "PRELU");
+
+    // STRIDED_SLICE: 4 required inputs, no -1.
+    {
+        Spec ss;
+        ss.op = BuiltinOperator_STRIDED_SLICE;
+        ss.optionsKind = OPT_STRIDED_SLICE;
+        ss.shapes = {{1, 4}, {2}, {2}, {2}, {1, 4}};
+        ss.tensorBuffers = {0, 0, 0, 0, 0};
+        ss.outputs = {4};
+        ss.graphInputs = {0};
+        ss.graphOutputs = {4};
+
+        ss.inputs = {0, 1, 2, -1};
+        expectRejected(ss, "STRIDED_SLICE input 3 must not be omitted");
+        ss.inputs = {-1, 1, 2, 3};
+        expectRejected(ss, "STRIDED_SLICE input 0 must not be omitted");
+        ss.inputs = {0, 1, 2};
+        expectRejected(ss, "STRIDED_SLICE operator requires at least 4 input(s)");
+    }
+
+    // TFLite_Detection_PostProcess: 3 required inputs, no -1.
+    {
+        Spec det;
+        det.op = BuiltinOperator_CUSTOM;
+        det.customCode = "TFLite_Detection_PostProcess";
+        det.shapes = {{1, 1, 4}, {1, 1, 2}, {1, 4}, {1, 1, 4}};
+        det.tensorBuffers = {0, 0, 0, 0};
+        det.outputs = {3};
+        det.graphInputs = {0, 1};
+        det.graphOutputs = {3};
+
+        det.inputs = {0, -1, 2};
+        expectRejected(det, "TFLite_Detection_PostProcess input 1 must not be omitted");
+        det.inputs = {0, 1};
+        expectRejected(det, "TFLite_Detection_PostProcess operator requires at least 3 input(s)");
+    }
+
+    // Unary / pooling / activation / quant operators: reject empty or -1 inputs.
+    auto checkUnaryOp = [](BuiltinOperator op, OptionsKind optKind, const char* customCode,
+                           const char* opName, bool int8Mode = false) {
+        Spec s;
+        s.op = op;
+        s.customCode = customCode;
+        s.optionsKind = optKind;
+        s.shapes = {{1, 4, 4, 1}, {1, 2, 2, 1}};
+        if (int8Mode)
+        {
+            s.types = {TensorType_INT8, TensorType_INT8};
+            s.quantized = true;
+        }
+        s.tensorBuffers = {0, 0};
+        s.outputs = {1};
+        s.graphInputs = {0};
+        s.graphOutputs = {1};
+        if (customCode)
+        {
+            s.hasCustomOptions = true;
+            s.customOptions = tflite_fixture::poolParams();
+        }
+
+        s.inputs = {-1};
+        expectRejected(s, cv::format("%s input 0 must not be omitted", opName).c_str());
+        s.inputs = {};
+        expectRejected(s, cv::format("%s operator requires at least 1 input(s)", opName).c_str());
+    };
+    checkUnaryOp(BuiltinOperator_MAX_POOL_2D, OPT_POOL2D, nullptr, "MAX_POOL_2D");
+    checkUnaryOp(BuiltinOperator_CUSTOM, OPT_NONE, "MaxPoolingWithArgmax2D", "MaxPoolingWithArgmax2D");
+    checkUnaryOp(BuiltinOperator_QUANTIZE, OPT_NONE, nullptr, "QUANTIZE");
+    checkUnaryOp(BuiltinOperator_SOFTMAX, OPT_NONE, nullptr, "SOFTMAX");
+    checkUnaryOp(BuiltinOperator_SOFTMAX, OPT_NONE, nullptr, "SOFTMAX", true);
+    checkUnaryOp(BuiltinOperator_CAST, OPT_NONE, nullptr, "CAST");
+    checkUnaryOp(BuiltinOperator_RELU, OPT_NONE, nullptr, "RELU");
+
+    // MaxUnpooling2D: 2 required inputs, no -1.
+    {
+        Spec unpool;
+        unpool.op = BuiltinOperator_CUSTOM;
+        unpool.customCode = "MaxUnpooling2D";
+        unpool.hasCustomOptions = true;
+        unpool.customOptions = tflite_fixture::poolParams();
+        unpool.shapes = {{1, 2, 2, 1}, {1, 2, 2, 1}, {1, 4, 4, 1}};
+        unpool.tensorBuffers = {0, 0, 0};
+        unpool.outputs = {2};
+        unpool.graphInputs = {0, 1};
+        unpool.graphOutputs = {2};
+        unpool.inputs = {0, -1};
+        expectRejected(unpool, "MaxUnpooling2D input 1 must not be omitted");
+        unpool.inputs = {0};
+        expectRejected(unpool, "MaxUnpooling2D operator requires at least 2 input(s)");
+    }
+
+    // DEQUANTIZE: reject trailing omitted input (-1) on both empty-buffer and constant-buffer fast paths.
+    {
+        Spec deqEmpty;
+        deqEmpty.op = BuiltinOperator_DEQUANTIZE;
+        deqEmpty.shapes = {{1, 4}, {1, 4}};
+        deqEmpty.tensorBuffers = {0, 0};
+        deqEmpty.inputs = {0, -1};
+        deqEmpty.outputs = {1};
+        deqEmpty.graphInputs = {0};
+        deqEmpty.graphOutputs = {1};
+        expectRejected(deqEmpty, "DEQUANTIZE input 1 must not be omitted");
+
+        // Constant FP16 tensor [1.0, 2.0, 3.0, 4.0] converted on the populateNet fast path, then added to graph input.
+        Spec deqConst;
+        deqConst.op = BuiltinOperator_DEQUANTIZE;
+        deqConst.shapes = {{1, 4}, {1, 4}, {1, 4}, {1, 4}};
+        deqConst.types = {TensorType_FLOAT32, TensorType_FLOAT16, TensorType_FLOAT32, TensorType_FLOAT32};
+        deqConst.tensorBuffers = {0, 1, 0, 0};
+        deqConst.buffers = {std::vector<uint8_t>(), rawBytes<uint16_t>({0x3c00, 0x4000, 0x4200, 0x4400})};
+        deqConst.inputs = {1};
+        deqConst.outputs = {2};
+        deqConst.hasSecondOp = true;
+        deqConst.secondOp = BuiltinOperator_ADD;
+        deqConst.secondOptionsKind = OPT_ADD;
+        deqConst.secondInputs = {0, 2};
+        deqConst.secondOutputs = {3};
+        deqConst.graphInputs = {0};
+        deqConst.graphOutputs = {3};
+
+        Net net = expectAccepted(deqConst);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        Mat inp = (Mat_<float>(1, 4) << 10.0f, 20.0f, 30.0f, 40.0f);
+        net.setInput(inp, "input");
+        Mat out = net.forward();
+        Mat ref = (Mat_<float>(1, 4) << 11.0f, 22.0f, 33.0f, 44.0f);
+        normAssert(ref, out);
+
+        // Same non-empty constant buffer with trailing -1 must be rejected before the early-continue fast path.
+        Spec deqConstTrailingMinus1 = deqConst;
+        deqConstTrailingMinus1.inputs = {1, -1};
+        expectRejected(deqConstTrailingMinus1, "DEQUANTIZE input 1 must not be omitted");
+    }
+}
+
+TEST(Test_TFLite_Importer, OptionalSlotIndexBounds)
+{
+    using namespace tflite_input_bounds_fixture;
+    const char* outOfRange = "input tensor index out of range";
+
+    // CONV_2D and DEPTHWISE_CONV_2D: -1 in the bias slot stays accepted, while a non-negative
+    // bias index and any trailing index must be valid tensor indexes.
+    const BuiltinOperator convOps[] = {BuiltinOperator_CONV_2D, BuiltinOperator_DEPTHWISE_CONV_2D};
+    for (BuiltinOperator convOp : convOps)
+    {
+        SCOPED_TRACE(EnumNameBuiltinOperator(convOp));
+        Spec conv = makeConv(convOp, false);
+        expectAccepted(conv);
+        const int32_t numTensors = static_cast<int32_t>(conv.shapes.size());
+
+        Spec bias = conv;
+        bias.inputs = {0, 1, numTensors};
+        expectRejected(bias, outOfRange);
+        bias.inputs = {0, 1, std::numeric_limits<int32_t>::max()};
+        expectRejected(bias, outOfRange);
+
+        Spec trailing = conv;
+        trailing.inputs = {0, 1, -1, numTensors};
+        expectRejected(trailing, outOfRange);
+    }
+
+    // FULLY_CONNECTED: same policy for the optional bias slot.
+    {
+        Spec fc;
+        fc.op = BuiltinOperator_FULLY_CONNECTED;
+        fc.optionsKind = OPT_FULLY_CONNECTED;
+        fc.shapes = {{1, 2}, {2, 2}, {1, 2}};
+        fc.tensorBuffers = {0, 1, 0};
+        fc.buffers = {std::vector<uint8_t>(), floatBytes({1.0f, 0.0f, 0.0f, 2.0f})};
+        fc.inputs = {0, 1, -1};
+        fc.outputs = {2};
+        fc.graphInputs = {0};
+        fc.graphOutputs = {2};
+        expectAccepted(fc);
+
+        Spec bias = fc;
+        bias.inputs = {0, 1, 3};
+        expectRejected(bias, outOfRange);
+
+        Spec trailing = fc;
+        trailing.inputs = {0, 1, -1, 3};
+        expectRejected(trailing, outOfRange);
+    }
+
+    // Convolution2DTransposeBias: same policy for the optional bias slot.
+    {
+        Spec deconv;
+        deconv.op = BuiltinOperator_CUSTOM;
+        deconv.customCode = "Convolution2DTransposeBias";
+        deconv.hasCustomOptions = true;
+        deconv.customOptions = tflite_fixture::transposeConvParams();
+        deconv.shapes = {{1, 2, 2, 1}, {1, 2, 2, 1}, {1}, {1, 4, 4, 1}};
+        deconv.tensorBuffers = {0, 1, 2, 0};
+        deconv.buffers = {std::vector<uint8_t>(),
+                          std::vector<uint8_t>(4 * sizeof(float), 0),
+                          std::vector<uint8_t>(sizeof(float), 0)};
+        deconv.inputs = {0, 1, 2};
+        deconv.outputs = {3};
+        deconv.graphInputs = {0};
+        deconv.graphOutputs = {3};
+        expectAccepted(deconv);
+
+        Spec bias = deconv;
+        bias.inputs = {0, 1, 4};
+        expectRejected(bias, outOfRange);
+
+        Spec trailing = deconv;
+        trailing.inputs = {0, 1, 2, 4};
+        expectRejected(trailing, outOfRange);
+    }
+
+    // RESHAPE: the optional shape tensor may be -1 or a valid constant tensor, never out of range.
+    {
+        Spec reshape;
+        reshape.op = BuiltinOperator_RESHAPE;
+        reshape.optionsKind = OPT_RESHAPE;
+        reshape.reshapeNewShape = {1, 4};
+        reshape.shapes = {{1, 2, 2}, {2}, {1, 4}};
+        reshape.types = {TensorType_FLOAT32, TensorType_INT32, TensorType_FLOAT32};
+        reshape.tensorBuffers = {0, 1, 0};
+        reshape.buffers = {std::vector<uint8_t>(), rawBytes<int32_t>({1, 4})};
+        reshape.outputs = {2};
+        reshape.graphInputs = {0};
+        reshape.graphOutputs = {2};
+
+        reshape.inputs = {0, -1};
+        expectAccepted(reshape);
+
+        reshape.inputs = {0, 1};
+        Net net = expectAccepted(reshape);
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setPreferableTarget(DNN_TARGET_CPU);
+        net.setInput(Mat(std::vector<int>{1, 2, 2}, CV_32F, Scalar(1.0f)), "input");
+        EXPECT_EQ(shape(net.forward()), MatShape({1, 4}));
+
+        Spec shapeIdx = reshape;
+        shapeIdx.inputs = {0, 3};
+        expectRejected(shapeIdx, outOfRange);
+
+        Spec trailing = reshape;
+        trailing.inputs = {0, -1, 3};
+        expectRejected(trailing, outOfRange);
+    }
+}
+
+TEST(Test_TFLite_Importer, FixedArityPerOperator)
+{
+    using namespace tflite_input_bounds_fixture;
+
+    // Every dispatched operator with its minimum number of inputs. An input list one entry
+    // short must be rejected before the operator parser reads past the end of it.
+    struct Arity
+    {
+        BuiltinOperator op;
+        const char* customCode;
+        int minInputs;
+    };
+    const Arity operators[] = {
+        {BuiltinOperator_CONV_2D, nullptr, 2},
+        {BuiltinOperator_DEPTHWISE_CONV_2D, nullptr, 2},
+        {BuiltinOperator_FULLY_CONNECTED, nullptr, 2},
+        {BuiltinOperator_CUSTOM, "Convolution2DTransposeBias", 2},
+        {BuiltinOperator_ADD, nullptr, 2},
+        {BuiltinOperator_MUL, nullptr, 2},
+        {BuiltinOperator_SUB, nullptr, 2},
+        {BuiltinOperator_DIV, nullptr, 2},
+        {BuiltinOperator_SQUARED_DIFFERENCE, nullptr, 2},
+        {BuiltinOperator_MAXIMUM, nullptr, 2},
+        {BuiltinOperator_MINIMUM, nullptr, 2},
+        {BuiltinOperator_PAD, nullptr, 2},
+        {BuiltinOperator_CUSTOM, "MaxUnpooling2D", 2},
+        {BuiltinOperator_RESIZE_BILINEAR, nullptr, 2},
+        {BuiltinOperator_RESIZE_NEAREST_NEIGHBOR, nullptr, 2},
+        {BuiltinOperator_TRANSPOSE, nullptr, 2},
+        {BuiltinOperator_REDUCE_MAX, nullptr, 2},
+        {BuiltinOperator_MEAN, nullptr, 2},
+        {BuiltinOperator_SUM, nullptr, 2},
+        {BuiltinOperator_SPLIT, nullptr, 2},
+        {BuiltinOperator_PRELU, nullptr, 2},
+        {BuiltinOperator_CUSTOM, "TFLite_Detection_PostProcess", 3},
+        {BuiltinOperator_STRIDED_SLICE, nullptr, 4},
+        {BuiltinOperator_RESHAPE, nullptr, 1},
+        {BuiltinOperator_SQRT, nullptr, 1},
+        {BuiltinOperator_RSQRT, nullptr, 1},
+        {BuiltinOperator_NEG, nullptr, 1},
+        {BuiltinOperator_RELU, nullptr, 1},
+        {BuiltinOperator_HARD_SWISH, nullptr, 1},
+        {BuiltinOperator_LOGISTIC, nullptr, 1},
+        {BuiltinOperator_LEAKY_RELU, nullptr, 1},
+        {BuiltinOperator_MAX_POOL_2D, nullptr, 1},
+        {BuiltinOperator_AVERAGE_POOL_2D, nullptr, 1},
+        {BuiltinOperator_CUSTOM, "MaxPoolingWithArgmax2D", 1},
+        {BuiltinOperator_CONCATENATION, nullptr, 1},
+        {BuiltinOperator_PACK, nullptr, 1},
+        {BuiltinOperator_QUANTIZE, nullptr, 1},
+        {BuiltinOperator_DEQUANTIZE, nullptr, 1},
+        {BuiltinOperator_SOFTMAX, nullptr, 1},
+        {BuiltinOperator_CAST, nullptr, 1},
+    };
+    for (const Arity& a : operators)
+    {
+        const std::string name = a.customCode ? a.customCode : EnumNameBuiltinOperator(a.op);
+        SCOPED_TRACE(name);
+        Spec s;
+        s.op = a.op;
+        s.customCode = a.customCode;
+        s.shapes = {{1, 4}, {1, 4}, {1, 4}, {1, 4}, {1, 4}};
+        s.tensorBuffers = {0, 0, 0, 0, 0};
+        for (int i = 0; i < a.minInputs - 1; ++i)
+            s.inputs.push_back(i);
+        s.outputs = {4};
+        s.graphInputs = {0};
+        s.graphOutputs = {4};
+        const std::string reason = a.op == BuiltinOperator_DEQUANTIZE
+            ? std::string("DEQUANTIZE operator requires an input")
+            : cv::format("%s operator requires at least %d input(s)", name.c_str(), a.minInputs);
+        expectRejected(s, reason.c_str());
+    }
+
+    // Operators without an importer in this branch are rejected cleanly whatever their arity.
+    const BuiltinOperator unsupported[] = {BuiltinOperator_SLICE, BuiltinOperator_TOPK_V2,
+                                           BuiltinOperator_SELECT};
+    for (BuiltinOperator op : unsupported)
+    {
+        SCOPED_TRACE(EnumNameBuiltinOperator(op));
+        Spec s;
+        s.op = op;
+        s.shapes = {{1, 4}, {1, 4}};
+        s.tensorBuffers = {0, 0};
+        s.inputs = {0};
+        s.outputs = {1};
+        s.graphInputs = {0};
+        s.graphOutputs = {1};
+        expectRejected(s, EnumNameBuiltinOperator(op));
+    }
+}
+
 }}  // namespace
 
 #endif  // OPENCV_TEST_DNN_TFLITE
