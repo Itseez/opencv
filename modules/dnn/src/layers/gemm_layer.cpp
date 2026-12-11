@@ -297,6 +297,8 @@ public:
     // FIXME: fix if conditions if 1d mat is supported properly
     void broadcastCWtihBeta(int M, int N, const Mat &C) {
         broadcast_C.clear();
+        if (M == 0 || N == 0)
+            return;
         broadcast_C.resize(M * N, 0.f);
         if (beta != 0 && !C.empty()) {
             int real_ndims_C_ = real_ndims_C >= 0 ? real_ndims_C : C.dims;
@@ -357,68 +359,75 @@ public:
             thin_packed_B.shrink_to_fit();
 
             engine_B.release();
-            if (blobs[0].type() == CV_32F && gemmEngineEnabled()) {
-                std::vector<Mat> outputs;
-                outputs_arr.getMatVector(outputs);
-                const auto shape_A = shape(inputs[0]), shape_Y = shape(outputs[0]);
-                const int na = shape_A.back(), N = shape_Y.back();
-                const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
-                const int K = trans_a ? ma : na;
-                engine_B.pack(blobs[0].ptr<const float>(), blobs[0].step[0], N, K, trans_b);
-            }
-
-            bool mlas_packed = !engine_B.empty();
 #ifdef HAVE_MLAS
             packed_B_mlas.release();
             packed_B_mlas_M = packed_B_mlas_N = packed_B_mlas_K = 0;
-            if (!mlas_packed && mlasAvailable() && !opt.use_rvv) {
-                std::vector<Mat> outputs;
-                outputs_arr.getMatVector(outputs);
-                const auto shape_A = shape(inputs[0]);
-                const auto shape_Y = shape(outputs[0]);
-                const int na = shape_A[shape_A.size() - 1];
-                const int N  = shape_Y[shape_Y.size() - 1];
-                // rank-1 A / (N,) Y of the MatMul rewrite: M == 1 (see getMemoryShapes())
-                const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
-                const int M  = shape_Y.size() >= 2 ? shape_Y[shape_Y.size() - 2] : 1;
-                const int K  = trans_a ? ma : na;
-                const Mat& Bmat = blobs[0];
-                const int ldb = Bmat.size[Bmat.dims - 1];
-                const size_t packed_bytes = mlasSgemmPackBSize(trans_a, trans_b, N, K);
-                if (packed_bytes > 0 && packed_bytes <= static_cast<size_t>(INT_MAX)) {
-                    packed_B_mlas.create(1, static_cast<int>(packed_bytes), CV_8U);
-                    if (mlasSgemmPackB(trans_a, trans_b, N, K,
-                                       Bmat.ptr<const float>(), ldb,
-                                       packed_B_mlas.data)) {
-                        packed_B_mlas_M = M;
-                        packed_B_mlas_N = N;
-                        packed_B_mlas_K = K;
-                        mlas_packed = true;
-                    } else {
-                        packed_B_mlas.release();
-                    }
-                }
-            }
 #endif
-            if (!mlas_packed) {
-                fastGemmPackB(blobs[0], packed_B, trans_b, opt);
 
-                if (!trans_a && blobs[0].type() == CV_32F) {
+            const Mat& Bmat = blobs[0];
+            const int bN = trans_b ? Bmat.size[0] : Bmat.size[1];
+            const int bK = trans_b ? Bmat.size[1] : Bmat.size[0];
+            if (bN > 0 && bK > 0) {
+                if (Bmat.type() == CV_32F && gemmEngineEnabled()) {
                     std::vector<Mat> outputs;
                     outputs_arr.getMatVector(outputs);
-                    if (!outputs.empty()) {
-                        const auto &Y = outputs[0];
-                        const auto shape_Y = shape(Y);
-                        const int N = shape_Y.back();
-                        const int K = trans_b ? blobs[0].size[1] : blobs[0].size[0];
-                        const int rows_thin = flatten_a ? shape_Y[shape_Y.size() - 2]
-                                                        : (int)(Y.total() / (size_t)N);
-                        if (fastGemmThinEligible(rows_thin, N, K)) {
-                            thin_packed_B.resize(fastGemmThinPackBSize(N, K));
-                            const size_t ldb_K = trans_b ? 1 : N;
-                            const size_t ldb_N = trans_b ? K : 1;
-                            fastGemmThinPackB(N, K, blobs[0].ptr<const float>(),
-                                              ldb_K, ldb_N, thin_packed_B.data());
+                    const auto shape_A = shape(inputs[0]), shape_Y = shape(outputs[0]);
+                    const int na = shape_A.back(), N = shape_Y.back();
+                    const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
+                    const int K = trans_a ? ma : na;
+                    engine_B.pack(Bmat.ptr<const float>(), Bmat.step[0], N, K, trans_b);
+                }
+
+                bool mlas_packed = !engine_B.empty();
+#ifdef HAVE_MLAS
+                if (!mlas_packed && mlasAvailable() && !opt.use_rvv) {
+                    std::vector<Mat> outputs;
+                    outputs_arr.getMatVector(outputs);
+                    const auto shape_A = shape(inputs[0]);
+                    const auto shape_Y = shape(outputs[0]);
+                    const int na = shape_A[shape_A.size() - 1];
+                    const int N  = shape_Y[shape_Y.size() - 1];
+                    // rank-1 A / (N,) Y of the MatMul rewrite: M == 1 (see getMemoryShapes())
+                    const int ma = shape_A.size() >= 2 ? shape_A[shape_A.size() - 2] : 1;
+                    const int M  = shape_Y.size() >= 2 ? shape_Y[shape_Y.size() - 2] : 1;
+                    const int K  = trans_a ? ma : na;
+                    const int ldb = Bmat.size[Bmat.dims - 1];
+                    const size_t packed_bytes = mlasSgemmPackBSize(trans_a, trans_b, N, K);
+                    if (packed_bytes > 0 && packed_bytes <= static_cast<size_t>(INT_MAX)) {
+                        packed_B_mlas.create(1, static_cast<int>(packed_bytes), CV_8U);
+                        if (mlasSgemmPackB(trans_a, trans_b, N, K,
+                                           Bmat.ptr<const float>(), ldb,
+                                           packed_B_mlas.data)) {
+                            packed_B_mlas_M = M;
+                            packed_B_mlas_N = N;
+                            packed_B_mlas_K = K;
+                            mlas_packed = true;
+                        } else {
+                            packed_B_mlas.release();
+                        }
+                    }
+                }
+#endif
+                if (!mlas_packed) {
+                    fastGemmPackB(blobs[0], packed_B, trans_b, opt);
+
+                    if (!trans_a && blobs[0].type() == CV_32F) {
+                        std::vector<Mat> outputs;
+                        outputs_arr.getMatVector(outputs);
+                        if (!outputs.empty()) {
+                            const auto &Y = outputs[0];
+                            const auto shape_Y = shape(Y);
+                            const int N = shape_Y.back();
+                            const int K = trans_b ? blobs[0].size[1] : blobs[0].size[0];
+                            const int rows_thin = flatten_a ? shape_Y[shape_Y.size() - 2]
+                                                            : (int)(Y.total() / (size_t)N);
+                            if (fastGemmThinEligible(rows_thin, N, K)) {
+                                thin_packed_B.resize(fastGemmThinPackBSize(N, K));
+                                const size_t ldb_K = trans_b ? 1 : N;
+                                const size_t ldb_N = trans_b ? K : 1;
+                                fastGemmThinPackB(N, K, blobs[0].ptr<const float>(),
+                                                  ldb_K, ldb_N, thin_packed_B.data());
+                            }
                         }
                     }
                 }
@@ -490,7 +499,9 @@ public:
 
         // In flatten_a=false mode the output keeps A's leading dims, so the
         // GEMM row count spans those dims as well: rows = total(Y)/N.
-        const int rows = flatten_a ? M : (int)(Y.total() / (size_t)N);
+        const int rows = flatten_a ? M : (N == 0 ? 0 : (int)(Y.total() / (size_t)N));
+        if (rows == 0 || N == 0)
+            return;
 
         const bool engineB = constB(mode) && !engine_B.empty() && engine_B.n == N && engine_B.k == K;
         const bool haveC = constC(mode) || inputs.size() >= 3;
@@ -573,6 +584,13 @@ public:
                     std::memset(ptr_y + st, 0, (en - st) * sizeof(float));
                 }, nthreads);
             }
+        }
+
+        // Empty contraction (K == 0): A * B contributes nothing and B packing is skipped;
+        // Y already holds the bias (or zeros), so finish with any fused epilogue.
+        if (K == 0) {
+            fusion.run(Y);
+            return;
         }
 
         if (engineB) {
@@ -662,25 +680,39 @@ public:
 
         const auto shape_A = shape(A), shape_Y = shape(Y);
         size_t dims_A = shape_A.size();
+        int ma = dims_A >= 2 ? shape_A[dims_A - 2] : 1;
         int na = shape_A[dims_A - 1];
         size_t dims_Y = shape_Y.size();
         int N = shape_Y[dims_Y - 1];
-        const int rows = (int)(Y.total() / (size_t)N);
+        const int rows = (N == 0) ? 0 : (int)(Y.total() / (size_t)N);
+        if (rows == 0 || N == 0)
+            return;
 
-        // 2D views onto existing data, no copy; trans_a/trans_b via cv::gemm's own flags.
-        Mat Aview = A.reshape(1, (int)(A.total() / (size_t)na));
+        const int K = trans_a ? ma : na;
         Mat Yview = Y.reshape(1, rows);
-        const int flags = (trans_a ? GEMM_1_T : 0) | (trans_b ? GEMM_2_T : 0);
 
+        // As in the float path: Y starts as beta * C, and A * B is added to it.
         const bool haveC = constC(mode) || inputs.size() >= 3;
         if (haveC) {
             const Mat& C = (inputs.size() >= 3) ? inputs.back() : blobs.back();
             CV_CheckTypeEQ(C.depth(), CV_64F, "DNN/Gemm: C must be CV_64F to match A");
             fillBroadcastCDouble(rows, N, C, (double)beta, Yview);
-            cv::gemm(Aview, B, (double)alpha, Yview, 1.0, Yview, flags);
-        } else {
-            cv::gemm(Aview, B, (double)alpha, Mat(), 0.0, Yview, flags);
         }
+
+        // Empty contraction (K == 0): A * B contributes nothing, so Y is beta * C or zeros.
+        if (K == 0) {
+            if (!haveC)
+                Yview.setTo(0.0);
+            return;
+        }
+
+        // 2D views onto existing data, no copy; trans_a/trans_b via cv::gemm's own flags.
+        Mat Aview = A.reshape(1, (int)(A.total() / (size_t)na));
+        const int flags = (trans_a ? GEMM_1_T : 0) | (trans_b ? GEMM_2_T : 0);
+        if (haveC)
+            cv::gemm(Aview, B, (double)alpha, Yview, 1.0, Yview, flags);
+        else
+            cv::gemm(Aview, B, (double)alpha, Mat(), 0.0, Yview, flags);
     }
 
 #ifdef HAVE_CUDA

@@ -4984,6 +4984,153 @@ TEST(Test_Gemm, Rank1AFromMatMulRewrite)
     EXPECT_THROW(plainLayer->getMemoryShapes(inShapes, 1, outShapes, internals), cv::Exception);
 }
 
+// M, N or K == 0 must not crash, divide by zero, or throw "constant B is not pre-packed".
+// Params: {M, K, N}, constB, flatten_a, with bias, depth.
+typedef testing::TestWithParam<tuple<Vec3i, bool, bool, bool, int> > Test_Gemm_EmptyDims;
+
+TEST_P(Test_Gemm_EmptyDims, DoNotCrash)
+{
+    const Vec3i dims = get<0>(GetParam());
+    const int M = dims[0], K = dims[1], N = dims[2];
+    const bool constB = get<1>(GetParam()), flattenA = get<2>(GetParam()), withBias = get<3>(GetParam());
+    const int depth = get<4>(GetParam());
+
+    Mat A(M, K, depth);
+    Mat B(K, N, depth);
+    Mat C(1, N, depth);
+    if (N > 0)
+        randu(C, -1.f, 1.f);
+
+    LayerParams lp;
+    lp.type = "Gemm";
+    lp.name = "gemm_empty_dims";
+    lp.set("flatten_a", flattenA);
+    lp.set("constB", constB);
+    lp.set("have_bias", withBias);
+    if (withBias)
+    {
+        lp.set("constC", constB);
+        lp.set("real_ndims_C", flattenA ? 2 : 1);
+    }
+    if (constB)
+    {
+        lp.blobs.push_back(B);
+        if (withBias)
+            lp.blobs.push_back(C);
+    }
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs = {A};
+    if (!constB)
+    {
+        inputs.push_back(B);
+        if (withBias)
+            inputs.push_back(C);
+    }
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+    ASSERT_EQ(shape(outputs[0]), MatShape({M, N}));
+    EXPECT_EQ(outputs[0].depth(), depth);
+
+    Mat expected = Mat::zeros(M, N, depth);
+    if (withBias && M > 0 && N > 0)
+        repeat(C, M, 1, expected);
+    normAssert(outputs[0], expected, "Gemm empty-dims output mismatch", 1e-4, 1e-4);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_Gemm_EmptyDims, Combine(
+    Values(Vec3i(0, 128, 33),  // empty A (no rows), matches #31298
+           Vec3i(3, 4, 0),     // empty B (no columns)
+           Vec3i(3, 0, 4)),    // empty contraction dim
+    testing::Bool(), testing::Bool(), testing::Bool(), Values(CV_32F, CV_64F)));
+
+// K == 0 skips GEMM, so beta * C must still populate Y for both CV_32F and CV_64F.
+// Params: constB, flatten_a, depth.
+typedef testing::TestWithParam<tuple<bool, bool, int> > Test_Gemm_EmptyK;
+
+TEST_P(Test_Gemm_EmptyK, AppliesBetaToBias)
+{
+    const bool constB = get<0>(GetParam()), flattenA = get<1>(GetParam());
+    const int depth = get<2>(GetParam());
+    const int M = 3, N = 4;
+    const float beta = 2.0f;
+
+    Mat bias(1, N, depth);
+    randu(bias, -1.f, 1.f);
+    Mat A(M, 0, depth), B(0, N, depth);
+
+    LayerParams lp;
+    lp.type = "Gemm";
+    lp.name = "gemm_empty_k_bias";
+    lp.set("beta", beta);
+    lp.set("flatten_a", flattenA);
+    lp.set("constB", constB);
+    lp.set("constC", constB);
+    lp.set("have_bias", true);
+    lp.set("real_ndims_C", flattenA ? 2 : 1);
+    if (constB)
+    {
+        lp.blobs.push_back(B);
+        lp.blobs.push_back(bias);
+    }
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs = constB ? std::vector<Mat>{A} : std::vector<Mat>{A, B, bias};
+    std::vector<Mat> outputs;
+    runLayer(layer, inputs, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)1);
+
+    Mat expected;
+    repeat(bias * beta, M, 1, expected);
+    normAssert(outputs[0], expected, "Gemm empty-K bias/beta mismatch", 1e-4, 1e-4);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Test_Gemm_EmptyK, Combine(testing::Bool(), testing::Bool(), Values(CV_32F, CV_64F)));
+
+// Dynamic shapes transitioning between M == 0 and M > 0 must preserve constant-B packing.
+TEST(Test_Gemm, DynamicEmptyToNonEmpty)
+{
+    const int K = 128, N = 33;
+    Mat B(K, N, CV_32F), C(1, N, CV_32F);
+    randu(B, -1.f, 1.f);
+    randu(C, -1.f, 1.f);
+
+    LayerParams lp;
+    lp.type = "Gemm";
+    lp.name = "gemm_dynamic_empty";
+    lp.set("alpha", 1.f);
+    lp.set("beta", 1.f);
+    lp.set("constB", true);
+    lp.set("constC", true);
+    lp.set("have_bias", true);
+    lp.set("real_ndims_C", 2);
+    lp.blobs.push_back(B);
+    lp.blobs.push_back(C);
+
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    Mat A0(0, K, CV_32F), A1(5, K, CV_32F);
+    randu(A1, -1.f, 1.f);
+    std::vector<Mat> in0 = {A0}, in1 = {A1}, in2 = {A0};
+    std::vector<Mat> out0, out1, out2;
+
+    runLayer(layer, in0, out0);
+    EXPECT_EQ(shape(out0[0]), MatShape({0, N}));
+
+    runLayer(layer, in1, out1);
+    Mat expected1, cBroad;
+    repeat(C, 5, 1, cBroad);
+    gemm(A1, B, 1.0, cBroad, 1.0, expected1);
+    normAssert(out1[0], expected1, "Gemm dynamic non-empty after empty mismatch", 1e-4, 1e-4);
+
+    runLayer(layer, in2, out2);
+    EXPECT_EQ(shape(out2[0]), MatShape({0, N}));
+}
+
 TEST(Test_MatMul, FastGemmBatchDynamicAndPackedBroadcast)
 {
     const int batch = 3, M = 11, N = 19, K = 67;
