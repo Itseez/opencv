@@ -1684,10 +1684,10 @@ double cv::thresholdWithMask( InputArray _src, InputOutputArray _dst, InputArray
                 int v = type == THRESH_BINARY ? (ithresh >= 255 ? 0 : imaxval) :
                         type == THRESH_BINARY_INV ? (ithresh >= 255 ? imaxval : 0) :
                         /*type == THRESH_TRUNC ? imaxval :*/ 0;
-                dst.setTo(v);
+                dst.setTo(v, mask);
             }
             else
-                src.copyTo(dst);
+                src.copyTo(dst, mask);
             return thresh;
         }
 
@@ -1715,10 +1715,10 @@ double cv::thresholdWithMask( InputArray _src, InputOutputArray _dst, InputArray
                 int v = type == THRESH_BINARY ? (ithresh >= SHRT_MAX ? 0 : imaxval) :
                 type == THRESH_BINARY_INV ? (ithresh >= SHRT_MAX ? imaxval : 0) :
                 /*type == THRESH_TRUNC ? imaxval :*/ 0;
-                dst.setTo(v);
+                dst.setTo(v, mask);
             }
             else
-                src.copyTo(dst);
+                src.copyTo(dst, mask);
             return thresh;
         }
         thresh = ithresh;
@@ -1746,10 +1746,10 @@ double cv::thresholdWithMask( InputArray _src, InputOutputArray _dst, InputArray
                 int v = type == THRESH_BINARY ? (ithresh >= (int)USHRT_MAX ? 0 : imaxval) :
                         type == THRESH_BINARY_INV ? (ithresh >= (int)USHRT_MAX ? imaxval : 0) :
                   /*type == THRESH_TRUNC ? imaxval :*/ 0;
-                dst.setTo(v);
+                dst.setTo(v, mask);
             }
             else
-                src.copyTo(dst);
+                src.copyTo(dst, mask);
             return thresh;
         }
         thresh = ithresh;

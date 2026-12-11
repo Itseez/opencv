@@ -447,7 +447,8 @@ enum RetrievalModes {
 
 //! the contour approximation algorithm
 enum ContourApproximationModes {
-    /** TBD */
+    /** Outputs Freeman chain codes instead of contour points. The output uses `CV_8SC1` and is
+    experimental, so its representation may change in a future release. */
     CHAIN_CODE            = 0,
     /** stores absolutely all the contour points. That is, any 2 subsequent points (x1,y1) and
     (x2,y2) of the contour will be either horizontal, vertical or diagonal neighbors, that is,
@@ -460,7 +461,9 @@ enum ContourApproximationModes {
     CHAIN_APPROX_TC89_L1   = 3,
     /** applies one of the flavors of the Teh-Chin chain approximation algorithm @cite TehChin89 */
     CHAIN_APPROX_TC89_KCOS = 4,
-    /** TBD */
+    /** Uses the link-runs contour extraction algorithm. Prefer cv::findContoursLinkRuns() for
+    new code: using this mode through cv::findContours() is deprecated. If hierarchy is
+    requested, `mode` must be `RETR_CCOMP`; otherwise, `mode` is ignored. `offset` is ignored. */
     LINK_RUNS              = 5
 };
 
@@ -1275,8 +1278,8 @@ In-place operation is supported.
 
 @note The median filter uses #BORDER_REPLICATE internally to cope with border pixels, see #BorderTypes
 
-@param src input 1-, 3-, or 4-channel image; when ksize is 3 or 5, the image depth should be
-CV_8U, CV_16U, or CV_32F, for larger aperture sizes, it can only be CV_8U.
+@param src Input image. CV_8U supports any channel count. With ksize 3 or 5, CV_16U and CV_32F
+1-, 3-, or 4-channel images are also supported.
 @param dst destination array of the same size and type as src.
 @param ksize aperture linear size; it must be odd and positive, for example: 1, 3, 5, 7 ... (ksize = 1 returns the image unchanged)
 @sa  bilateralFilter, blur, boxFilter, GaussianBlur
@@ -2130,11 +2133,152 @@ src.size(), fx, and fy; the type of dst is the same as of src.
 \f[\texttt{(double)dsize.height/src.rows}\f]
 @param interpolation interpolation method, see #InterpolationFlags
 
+@note `src` may also be an N-D tensor or `std::vector<Mat>`/`std::vector<UMat>` -- see the
+@ref resize(InputArray,OutputArray,const ResizeParams&) overload below.
+
 @sa  warpAffine, warpPerspective, remap
  */
 CV_EXPORTS_W void resize( InputArray src, OutputArray dst,
                           Size dsize, double fx = 0, double fy = 0,
                           int interpolation = INTER_LINEAR );
+
+/** @brief Coordinate mapping convention used to align source and destination samples during resize.
+
+#ResizeCoord::PIXEL_CENTER is classic #resize's convention; the others are ONNX Resize's
+`coordinate_transformation_mode` values. All of them are resolved while the interpolation tables
+are built, so they all run the same kernels at the same speed. #INTER_AREA is the exception: its
+decimation geometry is tied to #ResizeCoord::PIXEL_CENTER, so it accepts no other mode.
+
+@note The bit-exact kernels behind #INTER_NEAREST_EXACT and #INTER_LINEAR_EXACT exist only for
+#ResizeCoord::PIXEL_CENTER, so those two flags are rejected with any other mode.
+
+@note #ResizeCoord::HALF_PIXEL_SYMMETRIC needs the true scale -- pass it via
+@ref cv::ResizeParams::fx "ResizeParams::fx" / @ref cv::ResizeParams::fy "ResizeParams::fy".
+#ResizeCoord::ALIGN_CORNERS uses only the input and output sizes, as ONNX defines it.
+*/
+enum class ResizeCoord
+{
+    PIXEL_CENTER = 0,       //!< OpenCV's fixed pixel-center formula (default, matches classic #resize)
+    HALF_PIXEL,             //!< ONNX Resize "half_pixel": `src = (dst + 0.5) * scale - 0.5`
+    PYTORCH_HALF_PIXEL,     //!< ONNX Resize "pytorch_half_pixel": #ResizeCoord::HALF_PIXEL, but `src = 0` when the output axis has length 1
+    ALIGN_CORNERS,          //!< ONNX Resize "align_corners": `src = dst * (srcLen-1)/(dstLen-1)`
+    ASYMMETRIC,             //!< ONNX Resize "asymmetric": `src = dst * scale`
+    TF_HALF_PIXEL_FOR_NN,   //!< ONNX Resize "tf_half_pixel_for_nn": `src = (dst + 0.5) * scale`
+    HALF_PIXEL_SYMMETRIC    //!< ONNX Resize "half_pixel_symmetric"; see @ref ResizeCoord note
+};
+
+/** @brief Index-rounding rule used by #cv::INTER_NEAREST in non-default coordinate modes.
+
+Applies when @ref cv::ResizeParams::coordMode "ResizeParams::coordMode" is not
+#ResizeCoord::PIXEL_CENTER; matches ONNX Resize's `nearest_mode` attribute. #ResizeCoord::PIXEL_CENTER
+always rounds down, which is what classic #resize does.
+
+The source coordinate is computed as ONNX Resize defines it, dividing by the scale, and a tie is
+only a coordinate whose fractional part is exactly 0.5: with `f = floor(x)`,
+#ResizeNearest::ROUND_PREFER_FLOOR picks `f + (x - f > 0.5)` and #ResizeNearest::ROUND_PREFER_CEIL
+picks `f + (x - f >= 0.5)`. The index is then clamped to the image.
+*/
+enum class ResizeNearest
+{
+    FLOOR = 0,          //!< always round down
+    CEIL,               //!< always round up
+    ROUND_PREFER_CEIL,  //!< round to nearest, ties go up
+    ROUND_PREFER_FLOOR  //!< round to nearest, ties go down (ONNX Resize's default)
+};
+
+/** @brief Parameters of the struct-based and batched #resize overload.
+
+Collects the output geometry and every interpolation flag in one place, like
+@ref cv::dnn::Image2BlobParams, so that #resize does not need a growing argument list.
+
+@sa resize
+*/
+struct CV_EXPORTS_W_SIMPLE ResizeParams
+{
+    CV_WRAP ResizeParams();
+
+    /** @brief Constructs the parameters from the output geometry.
+    @param dsize output spatial size, see @ref dsize.
+    @param fx horizontal scale factor, see @ref fx.
+    @param fy vertical scale factor, see @ref fy.
+    @param interpolation interpolation method, see @ref interpolation.
+    */
+    CV_WRAP ResizeParams(Size dsize, double fx = 0, double fy = 0, int interpolation = INTER_LINEAR);
+
+    //! output spatial size: the height/width of the last two dimensions for a batch, or of the whole
+    //! image for a single 2D input. When empty, it is computed from #fx and #fy, which then must be
+    //! positive.
+    CV_PROP_RW Size dsize;
+
+    //! scale factor along the horizontal axis; when it equals 0, it is computed as
+    //! `(double)dsize.width/src.cols`. For a @ref coordMode other than #ResizeCoord::PIXEL_CENTER,
+    //! pass the scale you already know (an ONNX "scales" input, say): dividing a floored @ref dsize
+    //! back out only recovers it when @ref dsize was itself `round(srcSize * scale)`.
+    CV_PROP_RW double fx;
+
+    //! scale factor along the vertical axis; see @ref fx.
+    CV_PROP_RW double fy;
+
+    //! interpolation method, see #InterpolationFlags. #INTER_NEAREST_EXACT and
+    //! #INTER_LINEAR_EXACT ask for the bit-exact kernels and need #ResizeCoord::PIXEL_CENTER.
+    CV_PROP_RW int interpolation;
+
+    //! coordinate mapping convention; see #ResizeCoord
+    CV_PROP_RW ResizeCoord coordMode;
+
+    //! index-rounding rule for #INTER_NEAREST; see #ResizeNearest
+    CV_PROP_RW ResizeNearest nearestMode;
+
+    //! Keys cubic coefficient for #INTER_CUBIC (ONNX `cubic_coeff_a`). Default -0.75, which is
+    //! what classic #resize uses.
+    CV_PROP_RW float cubicCoeffA;
+
+    //! Zero-weight the taps that fall outside the image and renormalise the rest, instead of
+    //! replicating the edge sample (ONNX `exclude_outside`). Only #INTER_CUBIC and #INTER_LANCZOS4
+    //! are affected: with two taps the two rules agree.
+    CV_PROP_RW bool excludeOutside;
+
+    //! apply antialiasing filter when downscaling (not yet implemented)
+    CV_PROP_RW bool antialias;
+
+    //! precision/speed hint, consistent with #warpAffine/#warpPerspective/#remap/#cvtColor.
+    //! Reserved -- resize has no approximate path yet.
+    CV_PROP_RW AlgorithmHint hint;
+};
+
+/** @overload
+
+Accepts the same three `src` kinds, picked at runtime from `src.kind()`:
+
+- a single 2D image;
+- an N-D tensor (`dims >= 3`): the leading dimensions are batch axes and the last two are height and
+  width. Every plane is resized to the same size, so the interpolation tables are computed once and
+  shared by the whole batch;
+- a `std::vector<Mat>`/`std::vector<UMat>`, whose elements may differ in size. Tables are shared
+  between the elements that happen to have the same size. C++ only, not usable from Python.
+
+A batch is scheduled as one unit rather than image by image: its rows are split into groups of
+about equal estimated work, which depends on the interpolation and the scale as well as on the
+output size, so the threads are used evenly whether it holds two large images or hundreds of small
+ones. A single image is scheduled by the same rule.
+
+@ref ResizeParams::coordMode "coordMode", @ref ResizeParams::nearestMode "nearestMode",
+@ref ResizeParams::cubicCoeffA "cubicCoeffA" and @ref ResizeParams::excludeOutside "excludeOutside"
+only change the interpolation tables, so every combination of them runs at the same speed.
+
+@note A `std::vector<UMat>` is resized element by element on the OpenCL device; the shared tables
+and the single parallel loop apply to the two host-memory kinds.
+
+@note A batch always runs OpenCV's own kernels: a custom HAL takes whole images only, so using it
+would give up both the shared tables and the even split. With such a HAL installed (IPP, for
+instance) a batch can therefore differ from the same images resized one at a time, by however
+much the two kernels round differently.
+
+@param src input image, N-D batch tensor, or `std::vector<Mat>`/`std::vector<UMat>` (see above).
+@param dst output image or batch, matching `src`'s kind; see #resize.
+@param params output geometry and interpolation parameters, see @ref ResizeParams.
+*/
+CV_EXPORTS_W void resize( InputArray src, OutputArray dst, const ResizeParams& params );
 
 /** @brief Applies an affine transformation to an image.
 
@@ -2152,7 +2296,8 @@ operate in-place.
 @param dsize size of the output image.
 @param flags combination of interpolation methods (see #InterpolationFlags) and the optional
 flag #WARP_INVERSE_MAP that means that M is the inverse transformation (
-\f$\texttt{dst}\rightarrow\texttt{src}\f$ ).
+\f$\texttt{dst}\rightarrow\texttt{src}\f$ ). #INTER_LINEAR_EXACT and #INTER_NEAREST_EXACT are not
+supported by this function.
 @param borderMode pixel extrapolation method (see #BorderTypes); when
 borderMode=#BORDER_TRANSPARENT, it means that the pixels in the destination image corresponding to
 the "outliers" in the source image are not modified by the function.
@@ -2189,7 +2334,8 @@ and then put in the formula above instead of M. The function cannot operate in-p
 @param dsize size of the output image.
 @param flags combination of interpolation methods (#INTER_LINEAR or #INTER_NEAREST) and the
 optional flag #WARP_INVERSE_MAP, that sets M as the inverse transformation (
-\f$\texttt{dst}\rightarrow\texttt{src}\f$ ).
+\f$\texttt{dst}\rightarrow\texttt{src}\f$ ). #INTER_LINEAR_EXACT and #INTER_NEAREST_EXACT are not
+supported by this function.
 @param borderMode pixel extrapolation method (see #BorderTypes); when
 borderMode=#BORDER_TRANSPARENT, it means that the pixels in the destination image corresponding to
 the "outliers" in the source image are not modified by the function.
@@ -2464,12 +2610,24 @@ void initInverseRectificationMap( InputArray cameraMatrix, InputArray distCoeffs
                            InputArray R, InputArray newCameraMatrix,
                            const Size& size, int m1type, OutputArray map1, OutputArray map2 );
 
-//! initializes maps for #remap for wide-angle
-CV_EXPORTS
+/** @brief Initializes maps for #remap for wide-angle camera images.
+
+@param cameraMatrix Input 3x3 camera matrix \f$A=\vecthreethree{f_x}{0}{c_x}{0}{f_y}{c_y}{0}{0}{1}\f$.
+@param distCoeffs Input vector of distortion coefficients of 4, 5, 8, 12 or 14 elements.
+@param imageSize Size of the source image.
+@param destImageWidth Width of the destination image.
+@param m1type Type of the first output map. Can be CV_32FC1, CV_32FC2 or CV_16SC2, see #convertMaps.
+@param map1 The first output map for #remap.
+@param map2 The second output map for #remap (empty when @p m1type is CV_32FC2).
+@param projType Projection type, see #UndistortTypes.
+@param alpha Optional projection parameter in range [0, 1).
+@return Computed scale factor for the projection map.
+ */
+CV_EXPORTS_W
 float initWideAngleProjMap(InputArray cameraMatrix, InputArray distCoeffs,
                            Size imageSize, int destImageWidth,
                            int m1type, OutputArray map1, OutputArray map2,
-                           enum UndistortTypes projType = PROJ_SPHERICAL_EQRECT, double alpha = 0);
+                           UndistortTypes projType = PROJ_SPHERICAL_EQRECT, double alpha = 0);
 inline
 float initWideAngleProjMap(InputArray cameraMatrix, InputArray distCoeffs,
                            Size imageSize, int destImageWidth,
@@ -2669,21 +2827,42 @@ up-right or rotated rectangular region of the image in a constant time, for exam
 It makes possible to do a fast blurring or fast block correlation with a variable window size, for
 example. In case of multi-channel images, sums for each channel are accumulated independently.
 
+@anchor integral_depths
+Supported depth combinations:
+Input depth (src.depth()) | sdepth    | sqdepth
+--------------------------|-----------|---------------------------
+CV_8U                     | -1/CV_32S | -1/CV_32S/CV_32F/CV_64F
+CV_8U                     | CV_32F    | -1/CV_32F/CV_64F
+CV_8U                     | CV_64F    | -1/CV_64F
+CV_16U/CV_16S             | -1/CV_64F | -1/CV_64F
+CV_32F                    | CV_32F    | -1/CV_32F/CV_64F
+CV_32F                    | -1/CV_64F | -1/CV_64F
+CV_64F                    | -1/CV_64F | -1/CV_64F
+
+When sdepth is -1, it means CV_32S for CV_8U input and CV_64F otherwise. When sqdepth is -1, it
+means CV_64F. Other combinations raise an error, except in the OpenCL case below.
+
+@note When src is CV_8UC1, sum is a UMat, OpenCL is used and tilted is not requested, any sdepth and
+sqdepth from CV_32S, CV_32F and CV_64F are accepted (CV_64F needs a device with double precision
+support). Without OpenCL, the combinations missing from the table raise an error, so portable
+code should stick to the table.
+
 As a practical example, the next figure shows the calculation of the integral of a straight
 rectangle Rect(4,4,3,2) and of a tilted rectangle Rect(5,1,2,3) . The selected pixels in the
 original image are shown, as well as the relative pixels in the integral images sum and tilted .
 
 ![integral calculation example](pics/integral.png)
 
-@param src input image as \f$W \times H\f$, 8-bit or floating-point (32f or 64f).
+@param src input image as \f$W \times H\f$, 8-bit, 16-bit or floating-point (32f or 64f).
 @param sum integral image as \f$(W+1)\times (H+1)\f$ , 32-bit integer or floating-point (32f or 64f).
-@param sqsum integral image for squared pixel values; it is \f$(W+1)\times (H+1)\f$, double-precision
-floating-point (64f) array.
+@param sqsum integral image for squared pixel values; it is \f$(W+1)\times (H+1)\f$ array of depth
+sqdepth (double-precision floating-point (64f) by default).
 @param tilted integral for the image rotated by 45 degrees; it is \f$(W+1)\times (H+1)\f$ array with
 the same data type as sum.
 @param sdepth desired depth of the integral and the tilted integral images, CV_32S, CV_32F, or
-CV_64F.
-@param sqdepth desired depth of the integral image of squared pixel values, CV_32F or CV_64F.
+CV_64F; see @ref integral_depths "combinations".
+@param sqdepth desired depth of the integral image of squared pixel values, CV_32S, CV_32F or
+CV_64F; see @ref integral_depths "combinations".
  */
 CV_EXPORTS_AS(integral3) void integral( InputArray src, OutputArray sum,
                                         OutputArray sqsum, OutputArray tilted,
@@ -2893,7 +3072,7 @@ CV_EXPORTS_W double threshold( InputArray src, OutputArray dst,
 If the mask is not empty, dst *must* be of the same size and type as src, so that
 outliers pixels are left as-is
 
-@param src input array (multiple-channel, 8-bit or 32-bit floating point).
+@param src input array (multiple-channel, CV_8U, CV_16S, CV_16U, CV_32F or CV_64F).
 @param dst output array of the same size  and type and the same number of channels as src.
 @param mask optional mask (same size as src, 8-bit).
 @param thresh threshold value.

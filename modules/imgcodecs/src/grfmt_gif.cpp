@@ -548,6 +548,7 @@ GifEncoder::GifEncoder() {
 
     // default value of the params
     fast = true;
+    grayPalette = false;
     criticalTransparency = 1; // critical transparency, default 1, range from 0 to 255, 0 means no transparency
     bitDepth = 8; // the number of bits per pixel, default 8, currently it is a constant number
     lzwMinCodeSize = 8; // the minimum code size, default 8, this changes as the color number changes
@@ -567,6 +568,33 @@ bool GifEncoder::writeanimation(const Animation& animation, const std::vector<in
         return false;
     }
     CV_CheckDepthEQ(animation.frames[0].depth(), CV_8U, "GIF encoder supports only 8-bit unsigned images");
+
+    // Single-channel frames: GIF can store grey levels exactly, so when all frames are
+    // single-channel they are written with a 256-entry grey palette (see below).
+    // If single-channel frames are mixed with colour frames, they are converted to BGR first.
+    bool hasGray = false, allGray = true;
+    for (const Mat& frame : animation.frames)
+    {
+        if (frame.channels() == 1)
+            hasGray = true;
+        else
+            allGray = false;
+    }
+    if (hasGray && !allGray)
+    {
+        Animation bgr = animation;
+        for (Mat& f : bgr.frames)
+        {
+            if (f.channels() == 1)
+            {
+                Mat converted;
+                cvtColor(f, converted, COLOR_GRAY2BGR);
+                f = converted;
+            }
+        }
+        return writeanimation(bgr, params);
+    }
+    grayPalette = allGray;
 
     if (m_buf) {
         if (!strm.open(*m_buf)) {
@@ -627,6 +655,18 @@ bool GifEncoder::writeanimation(const Animation& animation, const std::vector<in
                 }
                 break; // case IMWRITE_GIF_QUALITY
         }
+    }
+    if (grayPalette) {
+        // Grey levels are stored as they are: the palette entry i is (i, i, i) and the pixel value is the
+        // index. There is no quantization, dithering or transparency entry, so the quality, dither,
+        // transparency and colour table parameters have no effect.
+        lzwMinCodeSize = 8;
+        colorNum = 256;
+        globalColorTableSize = 256;
+        localColorTableSize = 0;
+        criticalTransparency = 0;
+        fast = false;
+        dithering = GRFMT_GIF_None;
     }
     if (criticalTransparency) {
         lzwMinCodeSize = std::min(8, lzwMinCodeSize + 1);
@@ -881,6 +921,15 @@ bool GifEncoder::pixel2code(const Mat &img) {
     if(img.empty()) return false;
     CV_Assert(img.rows == (top + height) && img.cols == (left + width));
 
+    if (grayPalette) {
+        // the pixel value is the palette index
+        CV_Assert(img.type() == CV_8UC1);
+        for (int i = 0; i < height; i++) {
+            memcpy(&imgCodeStream[i * width], img.ptr<uchar>(i), width);
+        }
+        return true;
+    }
+
     if (fast) {
         if (img.type() == CV_8UC3) {
             for (int i = 0; i < height; i++) {
@@ -955,6 +1004,13 @@ void GifEncoder::getColorTable(const std::vector<Mat> &img_vec, bool isGlobal) {
     // generate the global/local color table (color quantification)
     if (img_vec.empty()) return;
     CV_Assert(isGlobal || img_vec.size() == 1);
+    if (grayPalette) {
+        globalColorTable.resize(256 * 3);
+        for (int i = 0; i < 256; i++) {
+            globalColorTable[i * 3] = globalColorTable[i * 3 + 1] = globalColorTable[i * 3 + 2] = (uchar)i;
+        }
+        return;
+    }
     if (fast) {
         globalColorTable.resize(colorNum * 3);
         for (int i = 0; i < 256; i++) {

@@ -334,4 +334,51 @@ TEST_P(Imgproc_Threshold_0D, regression)
 
 INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Threshold_0D, testing::Values(CV_8U, CV_16S, CV_16U, CV_32F, CV_64F));
 
+typedef testing::TestWithParam<std::tuple<int, int, int> > Imgproc_Threshold_Masked_OutOfRange;
+
+TEST_P(Imgproc_Threshold_Masked_OutOfRange, preserves_unmasked_pixels)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const int threshType = get<2>(GetParam());
+
+    const Size sz(16, 16);
+    Mat src(sz, CV_MAKETYPE(depth, cn));
+    cv::randu(src, cv::Scalar::all(depth == CV_16S ? -100 : 0), cv::Scalar::all(200));
+
+    Mat mask = Mat::zeros(sz, CV_8UC1);
+    mask(Rect(4, 4, 8, 8)).setTo(255);
+
+    const double minThresh = depth == CV_16S ? (double)SHRT_MIN - 1.0 : -1.0;
+    const double maxThresh = depth == CV_8U ? 255.0 : depth == CV_16S ? (double)SHRT_MAX : (double)USHRT_MAX;
+    const Scalar sentinel = Scalar::all(42);
+
+    for (double thresh : { minThresh, maxThresh })
+    {
+        Mat dst(sz, src.type(), sentinel);
+        cv::thresholdWithMask(src, dst, mask, thresh, 100, threshType);
+
+        Mat ref(sz, src.type(), sentinel);
+        Mat fullThresh;
+        cv::threshold(src, fullThresh, thresh, 100, threshType);
+        fullThresh.copyTo(ref, mask);
+
+        // Unmasked pixels must remain at the sentinel value, masked pixels must match threshold()
+        Mat unmaskedMask;
+        cv::bitwise_not(mask, unmaskedMask);
+        EXPECT_EQ(0, cvtest::norm(dst, Mat(sz, src.type(), sentinel), NORM_INF, unmaskedMask))
+            << "unmasked modified: depth=" << depth << " cn=" << cn << " type=" << threshType << " thresh=" << thresh;
+        EXPECT_EQ(0, cvtest::norm(dst, ref, NORM_INF, mask))
+            << "masked mismatch: depth=" << depth << " cn=" << cn << " type=" << threshType << " thresh=" << thresh;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Threshold_Masked_OutOfRange,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16S, CV_16U),
+        testing::Values(1, 3),
+        testing::Values(THRESH_BINARY, THRESH_BINARY_INV, THRESH_TRUNC, THRESH_TOZERO, THRESH_TOZERO_INV)
+    )
+);
+
 }} // namespace

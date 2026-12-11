@@ -769,6 +769,126 @@ TEST(Fusion, AttentionQKVGroupingBatchMerge)
     checkAttentionQKVGrouping("attention_qkv_grouping_batch_merge");
 }
 
+TEST(Fusion, RMSNormCollapsesToOneLayer)
+{
+    const std::string model = findDataFile("dnn/onnx/models/rms_norm_expanded.onnx");
+    Net net = readNetFromONNX(model, ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    const int shape[] = {1, 2, 4};
+    Mat input(3, shape, CV_32F);
+    for (int i = 0; i < 8; i++)
+        input.ptr<float>()[i] = (float)(i + 1);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    EXPECT_EQ(fusedCount(net, "RMSNormalization"), 1);
+    EXPECT_EQ(fusedCount(net, "NaryEltwise"), 0);
+    EXPECT_EQ(fusedCount(net, "Reduce2"), 0);
+    EXPECT_EQ(fusedCount(net, "Sqrt"), 0);
+
+    // x / sqrt(mean(x^2) + 1e-5) * scale, scale = {0.5, 1.5, -2, 1}
+    const float expected[] = { 0.182574f,  1.095444f, -2.190889f, 1.460593f,
+                               0.379049f,  1.364576f, -2.122674f, 1.212957f };
+    normAssert(out.reshape(1, 1), Mat(1, 8, CV_32F, (void*)expected), "", 1e-5, 1e-5);
+}
+
+TEST(Fusion, LayerNormIsNotTakenForRMSNorm)
+{
+    const std::string model = findDataFile("dnn/onnx/models/layer_norm_expanded.onnx");
+    Net net = readNetFromONNX(model, ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    const int shape[] = {1, 4, 5};
+    Mat input(3, shape, CV_32F, Scalar(1.f));
+    net.setInput(input);
+    net.forward();
+
+    EXPECT_EQ(fusedCount(net, "RMSNormalization"), 0);
+}
+
+TEST(Fusion, ReshapeShapeOperandFoldsToConstant)
+{
+    const std::string name = "attention_shared_shape_reshape";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    EXPECT_EQ(fusedCount(net, "Concat2"), 0) << "the runtime shape was not folded";
+    EXPECT_EQ(fusedCount(net, "Shape"), 0) << "the shape chain outlived its only reader";
+    EXPECT_EQ(fusedCount(net, "Gather2"), 0);
+    EXPECT_EQ(fusedCount(net, "Unsqueeze"), 0);
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out,
+               "", 1e-4, 5e-4);
+}
+
+TEST(Fusion, ReshapeShapeOperandKeptUnderAllowZero)
+{
+    const std::string name = "reshape_allowzero_shape";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
+TEST(Fusion, AdjacentSlicesCollapseToOneSplit)
+{
+    const std::string name = "slice_to_split";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    EXPECT_EQ(fusedCount(net, "Slice2"), 0) << "a partitioning Slice pair survived";
+    EXPECT_EQ(fusedCount(net, "Split2"), 2);
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
+TEST(Fusion, SliceEndPastAxisIsClampedInSplit)
+{
+    const std::string name = "slice_to_split_clamp";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    EXPECT_EQ(fusedCount(net, "Split2"), 1);
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
+TEST(Fusion, InputScalarFoldsIntoConsumer)
+{
+    const std::string name = "input_scalar_fold";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    EXPECT_EQ(fusedCount(net, "NaryEltwise"), 0) << "a scalar Mul or Div was left in place";
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
+TEST(Fusion, InputScalarOfHigherRankIsNotFolded)
+{
+    const std::string name = "input_scalar_rank";
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+    ASSERT_TRUE(net.getMainGraph());
+
+    net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+    Mat out = net.forward();
+
+    EXPECT_EQ(MatShape({1, 2, 3, 5}), out.shape());
+    normAssert(blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy")), out);
+}
+
 static void checkBatchNormFoldsIntoConv(const std::string& name)
 {
     Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
@@ -1112,6 +1232,53 @@ static Mat relu(const Mat& x)
 {
     return cv::max(x, 0.0);
 }
+
+typedef testing::TestWithParam<tuple<Backend, Target> > Fusion_MatMulToGemm;
+TEST_P(Fusion_MatMulToGemm, HigherRankAndColumnBias)
+{
+    const Backend backendId = get<0>(GetParam());
+    const Target targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV && backendId != DNN_BACKEND_CUDA)
+        throw SkipTestException("MatMul-to-Gemm fusion targets OpenCV and CUDA backends");
+
+    double l1, lInf;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    // MatMul + Add models, and how many Gemm layers the rewrite must leave
+    const std::pair<std::string, int> cases[] = {
+        {"matmul_add_bias_nd", 1},               // [1, 1, N] bias on a 3-D input: reshaped to [N] and fused
+        {"matmul_add_bias_1d_rank_unknown", 1},  // [N] bias after Squeeze (rank not known): adds no axis, fused
+        {"matmul_add_bias_column", 0},           // [M, 1] bias with M == N: one value per row, not per column
+    };
+    for (const auto& c : cases)
+    {
+        const std::string& name = c.first;
+        Net net = readNetFromONNX(findDataFile("dnn/onnx/models/" + name + ".onnx"), ENGINE_OPENCV);
+        EXPECT_EQ(c.second, fusedCount(net, "Gemm")) << name;
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(blobFromNPY(findDataFile("dnn/onnx/data/input_" + name + ".npy")));
+        Mat out = net.forward();
+
+        Mat ref = blobFromNPY(findDataFile("dnn/onnx/data/output_" + name + ".npy"));
+        ASSERT_EQ(ref.shape(), out.shape()) << name;
+        normAssert(ref, out, name.c_str(), l1, lInf);
+    }
+
+    // A [1, 1, N] bias on a 2-D input makes the output 3-D, which a Gemm cannot produce, so the rewrite must skip
+    // it, also when the input comes from another layer and its rank is not known. Only that decision is checked:
+    // the MatMul that keeps the bias does not broadcast it to 3-D on 5.x either.
+    const char* skippedRankModels[] = {
+        "matmul_add_bias_rank",
+        "matmul_add_bias_rank_after_relu",
+    };
+    for (const char* name : skippedRankModels)
+    {
+        Net rankNet = readNetFromONNX(findDataFile(std::string("dnn/onnx/models/") + name + ".onnx"), ENGINE_OPENCV);
+        EXPECT_EQ(0, fusedCount(rankNet, "Gemm")) << name;
+    }
+}
+INSTANTIATE_TEST_CASE_P(/**/, Fusion_MatMulToGemm, dnnBackendsAndTargets());
 
 // A patch embedding with 3 input channels reads the plain input, so it needs no layout conversion.
 // Other small convs, like this padded 5x5 one, keep block layout and the blocked kernel.

@@ -541,7 +541,6 @@ bool PAMDecoder::readData(Mat& img)
     const int sample_depth = CV_ELEM_SIZE1(m_type);
     const int src_elems_per_row = m_width*m_channels;
     const int src_stride = src_elems_per_row*sample_depth;
-    PaletteEntry palette[256] = {};
     const struct pam_format *fmt = NULL;
     struct channel_layout layout = { 0, 0, 0, 0 }; // normalized to 1-channel grey format
 
@@ -588,77 +587,59 @@ bool PAMDecoder::readData(Mat& img)
 
         }
         else {
-            /* black and white mode */
-            if (bit_mode) {
-                if( target_channels == 1 )
+            for (int y = 0; y < m_height; y++, data += imp_stride)
+            {
+                m_strm.getBytes( src, src_stride );
+
+                /* MAXVAL 1: each sample is a whole byte (not packed bits), scale to 0/255 */
+                if (bit_mode)
                 {
-                    uchar gray_palette[2] = {0, 255};
-                    for (int y = 0; y < m_height; y++, data += imp_stride)
-                    {
-                        m_strm.getBytes( src, src_stride );
-                        FillGrayRow1( data, src, m_width, gray_palette );
-                    }
-                } else if ( target_channels == 3 )
+                    for (int x = 0; x < src_elems_per_row; x++)
+                        src[x] = src[x] ? 255 : 0;
+                }
+
+                /* endianness correction */
+                if( m_sampledepth == CV_16U && !isBigEndian() )
                 {
-                    FillGrayPalette( palette, 1 , false );
-                    for (int y = 0; y < m_height; y++, data += imp_stride)
+                    for (int x = 0; x < src_elems_per_row; x++)
                     {
-                        m_strm.getBytes( src, src_stride );
-                        FillColorRow1( data, src, m_width, palette );
+                        uchar v = src[x * 2];
+                        src[x * 2] = src[x * 2 + 1];
+                        src[x * 2 + 1] = v;
                     }
                 }
-                else
+
+                /* scale down */
+                if( img.depth() == CV_8U && m_sampledepth == CV_16U )
                 {
-                    CV_Error(Error::StsError, cv::format("Unsupported value of target_channels: %d", target_channels));
+                    for (int x = 0; x < src_elems_per_row; x++)
+                    {
+                        int v = ((ushort *)src)[x];
+                        src[x] = (uchar)(v >> 8);
+                    }
                 }
-            } else {
-                for (int y = 0; y < m_height; y++, data += imp_stride)
-                {
-                    m_strm.getBytes( src, src_stride );
 
-                    /* endianness correction */
-                    if( m_sampledepth == CV_16U && !isBigEndian() )
-                    {
-                        for (int x = 0; x < src_elems_per_row; x++)
-                        {
-                            uchar v = src[x * 2];
-                            src[x * 2] = src[x * 2 + 1];
-                            src[x * 2 + 1] = v;
-                        }
-                    }
-
-                    /* scale down */
-                    if( img.depth() == CV_8U && m_sampledepth == CV_16U )
-                    {
-                        for (int x = 0; x < src_elems_per_row; x++)
-                        {
-                            int v = ((ushort *)src)[x];
-                            src[x] = (uchar)(v >> 8);
-                        }
-                    }
-
-                    /* if we are only scaling up/down then we can then copy the data */
-                    if (target_channels == m_channels) {
-                        memcpy (data, src, imp_stride);
-                    }
-                    /* perform correct conversion based on format */
-                    else if (fmt) {
-                        bool funcout = false;
-                        if (fmt->cvt_func)
-                            funcout = fmt->cvt_func (src, data, m_width, target_channels,
-                                img.depth(), m_use_rgb);
-                        /* fall back to default if there is no conversion function or it
-                         * can't handle the specified characteristics
-                         */
-                        if (!funcout)
-                            basic_conversion (src, &fmt->layout, m_channels,
-                                m_width, data, target_channels, img.depth(), m_use_rgb);
-
-                    /* default to selecting the first available channels */
-                    } else {
-                        basic_conversion (src, &layout, m_channels,
+                /* if we are only scaling up/down then we can then copy the data */
+                if (target_channels == m_channels) {
+                    memcpy (data, src, imp_stride);
+                }
+                /* perform correct conversion based on format */
+                else if (fmt) {
+                    bool funcout = false;
+                    if (fmt->cvt_func)
+                        funcout = fmt->cvt_func (src, data, m_width, target_channels,
+                            img.depth(), m_use_rgb);
+                    /* fall back to default if there is no conversion function or it
+                     * can't handle the specified characteristics
+                     */
+                    if (!funcout)
+                        basic_conversion (src, &fmt->layout, m_channels,
                             m_width, data, target_channels, img.depth(), m_use_rgb);
-                    }
+
+                /* default to selecting the first available channels */
+                } else {
+                    basic_conversion (src, &layout, m_channels,
+                        m_width, data, target_channels, img.depth(), m_use_rgb);
                 }
             }
         }

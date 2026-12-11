@@ -146,4 +146,16 @@ public class DnnBlobFromImageWithParamsTest extends OpenCVTestCase {
 
             assertEquals(0, Core.norm(blob0, blob1, Core.NORM_INF), EPS);
         }
+
+        public void testGetAvailableTargetsRepeated()
+        {
+            List<Integer> expected = Dnn.getAvailableTargets(Dnn.DNN_BACKEND_OPENCV);
+            assertNotNull(expected);
+            assertFalse(expected.isEmpty());
+            for (int i = 0; i < 5; i++)
+            {
+                System.gc();
+                assertEquals(expected, Dnn.getAvailableTargets(Dnn.DNN_BACKEND_OPENCV));
+            }
+        }
 }

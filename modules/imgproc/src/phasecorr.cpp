@@ -37,6 +37,7 @@
  *********************************************************************/
 
 #include "precomp.hpp"
+#include "phasecorr_internal.hpp"
 #include <vector>
 #include "opencv2/core/hal/intrin.hpp"
 
@@ -159,7 +160,7 @@ static void magSpectrums( InputArray _src, OutputArray _dst)
     }
 }
 
-static void fftShift(InputOutputArray _out)
+void fftShift(InputOutputArray _out)
 {
     Mat out = _out.getMat();
 
@@ -399,7 +400,7 @@ cv::Point2d cv::phaseCorrelate(InputArray _src1, InputArray _src2, InputArray _w
         *response /= M*N;
 
     // adjust shift relative to image center...
-    Point2d center((double)padded1.cols / 2.0, (double)padded1.rows / 2.0);
+    Point2d center(padded1.cols / 2, padded1.rows / 2);
 
     return (center - t);
 }

@@ -66,13 +66,21 @@ jobject vector_Target_to_List(JNIEnv* env, std::vector<cv::dnn::Target>& vs)
     static jmethodID m_create   = CONSTRUCTOR(env, juArrayList);
     jmethodID m_add       = LIST_ADD(env, juArrayList);
 
-    static jclass jInteger = env->FindClass("java/lang/Integer");
-    static jmethodID m_create_Integer = env->GetMethodID(jInteger, "<init>", "(I)V");
+    static jclass jInteger = [&]() {
+        jclass cls = env->FindClass("java/lang/Integer");
+        jclass globalCls = cls ? static_cast<jclass>(env->NewGlobalRef(cls)) : nullptr;
+        if (cls)
+            env->DeleteLocalRef(cls);
+        return globalCls;
+    }();
+    static jmethodID m_create_Integer = jInteger ? env->GetMethodID(jInteger, "<init>", "(I)V") : nullptr;
+    if (!jInteger || !m_create_Integer)
+        return nullptr;
 
-    jobject result = env->NewObject(juArrayList, m_create, vs.size());
+    jobject result = env->NewObject(juArrayList, m_create, static_cast<jint>(vs.size()));
     for (size_t i = 0; i < vs.size(); ++i)
     {
-        jobject element = env->NewObject(jInteger, m_create_Integer, vs[i]);
+        jobject element = env->NewObject(jInteger, m_create_Integer, static_cast<jint>(vs[i]));
         env->CallBooleanMethod(result, m_add, element);
         env->DeleteLocalRef(element);
     }

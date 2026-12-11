@@ -251,6 +251,7 @@ protected:
     void parseLSTM                 (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseMatMul               (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseMatMulNBits          (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseGatherBlockQuantized (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseMaxPool              (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseMaxUnpool            (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseNeg                  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -272,8 +273,10 @@ protected:
     void parseBlackmanWindow       (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseHannWindow           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseHammingWindow        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseMelWeightMatrix      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseCenterCropPad        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseGridSample           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseDeformConv           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseNegativeLogLikelihoodLoss(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseSoftmaxCrossEntropyLoss  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseAffineGrid           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -298,6 +301,7 @@ protected:
     void parseNonMaxSuppression    (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseTopK2                (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseBitShift             (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseTensorScatter        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseBitwise              (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseBitwiseNot           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseRMSNormalization     (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -311,6 +315,7 @@ protected:
     void parseAttentionOnnxAi      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseMultiHeadAttention   (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseGroupQueryAttention  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseRotaryEmbeddingMS    (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseSimplifiedLayerNormalization(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseSkipSimplifiedLayerNorm(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseCausalConvWithState  (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
@@ -960,9 +965,37 @@ void ONNXImporter2::popRenames(const std::vector<RenameUndo>& undos)
     }
 }
 
+// Initializer names must be unique, but some exports repeat them (Qwen3-VL's vision encoder from
+// Optimum). onnxruntime warns and keeps the last definition. Remove the earlier ones from the graph
+// before anything reads it: the simplifier and findGraphTensorOnnxType() look initializers up by
+// name and would otherwise see the first definition while the net used the last.
+static void dropRepeatedInitializers(opencv_onnx::GraphProto& g)
+{
+    const int n = g.initializer_size();
+    std::map<std::string, int> last;
+    for (int i = 0; i < n; i++)
+        last[g.initializer(i).name()] = i;
+    if ((int)last.size() == n)
+        return;
+    auto* inits = g.mutable_initializer();
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        if (last[g.initializer(i).name()] != i) {
+            CV_LOG_WARNING(NULL, "DNN/ONNX: initializer '" << g.initializer(i).name()
+                           << "' is defined more than once, the last definition is used");
+            continue;
+        }
+        if (kept != i)
+            inits->SwapElements(kept, i);  // slots before 'kept' are final, so order is kept
+        kept++;
+    }
+    inits->DeleteSubrange(kept, n - kept);
+}
+
 Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph_)
 {
     CV_LOG_DEBUG(NULL, "DNN/ONNX: parsing graph '" << graph_proto->name() << "' of " << graph_proto->node_size() << " nodes");
+    dropRepeatedInitializers(*graph_proto);
     simplifySubgraphs(*graph_proto, onnxBasePath);
     int n_nodes = graph_proto->node_size();
     CV_LOG_DEBUG(NULL, "DNN/ONNX: simplified the graph to " << n_nodes << " nodes");
@@ -1053,6 +1086,34 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
 
     curr_graph->setProg(curr_prog);
     curr_prog = saved_prog;
+
+    // Shape inference fills ArgData::shape at forward time, after every fusion pass has run.
+    for (int src = 0; src < 3; src++) {
+        const int n = src == 0 ? graph_proto->value_info_size()
+                    : src == 1 ? graph_proto->input_size() : graph_proto->output_size();
+        for (int i = 0; i < n; i++) {
+            const opencv_onnx::ValueInfoProto& vi = src == 0 ? graph_proto->value_info(i)
+                                                  : src == 1 ? graph_proto->input(i)
+                                                             : graph_proto->output(i);
+            if (!vi.has_name() || !vi.has_type() || !vi.type().has_tensor_type())
+                continue;
+            const opencv_onnx::TypeProto::Tensor& t = vi.type().tensor_type();
+            if (!t.has_shape())
+                continue;
+            const std::string name = remap(vi.name());
+            if (!netimpl->haveArg(name))
+                continue;
+            const opencv_onnx::TensorShapeProto& ts = t.shape();
+            MatShape shape(ts.dim_size());
+            for (int j = 0; j < ts.dim_size(); j++) {
+                const opencv_onnx::TensorShapeProto_Dimension& d = ts.dim(j);
+                // findDim interns by name, so two symbolic dims match only if same symbol.
+                const std::string dp = d.has_dim_param() ? d.dim_param() : std::string();
+                shape[j] = d.has_dim_value() ? (int)d.dim_value() : netimpl->findDim(dp, true);
+            }
+            netimpl->declaredShapes[netimpl->getArg(name).idx] = shape;
+        }
+    }
 
     Ptr<Graph> just_constructed = curr_graph;
     curr_graph_proto = saved_graph_proto;
@@ -1375,16 +1436,18 @@ void ONNXImporter2::parseMaxUnpool(LayerParams& layerParams, const opencv_onnx::
 
     DictValue kernel_shape = layerParams.get("kernel_size");
     CV_Assert(kernel_shape.size() == 2);
-    layerParams.set("pool_k_w", kernel_shape.get<int>(0));
-    layerParams.set("pool_k_h", kernel_shape.get<int>(1));
+    layerParams.set("pool_k_w", kernel_shape.get<int>(1));
+    layerParams.set("pool_k_h", kernel_shape.get<int>(0));
 
     int pool_pad_w = 0, pool_pad_h = 0;
     if (layerParams.has("pad"))
     {
         DictValue pads = layerParams.get("pad");
-        CV_CheckEQ(pads.size(), 2, "");
-        pool_pad_w = pads.get<int>(0);
-        pool_pad_h = pads.get<int>(1);
+        CV_CheckEQ(pads.size(), 4, "DNN/ONNX: MaxUnpool expects 4 pads values for 2D input");
+        pool_pad_h = pads.get<int>(0);
+        pool_pad_w = pads.get<int>(1);
+        CV_CheckEQ(pads.get<int>(2), pool_pad_h, "DNN/ONNX: MaxUnpool supports only symmetric pads");
+        CV_CheckEQ(pads.get<int>(3), pool_pad_w, "DNN/ONNX: MaxUnpool supports only symmetric pads");
     }
     layerParams.set("pool_pad_w", pool_pad_w);
     layerParams.set("pool_pad_h", pool_pad_h);
@@ -1395,8 +1458,8 @@ void ONNXImporter2::parseMaxUnpool(LayerParams& layerParams, const opencv_onnx::
     {
         DictValue strides = layerParams.get("stride");
         CV_CheckEQ(strides.size(), 2, "");
-        pool_stride_w = strides.get<int>(0);
-        pool_stride_h = strides.get<int>(1);
+        pool_stride_w = strides.get<int>(1);
+        pool_stride_h = strides.get<int>(0);
     }
     layerParams.set("pool_stride_w", pool_stride_w);
     layerParams.set("pool_stride_h", pool_stride_h);
@@ -1517,10 +1580,11 @@ void ONNXImporter2::parseConstant(LayerParams& layerParams, const opencv_onnx::N
         }
         else if (layerParams.has("value_int"))
         {
-            int v = layerParams.get<int>("value_int");
+            // ONNX value_int and value_ints are int64
+            int64 v = layerParams.get<int64>("value_int");
             int sizes[] = { 1 };
-            m.create(1, sizes, CV_32S);
-            m.at<int>(0) = v;
+            m.create(1, sizes, CV_64S);
+            m.at<int64>(0) = v;
         }
         else if (layerParams.has("value_floats"))
         {
@@ -1535,8 +1599,8 @@ void ONNXImporter2::parseConstant(LayerParams& layerParams, const opencv_onnx::N
             const DictValue& arr = layerParams.get("value_ints");
             int n = (int)arr.size();
             int sizes[] = { n };
-            m.create(1, sizes, CV_32S);
-            for (int i = 0; i < n; ++i) m.at<int>(i) = arr.get<int>(i);
+            m.create(1, sizes, CV_64S);
+            for (int i = 0; i < n; ++i) m.at<int64>(i) = arr.get<int64>(i);
         }
         else
         {
@@ -1745,6 +1809,7 @@ void ONNXImporter2::parsePRelu(LayerParams& layerParams, const opencv_onnx::Node
 void ONNXImporter2::parseLpNormalization(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "NormalizeBBox";
+    layerParams.set("eps", 0.f);
     addLayer(layerParams, node_proto);
 }
 
@@ -1806,15 +1871,41 @@ void ONNXImporter2::parseMatMul(LayerParams& layerParams, const opencv_onnx::Nod
 
 void ONNXImporter2::parseMatMulNBits(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto) {
     int n_inputs = node_proto.input_size();
-    CV_CheckEQ(n_inputs, 3, "DNN/MatMulNBits: only the symmetric (A, B, scales) form is supported");
+    CV_Check(n_inputs, 3 <= n_inputs && n_inputs <= 6,
+             "DNN/MatMulNBits: expected (A, B, scales[, zero_points, g_idx, bias])");
     CV_CheckTrue(net.isConstArg(node_inputs[1]) && net.isConstArg(node_inputs[2]),
                  "DNN/MatMulNBits: packed weights and scales must be constants");
+    // g_idx would reorder K, which the blocked kernels cannot express.
+    CV_CheckFalse(n_inputs > 4 && !node_inputs[4].empty(),
+                  "DNN/MatMulNBits: g_idx is not supported");
+    CV_CheckFalse(n_inputs > 5 && !node_inputs[5].empty(),
+                  "DNN/MatMulNBits: bias is not supported");
 
     layerParams.blobs.push_back(net.argTensor(node_inputs[1]));
     Mat scales;
     net.argTensor(node_inputs[2]).convertTo(scales, CV_32F);
     layerParams.blobs.push_back(scales);
+    if (n_inputs >= 4 && !node_inputs[3].empty()) {
+        CV_CheckTrue(net.isConstArg(node_inputs[3]),
+                     "DNN/MatMulNBits: zero_points must be a constant");
+        layerParams.blobs.push_back(net.argTensor(node_inputs[3]));
+    }
     addLayer(layerParams, node_proto, 1);
+}
+
+void ONNXImporter2::parseGatherBlockQuantized(LayerParams& layerParams,
+                                              const opencv_onnx::NodeProto& node_proto)
+{
+    const int n_inputs = node_proto.input_size();
+    CV_Check(n_inputs, n_inputs == 3 || n_inputs == 4,
+             "GatherBlockQuantized: expected (data, indices, scales[, zero_points])");
+    CV_CheckTrue(net.isConstArg(node_inputs[0]) && net.isConstArg(node_inputs[2]),
+                 "GatherBlockQuantized: the quantized table and its scales must be constants");
+    // int4/uint4 tables load one value per byte; the layer reads packed uint8 only.
+    CV_CheckEQ(findGraphTensorOnnxType(node_proto.input(0)),
+               (int)opencv_onnx::TensorProto_DataType_UINT8,
+               "GatherBlockQuantized: only uint8 data is supported");
+    addLayer(layerParams, node_proto, n_inputs);
 }
 
 void ONNXImporter2::parseConv(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -2282,6 +2373,14 @@ void ONNXImporter2::parseSize(LayerParams& layerParams, const opencv_onnx::NodeP
     addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter2::parseTensorScatter(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    CV_Check(node_proto.input_size(), node_proto.input_size() == 2 || node_proto.input_size() == 3,
+             "TensorScatter: 2 or 3 inputs are required.");
+    layerParams.type = "TensorScatter";
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseBitShift(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     // ONNX spec: direction is required string attr: "LEFT" or "RIGHT"
@@ -2390,14 +2489,38 @@ void ONNXImporter2::parseHammingWindow(LayerParams& layerParams, const opencv_on
     addLayer(layerParams, node_proto);
 }
 
+void ONNXImporter2::parseMelWeightMatrix(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    CV_CheckEQ(node_proto.input_size(), 5, "MelWeightMatrix: five inputs are required");
+    layerParams.type = "MelWeightMatrix";
+    // T3 has no type with a code above BFLOAT16 (those are the float8 and 4-bit types). Bool and
+    // complex codes map to OpenCV types that the layer rejects.
+    int onnxType = layerParams.get<int>("output_datatype", opencv_onnx::TensorProto_DataType_FLOAT);
+    CV_CheckLE(onnxType, (int)opencv_onnx::TensorProto_DataType_BFLOAT16, "MelWeightMatrix: unsupported output_datatype");
+    layerParams.set("output_datatype", dataType2cv(onnxType));
+    addLayer(layerParams, node_proto);
+}
+
 void ONNXImporter2::parseDFT(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "DFT";
+    int onnx_opset = onnx_opset_map.count(str_domain_ai_onnx) ? onnx_opset_map.at(str_domain_ai_onnx) : 17;
+    if (onnx_opset >= 20 && !layerParams.has("axis"))
+        layerParams.set("axis", -2);
     addLayer(layerParams, node_proto);
 }
 void ONNXImporter2::parseGridSample(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "GridSample";
+    addLayer(layerParams, node_proto);
+}
+
+void ONNXImporter2::parseDeformConv(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    int n_inputs = node_proto.input_size();
+    CV_CheckGE(n_inputs, 3, "DeformConv: X, W and offset are required");
+    CV_CheckLE(n_inputs, 5, "DeformConv: at most 5 inputs (X, W, offset, B, mask)");
+    layerParams.type = "DeformConv";
     addLayer(layerParams, node_proto);
 }
 
@@ -2513,11 +2636,11 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     const std::string& layer_type = node_proto.op_type();
     int axis;
     if (onnx_opset_map.find(str_domain_ai_onnx) == onnx_opset_map.end()) {
-        CV_Error(Error::StsParseError , "ONNX/Softmax: opset for ai.onnx domain is not found");
+        CV_Error(Error::StsParseError, "ONNX/" + layer_type + ": opset for ai.onnx domain is not found");
     }
     const int opset_onnx_ai = onnx_opset_map[str_domain_ai_onnx];
 
-    // Softmax-13 is the first version that reduces along "axis" alone; up to opset 12 the
+    // Softmax, LogSoftmax and Hardmax reduce along axis alone from opset 13. In earlier opsets the
     // spec coerces the input to 2D and reduces over the flattened dims [axis, rank), and
     // the default axis is 1 rather than -1.  A node fused from an Exp/ReduceSum/Div
     // subgraph states its own meaning through the attribute added by the simplifier.
@@ -2531,8 +2654,12 @@ void ONNXImporter2::parseSoftMax(LayerParams& layerParams, const opencv_onnx::No
     }
     layerParams.set<int>("axis", axis);
     layerParams.set("coerced_2d", coerced);
-    layerParams.type = "Softmax";
-    layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    if (layer_type == "Hardmax")
+        layerParams.type = "Hardmax";
+    else {
+        layerParams.type = "Softmax";
+        layerParams.set("log_softmax", layer_type == "LogSoftmax");
+    }
     addLayer(layerParams, node_proto);
 }
 
@@ -3120,24 +3247,53 @@ void ONNXImporter2::parseRotaryEmbedding(LayerParams& params, const opencv_onnx:
 }
 
 void ONNXImporter2::parseAttention(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
-    int i, n_inputs = node_proto.input_size();
+    int n_inputs = node_proto.input_size();
+    CV_CheckGE(n_inputs, 2, "ONNXImporter2/parseAttention: at least 2 inputs (input, weights) are required");
+    for (int k = 4; k < n_inputs; k++) {
+        CV_CheckTrue(node_proto.input(k).empty(),
+                     "ONNXImporter2/parseAttention: inputs beyond mask_index are not supported");
+    }
     CV_CheckTrue(params.has("num_heads"), "ONNXImporter2/parseAttention: num_heads is required but missing");
     CV_CheckTrue(params.has("qkv_hidden_sizes"), "ONNXImporter2/parseAttention: qkv_hidden_sizes is required but missing");
 
     auto param_qkv_hidden_sizes = params.get("qkv_hidden_sizes");
     CV_CheckEQ(param_qkv_hidden_sizes.size(), 3, "ONNXImporter2/parseAttention: qkv_hidden_sizes is must and only have three elements");
 
-    for (i = 1; i < n_inputs; i++) {
-        if (!net.isConstArg(node_inputs[i]))
-            break;
+    const bool has_bias = n_inputs >= 3 && !node_proto.input(2).empty();
+    const bool has_mask = n_inputs >= 4 && !node_proto.input(3).empty();
+    const bool const_weight = net.isConstArg(node_inputs[1]);
+    const bool const_bias = !has_bias || net.isConstArg(node_inputs[2]);
+
+    // mask_index is an int32 0/1 key padding mask, not an additive bias: lower it the same way
+    // parseMultiHeadAttention does. addKeyPaddingMaskBias() calls addLayer(), which overwrites
+    // node_inputs/node_outputs, so save and restore them around it.
+    if (has_mask) {
+        const std::vector<Arg> orig_node_inputs = node_inputs, orig_node_outputs = node_outputs;
+        const float mask_filter_value = params.get<float>("mask_filter_value", -10000.f);
+        Arg mask = addKeyPaddingMaskBias(params.name, node_proto, orig_node_inputs[3],
+                                         orig_node_inputs[0], mask_filter_value);
+        node_inputs = orig_node_inputs;
+        node_outputs = orig_node_outputs;
+        node_inputs[3] = mask;
     }
 
-    if (i == n_inputs) {
-        for (i = 1; i < n_inputs; i++) {
-            Mat blob = net.argTensor(node_inputs[i]);
-            params.blobs.push_back(blob);
+    if (const_weight && const_bias) {
+        Mat W = net.argTensor(node_inputs[1]);
+        CV_CheckEQ(W.dims, 2, "ONNXImporter2/parseAttention: weights must be 2D");
+        Mat B = has_bias ? net.argTensor(node_inputs[2])
+                         : Mat(std::vector<int>{W.size[1]}, W.type(), Scalar::all(0));
+        params.blobs.push_back(W);
+        params.blobs.push_back(B);
+        if (has_mask) {
+            node_inputs = {node_inputs[0], node_inputs[3]};
+            n_inputs = 2;
+        } else {
+            node_inputs = {node_inputs[0]};
+            n_inputs = 1;
         }
-        n_inputs = 1;
+    } else {
+        CV_CheckTrue(has_bias, "ONNXImporter2/parseAttention: dynamic weights require an explicit bias input");
+        n_inputs = has_mask ? 4 : 3;
     }
 
     addLayer(params, node_proto, n_inputs);
@@ -3383,7 +3539,7 @@ void ONNXImporter2::parseMultiHeadAttention(LayerParams& params, const opencv_on
 }
 
 // Operator spec: https://github.com/microsoft/onnxruntime/blob/main/docs/ContribOperators.md#com.microsoft.GroupQueryAttention
-// Supported opsets: com.microsoft 1. Supported inputs: 0..8, query through sin_cache.
+// Supported opsets: com.microsoft 1. Supported inputs: 0..8 and 10, attention_bias.
 // Lowers to AttentionOnnxAi, told here about seqlens_k, rotary, the window and a shared buffer.
 void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
     CV_CheckTrue(params.has("num_heads") && params.has("kv_num_heads"),
@@ -3402,9 +3558,12 @@ void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_o
     if (do_rotary)
         CV_CheckTrue(hasInput(node_proto, 7) && hasInput(node_proto, 8),
                      "GroupQueryAttention: do_rotary=1 requires cos_cache and sin_cache");
-    for (int i = 9; i < node_proto.input_size(); i++)  // position_ids / attention_bias / head_sink
+    // attention_bias (10) is additive and becomes the layer's attn_mask.
+    const bool has_bias = hasInput(node_proto, 10);
+    CV_CheckFalse(hasInput(node_proto, 9), "GroupQueryAttention: position_ids is not supported");
+    for (int i = 11; i < node_proto.input_size(); i++)  // head_sink / kv scales / qk norm
         CV_CheckFalse(hasInput(node_proto, i),
-            "GroupQueryAttention: only inputs 0..8 (query .. sin_cache) are supported");
+            "GroupQueryAttention: inputs after attention_bias are not supported");
 
     // A preallocated buffer is rewritten in place, so present_key keeps past_key's length;
     // a growing cache declares a longer one. A static past alone does not separate them --
@@ -3424,6 +3583,7 @@ void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_o
 
     // total_sequence_length (6) is redundant with seqlens_k and dropped.
     std::vector<Arg> ins{node_inputs[0], node_inputs[1], node_inputs[2]};
+    if (has_bias) ins.push_back(node_inputs[10]);
     if (has_past_k) { ins.push_back(node_inputs[3]); ins.push_back(node_inputs[4]); }
     ins.push_back(node_inputs[5]);
     if (do_rotary) { ins.push_back(node_inputs[7]); ins.push_back(node_inputs[8]); }
@@ -3433,7 +3593,7 @@ void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_o
     params.set("q_num_heads", params.get<int>("num_heads"));
     params.set("kv_num_heads", params.get<int>("kv_num_heads"));
     params.set("is_causal", true);
-    params.set("has_attn_mask", 0);
+    params.set("has_attn_mask", has_bias ? 1 : 0);
     params.set("has_past", has_past_k ? 1 : 0);
     params.set("has_seqlens_k", 1);
     params.set("has_rotary_cache", do_rotary ? 1 : 0);
@@ -3444,6 +3604,21 @@ void ONNXImporter2::parseGroupQueryAttention(LayerParams& params, const opencv_o
         params.erase("scale");
 
     addLayer(params, node_proto, (int)node_inputs.size());
+}
+
+// Operator spec: https://github.com/microsoft/onnxruntime/blob/main/docs/ContribOperators.md#com.microsoft.RotaryEmbedding
+// Inputs are (input, position_ids, cos_cache, sin_cache); the layer takes ONNX-23's order with
+// position_ids last. onnxruntime ignores 'scale', and so does the layer.
+void ONNXImporter2::parseRotaryEmbeddingMS(LayerParams& params, const opencv_onnx::NodeProto& node_proto) {
+    CV_CheckEQ(node_proto.input_size(), 4, "com.microsoft RotaryEmbedding: expected 4 inputs");
+    for (int i = 0; i < 4; i++)
+        CV_CheckTrue(hasInput(node_proto, i),
+                     "com.microsoft RotaryEmbedding: input, position_ids, cos_cache and sin_cache are required");
+    CV_CheckEQ(params.get<int>("is_packed_batching", 0), 0,
+               "com.microsoft RotaryEmbedding: is_packed_batching is not supported");
+
+    node_inputs = {node_inputs[0], node_inputs[2], node_inputs[3], node_inputs[1]};
+    addLayer(params, node_proto, 4);
 }
 
 // SkipSimplifiedLayerNormalization = RMSNorm(input + skip [+ bias]) * gamma, decomposed here.
@@ -3694,16 +3869,20 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["BlackmanWindow"] = &ONNXImporter2::parseBlackmanWindow;
     dispatch["HannWindow"] = &ONNXImporter2::parseHannWindow;
     dispatch["HammingWindow"] = &ONNXImporter2::parseHammingWindow;
+    dispatch["MelWeightMatrix"] = &ONNXImporter2::parseMelWeightMatrix;
     dispatch["GridSample"] = &ONNXImporter2::parseGridSample;
+    dispatch["DeformConv"] = &ONNXImporter2::parseDeformConv;
     dispatch["AffineGrid"] = &ONNXImporter2::parseAffineGrid;
     dispatch["RoiAlign"] = &ONNXImporter2::parseRoiAlign;
     dispatch["Upsample"] = &ONNXImporter2::parseUpsample;
     dispatch["BitShift"] = &ONNXImporter2::parseBitShift;
+    dispatch["TensorScatter"] = &ONNXImporter2::parseTensorScatter;
     dispatch["BitwiseAnd"] = &ONNXImporter2::parseBitwise;
     dispatch["BitwiseOr"] = &ONNXImporter2::parseBitwise;
     dispatch["BitwiseXor"] = &ONNXImporter2::parseBitwise;
     dispatch["BitwiseNot"] = &ONNXImporter2::parseBitwiseNot;
     dispatch["NonMaxSuppression"] = &ONNXImporter2::parseNonMaxSuppression;
+    dispatch["Hardmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["SoftMax"] = dispatch["Softmax"] = dispatch["LogSoftmax"] = &ONNXImporter2::parseSoftMax;
     dispatch["DetectionOutput"] = &ONNXImporter2::parseDetectionOutput;
     dispatch["PriorBox"] = &ONNXImporter2::parsePriorBox;
@@ -3795,6 +3974,8 @@ void ONNXImporter2::buildDispatchMap_COM_MICROSOFT()
     dispatch["SimplifiedLayerNormalization"] = &ONNXImporter2::parseSimplifiedLayerNormalization;
     dispatch["SkipSimplifiedLayerNormalization"] = &ONNXImporter2::parseSkipSimplifiedLayerNorm;
     dispatch["MatMulNBits"] = &ONNXImporter2::parseMatMulNBits;
+    dispatch["GatherBlockQuantized"] = &ONNXImporter2::parseGatherBlockQuantized;
+    dispatch["RotaryEmbedding"] = &ONNXImporter2::parseRotaryEmbeddingMS;
 
     domain_dispatch_map[str_domain_com_microsoft] = dispatch;
 }

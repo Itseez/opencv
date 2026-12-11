@@ -102,8 +102,6 @@ void decodeGaussianSplatsPacked(InputArray buf, OutputArray splats)
             Vec4f rot;
             for (int k = 0; k < 4; k++)
                 rot[k] = (s[splat::PACKED_OFS_ROT + k] - 128.f) / 128.f;
-            if (rot.dot(rot) < 1e-12f)
-                rot = Vec4f(1.f, 0.f, 0.f, 0.f);
 
             storeCovariance(d, splat::covariance(scale, rot));
 

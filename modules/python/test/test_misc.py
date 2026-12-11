@@ -585,6 +585,21 @@ class Arguments(NewOpenCVTests):
             with self.assertRaises((TypeError), msg=get_no_exception_msg(not_convertible)):
                 _ = cv.utils.dumpString(not_convertible)
 
+    @unittest.skipIf(sys.version_info[0] < 3, 'lone surrogates need Python 3 str')
+    def test_parse_to_string_not_encodable(self):
+        # A lone surrogate can't be encoded as UTF-8; this used to crash the interpreter
+        not_encodable = 'a\udcff'
+        for func in (cv.utils.dumpString, cv.utils.dumpCString):
+            with self.assertRaises(UnicodeEncodeError, msg=get_no_exception_msg(not_encodable)):
+                _ = func(not_encodable)
+        # Functions with several overloads report the encoding error through cv.error
+        for call in (lambda: cv.putText(np.zeros((8, 8), np.uint8), not_encodable, (0, 7),
+                                        cv.FONT_HERSHEY_SIMPLEX, 0.3, 255),
+                     lambda: cv.imread(not_encodable),
+                     lambda: cv.imwrite(not_encodable, np.zeros((2, 2), np.uint8))):
+            with self.assertRaises((cv.error, UnicodeEncodeError), msg=get_no_exception_msg(not_encodable)):
+                call()
+
     def test_parse_to_rect_convertible(self):
         Rect = namedtuple('Rect', ('x', 'y', 'w', 'h'))
         try_to_convert = partial(self._try_to_convert, cv.utils.dumpRect)

@@ -1946,9 +1946,8 @@ TEST_P(ArithmMixedTest, accuracy)
             mask = cvtest::randomMat(rng, size, CV_8UC1, 0, 2, true);
         }
 
-        dst0 = cvtest::randomMat(rng, size, dstType, minval, maxval, false);
         dst = cvtest::randomMat(rng, size, dstType, minval, maxval, true);
-        cvtest::copy(dst, dst0);
+        cvtest::copy(dst, dst0);   // creates a continuous dst0 holding dst's initial content
 
         op->generateScalars(dstDepth, rng);
 
@@ -3111,6 +3110,84 @@ TEST(Core_MinMaxIdx, MatND)
     EXPECT_EQ(1, maxIdx[2]);
 }
 
+TEST(Core_MinMaxIdx, Mat1D_second_index)
+{
+    const int sz = 5;
+    Mat src(1, &sz, CV_32FC1, Scalar(0));
+    src.at<float>(1) = -4.f;
+    src.at<float>(3) = 9.f;
+
+    int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+    cv::minMaxIdx(src, NULL, NULL, minIdx, maxIdx);
+    EXPECT_EQ(1, minIdx[0]); EXPECT_EQ(0, minIdx[1]);
+    EXPECT_EQ(3, maxIdx[0]); EXPECT_EQ(0, maxIdx[1]);
+
+    Mat mask(1, &sz, CV_8UC1, Scalar(0));
+    Point minLoc, maxLoc;
+    cv::minMaxLoc(src, NULL, NULL, &minLoc, &maxLoc, mask);
+    EXPECT_EQ(Point(-1, -1), minLoc);
+    EXPECT_EQ(Point(-1, -1), maxLoc);
+
+    UMat usrc = src.getUMat(ACCESS_READ);
+    int uminIdx[2] = {77, 77}, umaxIdx[2] = {77, 77};
+    cv::minMaxIdx(usrc, NULL, NULL, uminIdx, umaxIdx);
+    EXPECT_EQ(1, uminIdx[0]); EXPECT_EQ(0, uminIdx[1]);
+    EXPECT_EQ(3, umaxIdx[0]); EXPECT_EQ(0, umaxIdx[1]);
+}
+
+TEST(Core_MinMaxIdx, empty_mask)
+{
+    const int depths[] = {CV_8U, CV_8S, CV_16U, CV_16S, CV_32S, CV_32F, CV_64F};
+    for (int depth : depths)
+    {
+        SCOPED_TRACE(cv::format("depth=%d", depth));
+        Mat src(4, 5, depth, Scalar(3)), mask(4, 5, CV_8U, Scalar(0));
+        double minVal = -1, maxVal = -1;
+        int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+        cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx, mask);
+        EXPECT_EQ(0, minVal);
+        EXPECT_EQ(0, maxVal);
+        EXPECT_EQ(-1, minIdx[0]); EXPECT_EQ(-1, minIdx[1]);
+        EXPECT_EQ(-1, maxIdx[0]); EXPECT_EQ(-1, maxIdx[1]);
+    }
+
+    // one depth per RVV helper: ReadTwice (CV_8U) and ReadOnce (CV_32F)
+    const int sz[3] = {2, 3, 4};
+    const int nd_depths[] = {CV_8U, CV_32F};
+    for (int depth : nd_depths)
+    {
+        SCOPED_TRACE(cv::format("depth=%d", depth));
+        Mat src(3, sz, depth, Scalar(3)), mask(3, sz, CV_8U, Scalar(0));
+        int minIdx[3] = {77, 77, 77}, maxIdx[3] = {77, 77, 77};
+        cv::minMaxIdx(src, NULL, NULL, minIdx, maxIdx, mask);
+        for (int i = 0; i < 3; i++)
+        {
+            EXPECT_EQ(-1, minIdx[i]);
+            EXPECT_EQ(-1, maxIdx[i]);
+        }
+    }
+}
+
+TEST(Core_MinMaxIdx, all_values_at_type_limit)
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const struct { int depth; double v; } cases[] = {
+        {CV_32S, INT_MAX}, {CV_32S, INT_MIN},
+        {CV_32F, inf}, {CV_32F, -inf}, {CV_64F, inf}, {CV_64F, -inf}};
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(cv::format("depth=%d v=%g", c.depth, c.v));
+        Mat src(2, 3, c.depth, Scalar(c.v));
+        double minVal = 0, maxVal = 0;
+        int minIdx[2] = {77, 77}, maxIdx[2] = {77, 77};
+        cv::minMaxIdx(src, &minVal, &maxVal, minIdx, maxIdx);
+        EXPECT_EQ(c.v, minVal);
+        EXPECT_EQ(c.v, maxVal);
+        EXPECT_EQ(0, minIdx[0]); EXPECT_EQ(0, minIdx[1]);
+        EXPECT_EQ(0, maxIdx[0]); EXPECT_EQ(0, maxIdx[1]);
+    }
+}
+
 TEST(Core_Set, regression_11044)
 {
     Mat testFloat(Size(3, 3), CV_32FC1);
@@ -3297,6 +3374,30 @@ TEST(Core_Norm, NORM_L2SQR_16SC4_large)
     Mat src(3, sizes, CV_16SC4, Scalar::all(16384));
     const double expected = static_cast<double>(src.total()) * src.channels() * 16384.0 * 16384.0;
     EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR));
+}
+
+TEST(Core_Norm, NORM_L2SQR_16S_min_value)
+{
+    // (-32768)^2 + (-32768)^2 does not fit into int32
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_16SC(cn), Scalar::all(SHRT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 32768.0 * 32768.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
+}
+
+TEST(Core_Norm, NORM_L2SQR_32S_min_value)
+{
+    // INT_MIN^2 + INT_MIN^2 does not fit into int64
+    for (int cn = 1; cn <= 4; cn++)
+    {
+        Mat src(4, 64, CV_32SC(cn), Scalar::all(INT_MIN));
+        const double expected = static_cast<double>(src.total()) * cn * 2147483648.0 * 2147483648.0;
+        EXPECT_EQ(expected, cv::norm(src, NORM_L2SQR)) << "cn=" << cn;
+        EXPECT_EQ(std::sqrt(expected), cv::norm(src, NORM_L2)) << "cn=" << cn;
+    }
 }
 
 // sum and mean on the fp8 depths, compared with the same values in CV_32F
@@ -3686,6 +3787,58 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_AbsdiffSigned,
         testing::Values(CV_8S, CV_16S, CV_32S, CV_64S),
         testing::Values(1, 7, 8, 127)));
 
+// The mean of equal elements is that element, whatever the depth or the array length. For the
+// 64-bit depths the sum feeding cv::mean accumulated in the source type, so four elements were
+// added together before the double accumulator saw them, and large values wrapped - the mean of
+// INT64_MAX came back as -1. meanStdDev, which accumulates in double, was already right, so the
+// two disagreed on the same array. Lengths straddle the unrolled step.
+typedef testing::TestWithParam<int> Core_MeanWide;
+
+// Fills len elements with v, then checks mean() and meanStdDev() both return it exactly. The value
+// is passed in its own type throughout: a double -> integer cast is undefined once the value leaves
+// the integer's range, which would test the harness rather than the library.
+template<typename T> static void checkMeanOf(int depth, int len, T v)
+{
+    Mat src(1, len, depth);
+    for (int i = 0; i < len; i++)
+        src.ptr<T>(0)[i] = v;
+
+    SCOPED_TRACE(cv::format("depth=%d len=%d v=%.17g", depth, len, (double)v));
+    EXPECT_EQ((double)v, cv::mean(src)[0]);
+    // cv::sum shares the kernel changed here, so cover it directly rather than only through mean.
+    EXPECT_DOUBLE_EQ((double)v * len, cv::sum(src)[0]);
+
+    Scalar mu, sd;
+    cv::meanStdDev(src, mu, sd);
+    EXPECT_EQ((double)v, mu[0]) << "meanStdDev must agree with mean";
+    EXPECT_EQ(0.0, sd[0])       << "equal elements have no deviation";
+}
+
+TEST_P(Core_MeanWide, equal_elements_give_that_element)
+{
+    const int len = GetParam();
+
+    checkMeanOf<unsigned>(CV_32U, len, 0u);
+    checkMeanOf<unsigned>(CV_32U, len, 2147483648u);
+    checkMeanOf<unsigned>(CV_32U, len, UINT_MAX);
+
+    checkMeanOf<int>(CV_32S, len, 0);
+    checkMeanOf<int>(CV_32S, len, INT_MAX);
+    checkMeanOf<int>(CV_32S, len, INT_MIN);
+
+    checkMeanOf<uint64_t>(CV_64U, len, 0ull);
+    checkMeanOf<uint64_t>(CV_64U, len, 1ull << 62);
+    checkMeanOf<uint64_t>(CV_64U, len, 1ull << 63);
+    checkMeanOf<uint64_t>(CV_64U, len, UINT64_MAX);
+
+    checkMeanOf<int64_t>(CV_64S, len, 0ll);
+    checkMeanOf<int64_t>(CV_64S, len, 1ll << 62);
+    checkMeanOf<int64_t>(CV_64S, len, INT64_MAX);
+    checkMeanOf<int64_t>(CV_64S, len, INT64_MIN);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MeanWide, testing::Values(1, 7, 8, 127));
+
 TEST(Core_ConvertTo, regression_12121)
 {
     {
@@ -3772,6 +3925,64 @@ TEST_P(Core_ConvertTo_NegativeZeroToBool, accuracy)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_ConvertTo_NegativeZeroToBool,
     testing::Values(perf::MatDepth(CV_32F), CV_64F, CV_16F, CV_16BF, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
+// cv::sum and cv::mean have had CV_8F kernels since those depths were added, but getSumSqrFunc
+// held a null in both CV_8F slots, so cv::meanStdDev failed the CV_Assert(func != 0) on input
+// the other two accepted. The lengths cross the 1 << 15 partial-sum block boundary, which is
+// what exercises the matching blockSum flush in meanStdDev_.
+typedef testing::TestWithParam< tuple<perf::MatDepth, int, int> > Core_MeanStdDev_FP8;
+
+TEST_P(Core_MeanStdDev_FP8, matches_float_reference)
+{
+    const int depth = get<0>(GetParam());
+    const int len   = get<1>(GetParam());
+    const int cn    = get<2>(GetParam());
+    SCOPED_TRACE(cv::format("len=%d cn=%d", len, cn));
+
+    // every value is exactly representable in E4M3's 3-bit mantissa, so the CV_32F reference
+    // holds the same numbers and any difference is accumulation, not rounding.
+    const float pool[] = { 0.f, 0.5f, 1.f, 1.5f, 2.f, 3.f, -1.f, -2.5f, 4.f, 6.f };
+    const int npool = (int)(sizeof(pool) / sizeof(pool[0]));
+
+    cv::RNG& rng = cv::theRNG();
+    Mat ref(1, len, CV_MAKETYPE(CV_32F, cn));
+    Mat mask(1, len, CV_8U);
+    for (int i = 0; i < len * cn; i++)
+        ref.ptr<float>()[i] = pool[rng.uniform(0, npool)];
+    for (int i = 0; i < len; i++)
+        mask.data[i] = (uchar)(rng.uniform(0, 2) ? 255 : 0);
+
+    Mat src;
+    ref.convertTo(src, CV_MAKETYPE(depth, cn));
+
+    // guard the premise: if the round trip is not exact the comparison below is meaningless
+    Mat back;
+    src.convertTo(back, CV_MAKETYPE(CV_32F, cn));
+    ASSERT_EQ(0.0, cv::norm(ref, back, NORM_INF));
+
+    Scalar m, s, mref, sref;
+    ASSERT_NO_THROW(cv::meanStdDev(src, m, s));
+    cv::meanStdDev(ref, mref, sref);
+    for (int c = 0; c < cn; c++)
+    {
+        EXPECT_NEAR(mref[c], m[c], 1e-5) << "unmasked mean, channel " << c;
+        EXPECT_NEAR(sref[c], s[c], 1e-5) << "unmasked stddev, channel " << c;
+    }
+
+    ASSERT_NO_THROW(cv::meanStdDev(src, m, s, mask));
+    cv::meanStdDev(ref, mref, sref, mask);
+    for (int c = 0; c < cn; c++)
+    {
+        EXPECT_NEAR(mref[c], m[c], 1e-5) << "masked mean, channel " << c;
+        EXPECT_NEAR(sref[c], s[c], 1e-5) << "masked stddev, channel " << c;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_MeanStdDev_FP8, testing::Combine(
+    testing::Values(perf::MatDepth(CV_8F_E4M3FN), CV_8F_E4M3FNUZ),
+    testing::Values(1, 7, 1000, (1 << 15) + 1),
+    testing::Values(1, 2, 3, 4)));
+
 
 TEST(Core_MeanStdDev, regression_multichannel)
 {
@@ -4387,6 +4598,33 @@ TEST_P(Core_FiniteMask_bits, boundary_values)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_FiniteMask_bits,
     testing::Combine(testing::Values(CV_16F, CV_16BF), testing::Range(1, 5)));
+
+typedef testing::TestWithParam<std::tuple<int, int> > Core_FiniteMask_FP8;
+
+TEST_P(Core_FiniteMask_FP8, all_byte_values)
+{
+    const int depth = std::get<0>(GetParam());
+    const int cn = std::get<1>(GetParam());
+
+    // 256 pixels covers every possible FP8 byte encoding and exercises both SIMD and scalar tail
+    Mat src(1, 256, CV_MAKETYPE(depth, cn), Scalar::all(0));
+    uchar* p = src.ptr<uchar>();
+    for (int i = 0; i < 256; i++)
+        p[i * cn + (i % cn)] = (uchar)i;
+
+    Mat mask;
+    cv::finiteMask(src, mask);
+    ASSERT_EQ(CV_8UC1, mask.type());
+
+    for (int i = 0; i < 256; i++)
+    {
+        const bool isNan = depth == CV_8F_E4M3FN ? ((i & 0x7f) == 0x7f) : (i == 0x80);
+        EXPECT_EQ(isNan ? 0 : 255, mask.at<uchar>(i)) << "byte " << i;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_FiniteMask_FP8,
+    testing::Combine(testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ), testing::Range(1, 5)));
 
 ///////////////////////////////////////////////////////////////////////////////////
 typedef testing::TestWithParam<perf::MatDepth> NonZeroSupportedMatDepth;
@@ -5355,6 +5593,41 @@ TEST_P(Core_PatchNaNs, replaces_only_nans)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs, testing::Values(CV_16F, CV_16BF, CV_32F, CV_64F));
 
+typedef testing::TestWithParam<int> Core_PatchNaNs_FP8;
+
+TEST_P(Core_PatchNaNs_FP8, all_byte_values)
+{
+    const int depth = GetParam();
+    // 256 elements covers every possible FP8 byte encoding and exercises both SIMD and scalar tail
+    Mat a(1, 256, depth);
+    uchar* p = a.ptr<uchar>();
+    for (int i = 0; i < 256; i++)
+        p[i] = (uchar)i;
+
+    cv::patchNaNs(a, 7.5);
+    ASSERT_EQ(depth, a.depth());
+
+    uchar expectedVal = 0;
+    if (depth == CV_8F_E4M3FN)
+    {
+        fp8_t v(7.5f);
+        memcpy(&expectedVal, &v, 1);
+    }
+    else
+    {
+        fp8a_t v(7.5f);
+        memcpy(&expectedVal, &v, 1);
+    }
+
+    for (int i = 0; i < 256; i++)
+    {
+        const bool isNan = depth == CV_8F_E4M3FN ? ((i & 0x7f) == 0x7f) : (i == 0x80);
+        EXPECT_EQ(isNan ? expectedVal : (uchar)i, p[i]) << "byte " << i;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_PatchNaNs_FP8, testing::Values(CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
 TEST(Core_Multiply, scale_simd_scalar_consistency)
 {
     const float big = std::ldexp(1.0f, 80);    // exact power of 2 (< FLT_MAX = 2^128)
@@ -5478,5 +5751,168 @@ INSTANTIATE_TEST_CASE_P(/**/, Core_CompareBool_nonCanonical,
     testing::Values(CMP_EQ, CMP_NE, CMP_GT, CMP_GE, CMP_LT, CMP_LE));
 INSTANTIATE_TEST_CASE_P(/**/, Core_CompareBool_scalarAgreement,
     testing::Values(CMP_EQ, CMP_NE, CMP_GT, CMP_GE, CMP_LT, CMP_LE));
+
+// https://github.com/opencv/opencv/issues/31385
+typedef testing::TestWithParam< tuple<perf::MatDepth, int> > Core_CompareFP8;
+
+TEST_P(Core_CompareFP8, matrix_matrix_and_nan_signed_zero)
+{
+    const int depth = get<0>(GetParam());
+    const int op = get<1>(GetParam());
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+
+    const float aVals[8] = { -4.0f, -0.0f, +0.0f, 0.125f, 2.0f, 3.5f, qnan, 240.0f };
+    const float bVals[8] = { -2.0f, +0.0f, -0.0f, 0.25f,  2.0f, 1.5f, 1.0f, qnan   };
+    Mat a, b, a32f, b32f;
+    Mat(1, 8, CV_32F, const_cast<float*>(aVals)).convertTo(a, depth);
+    Mat(1, 8, CV_32F, const_cast<float*>(bVals)).convertTo(b, depth);
+    if (depth == CV_8F_E4M3FN)
+    {
+        a.ptr()[1] = 0x80; // raw -0.0 in E4M3FN
+        b.ptr()[2] = 0x80; // raw -0.0 in E4M3FN
+    }
+    a.convertTo(a32f, CV_32F);
+    b.convertTo(b32f, CV_32F);
+
+    Mat got, want;
+    ASSERT_NO_THROW(cv::compare(a, b, got, op));
+    cv::compare(a32f, b32f, want, op);
+    EXPECT_EQ(0, cv::norm(got, want, NORM_INF));
+
+    // Row broadcast check
+    Mat a2x4(2, 4, depth);
+    a.colRange(0, 4).copyTo(a2x4.row(0));
+    a.colRange(4, 8).copyTo(a2x4.row(1));
+    Mat bRow = b.colRange(0, 4);
+    Mat a2x4_32f, bRow_32f;
+    a2x4.convertTo(a2x4_32f, CV_32F);
+    bRow.convertTo(bRow_32f, CV_32F);
+
+    Mat gotBc, wantBc;
+    ASSERT_NO_THROW(cv::compare(a2x4, bRow, gotBc, op));
+    cv::compare(a2x4_32f, bRow_32f, wantBc, op);
+    EXPECT_EQ(0, cv::norm(gotBc, wantBc, NORM_INF));
+
+    // Matrix/matrix must agree with matrix/scalar
+    Mat fromMat, fromScalar;
+    Mat rhsScalarMat(a.size(), depth, Scalar(2.0));
+    cv::compare(a, rhsScalarMat, fromMat, op);
+    cv::compare(a, Scalar(2.0), fromScalar, op);
+    EXPECT_EQ(0, cv::norm(fromMat, fromScalar, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_CompareFP8, testing::Combine(
+    testing::Values(perf::MatDepth(CV_8F_E4M3FN), perf::MatDepth(CV_8F_E4M3FNUZ)),
+    testing::Values(CMP_EQ, CMP_NE, CMP_GT, CMP_GE, CMP_LT, CMP_LE)));
+
+TEST(SanityTest, MinMat) {
+  cv::Mat1b a(2, 2, uchar{10});
+  cv::Mat1b b(2, 2, uchar{20});
+  cv::Mat dst;
+  cv::min(a, b, dst);
+  EXPECT_EQ(dst.at<uchar>(0, 0), 10);
+
+  cv::Mat roi_dst(4, 4, CV_8UC1, cv::Scalar(0));
+  cv::min(cv::Mat(a), cv::Mat(b), roi_dst(cv::Rect(0, 0, 2, 2)));
+  EXPECT_EQ(roi_dst.at<uchar>(0, 0), 10);
+}
+
+// scaleAdd forwards every depth but CV_32F/CV_64F to addWeighted, which used to report the
+// CV_Bool refusal under its own name. The other depths are left to Core_ScaleAdd above, which
+// value-checks them; CV_Bool is not in its type mask, so this is the only coverage of the guard.
+TEST(Core_ScaleAdd, bool_reports_its_own_name)
+{
+    Mat src1(4, 5, CV_MAKETYPE(CV_Bool, 1), Scalar::all(1));
+    Mat src2(4, 5, CV_MAKETYPE(CV_Bool, 1), Scalar::all(1));
+    Mat dst;
+
+    bool threw = false;
+    std::string msg;
+    int code = 0;
+    try { cv::scaleAdd(src1, 2.0, src2, dst); }
+    catch (const cv::Exception& e) { threw = true; msg = e.msg; code = e.code; }
+
+    ASSERT_TRUE(threw) << "scaleAdd silently accepted CV_Bool";
+    EXPECT_EQ(Error::StsNotImplemented, code);
+    // The message must name the function the caller actually called, not addWeighted, whose
+    // alpha/beta parameters the caller never supplied.
+    EXPECT_NE(std::string::npos, msg.find("scaleAdd")) << msg;
+    EXPECT_EQ(std::string::npos, msg.find("addWeighted")) << msg;
+}
+
+TEST(Core_ExpLog, regression_31309)
+{
+    struct IPPStateGuard
+    {
+        bool prev;
+        IPPStateGuard() : prev(cv::ipp::useIPP()) {}
+        ~IPPStateGuard() { cv::ipp::setUseIPP(prev); }
+    } guard;
+
+    const int depths[] = { CV_32F, CV_64F };
+    const Size sizes[] = { Size(17, 13), Size(640, 480) };
+
+    for (int di = 0; di < 2; ++di)
+    {
+        const int depth = depths[di];
+        const double tol = (depth == CV_32F) ? 1e-4 : 1e-11;
+
+        for (int si = 0; si < 2; ++si)
+        {
+            const Size sz = sizes[si];
+            Mat storage(sz.height + 4, sz.width + 7, depth);
+            theRNG().fill(storage, RNG::UNIFORM, 0.5, 4.0);
+
+            const Mat mats[] = {
+                storage(Rect(0, 0, sz.width, sz.height)).clone(),
+                storage(Rect(3, 2, sz.width, sz.height))
+            };
+
+            for (int mi = 0; mi < 2; ++mi)
+            {
+                const Mat& src = mats[mi];
+                Mat dst(sz, depth);
+
+                const bool ippSeq[] = { true, false, true };
+                for (int pi = 0; pi < 3; ++pi)
+                {
+                    cv::ipp::setUseIPP(ippSeq[pi]);
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::exp(src, dst);
+                    double maxRelErrExp = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::exp(s);
+                            maxRelErrExp = std::max(maxRelErrExp, std::fabs(d - ref) / std::max(1.0, ref));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrExp, tol)
+                        << "exp depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+
+                    dst.setTo(Scalar::all(-12345.0));
+                    cv::log(src, dst);
+                    double maxRelErrLog = 0.0;
+                    for (int r = 0; r < sz.height; ++r)
+                    {
+                        for (int c = 0; c < sz.width; ++c)
+                        {
+                            const double s = (depth == CV_32F) ? (double)src.at<float>(r, c) : src.at<double>(r, c);
+                            const double d = (depth == CV_32F) ? (double)dst.at<float>(r, c) : dst.at<double>(r, c);
+                            const double ref = std::log(s);
+                            maxRelErrLog = std::max(maxRelErrLog, std::fabs(d - ref) / std::max(1.0, std::fabs(ref)));
+                        }
+                    }
+                    EXPECT_LE(maxRelErrLog, tol)
+                        << "log depth=" << depth << " sz=" << sz << " roi=" << mi << " ipp=" << ippSeq[pi];
+                }
+            }
+        }
+    }
+}
 
 }} // namespace

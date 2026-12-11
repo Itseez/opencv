@@ -1184,6 +1184,9 @@ TEST(UMat, copyToConvertTo_Empty)
     ASSERT_EQ(A.type(), B.type());
     A.convertTo(C, CV_32SC2);
     ASSERT_EQ(C.type(), CV_32SC2);
+    cv::Mat_<cv::Vec2f> D;
+    A.convertTo(D, -1);
+    ASSERT_EQ(D.type(), CV_32FC2);
 }
 
 ///////////// oclCleanupCallback threadsafe check (#5062) /////////////////////

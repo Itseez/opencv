@@ -1820,6 +1820,64 @@ TEST(Imgproc_ColorLuv, accuracy) { CV_ColorLuvTest test; test.safe_run(); }
 TEST(Imgproc_ColorRGB, accuracy) { CV_ColorRGBTest test; test.safe_run(); }
 TEST(Imgproc_ColorBayer, accuracy) { CV_ColorBayerTest test; test.safe_run(); }
 
+// The vector gray kernels cover a row remainder by rewinding the last block, which must
+// not happen when the destination overlaps the source. CV_ColorGrayTest never aliases the
+// output (inplace = false), so convert into a destination header sharing the source storage
+// and compare with a normal conversion over a range of widths that exercises the vector tails.
+static void checkGrayDstAliasesSrc(int srcType, int dstType, int code, double tol)
+{
+    RNG& rng = theRNG();
+    const int rows = 3;
+    for (int width = 1; width <= 100; width++)
+    {
+        SCOPED_TRACE(cv::format("srcType=%d code=%d width=%d", srcType, code, width));
+
+        Mat src(rows, width, srcType);
+        const int depth = CV_MAT_DEPTH(srcType);
+        rng.fill(src, RNG::UNIFORM, 0, depth == CV_8U ? 256 : depth == CV_16U ? 65536 : 1);
+
+        Mat expected;
+        cvtColor(src.clone(), expected, code);
+
+        // Destination header aliases the source rows (dst <= src overlap).
+        Mat buf = src.clone();
+        Mat dst(rows, width, dstType, buf.data, buf.step);
+        cvtColor(buf, dst, code);
+
+        ASSERT_EQ(buf.data, dst.data);
+        EXPECT_LE(cvtest::norm(dst, expected, NORM_INF), tol);
+    }
+}
+
+TEST(Imgproc_ColorGray, rgb2gray_dst_aliases_src)
+{
+    // 32F is routed to IPP on x86, which never reaches the kernel under test.
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    const int depths[] = { CV_8U, CV_16U, CV_32F };
+    for (int di = 0; di < 3; di++)
+    {
+        // 8U/16U are bit-exact; 32F may differ by FMA rounding between vector and scalar tails.
+        const double tol = depths[di] == CV_32F ? 1e-5 : 0.0;
+        checkGrayDstAliasesSrc(CV_MAKETYPE(depths[di], 3), CV_MAKETYPE(depths[di], 1), COLOR_BGR2GRAY, tol);
+        checkGrayDstAliasesSrc(CV_MAKETYPE(depths[di], 4), CV_MAKETYPE(depths[di], 1), COLOR_BGRA2GRAY, tol);
+    }
+
+    cv::ipp::setUseIPP(useIPP);
+}
+
+TEST(Imgproc_ColorGray, rgb5x52gray_dst_aliases_src)
+{
+    const bool useIPP = cv::ipp::useIPP();
+    cv::ipp::setUseIPP(false);
+
+    checkGrayDstAliasesSrc(CV_8UC2, CV_8UC1, COLOR_BGR5652GRAY, 0.0);
+    checkGrayDstAliasesSrc(CV_8UC2, CV_8UC1, COLOR_BGR5552GRAY, 0.0);
+
+    cv::ipp::setUseIPP(useIPP);
+}
+
 TEST(Imgproc_ColorLuv, Overflow_21112)
 {
     const Size sz(107, 16);  // unaligned size to run both SIMD and generic code
@@ -3227,6 +3285,54 @@ TEST(ImgProc_BayerEdgeAwareDemosaicing, accuracy)
         }
     }
 }
+
+// The edge-aware demosaicing walked the source and destination rows with a fixed pointer step,
+// which is only correct for continuous matrices. A source or destination that is a region of a
+// larger image gave wrong pixels in most rows.
+typedef testing::TestWithParam< tuple<int, int, Size> > ImgProc_BayerEdgeAware_SubMatrix;
+
+TEST_P(ImgProc_BayerEdgeAware_SubMatrix, source_and_destination_regions)
+{
+    const int code = get<0>(GetParam());
+    const int depth = get<1>(GetParam());
+    const Size sz = get<2>(GetParam());
+    RNG& rng = cvtest::TS::ptr()->get_rng();
+
+    Mat bayer(sz, CV_MAKETYPE(depth, 1));
+    rng.fill(bayer, RNG::UNIFORM, 0, depth == CV_8U ? 256 : 65536);
+
+    Mat expected;
+    cv::cvtColor(bayer, expected, code);
+    ASSERT_TRUE(expected.isContinuous());
+
+    // source: a region of a larger image whose other pixels are unrelated
+    Mat parentSrc(sz.height + 6, sz.width + 8, bayer.type());
+    rng.fill(parentSrc, RNG::UNIFORM, 0, depth == CV_8U ? 256 : 65536);
+    Mat srcRegion = parentSrc(Rect(3, 2, sz.width, sz.height));
+    bayer.copyTo(srcRegion);
+    ASSERT_FALSE(srcRegion.isContinuous());
+
+    Mat actual;
+    cv::cvtColor(srcRegion, actual, code);
+    EXPECT_EQ(0, cvtest::norm(expected, actual, NORM_INF)) << "source region";
+
+    // destination: a region of a larger image, the pixels around it must stay as they are
+    Mat parentDst(sz.height + 4, sz.width + 6, expected.type(), Scalar::all(77));
+    Mat dstRegion = parentDst(Rect(2, 1, sz.width, sz.height));
+    cv::cvtColor(bayer, dstRegion, code);
+    ASSERT_EQ(parentDst.data + parentDst.step + 2 * expected.elemSize(), dstRegion.data);
+
+    Mat parentExpected(parentDst.size(), parentDst.type(), Scalar::all(77));
+    expected.copyTo(parentExpected(Rect(2, 1, sz.width, sz.height)));
+    EXPECT_EQ(0, cvtest::norm(parentExpected, parentDst, NORM_INF)) << "destination region";
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, ImgProc_BayerEdgeAware_SubMatrix,
+    testing::Combine(
+        testing::Values((int)COLOR_BayerBG2BGR_EA, (int)COLOR_BayerGB2BGR_EA,
+                        (int)COLOR_BayerRG2BGR_EA, (int)COLOR_BayerGR2BGR_EA),
+        testing::Values((int)CV_8U, (int)CV_16U),
+        testing::Values(Size(23, 19), Size(16, 14))));
 
 TEST(ImgProc_Bayer2RGBA, accuracy)
 {

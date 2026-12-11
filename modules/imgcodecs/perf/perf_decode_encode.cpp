@@ -209,10 +209,10 @@ PERF_TEST_P(Encode, multi, testing::ValuesIn(exts_multi))
     vec.push_back(vec.back().clone());
     circle(vec.back(), Point(100, 100), 45, Scalar(0, 0, 255, 0), 2, LINE_AA);
     vector<uchar> buf;
-    EXPECT_TRUE(imwrite("test" + GetParam(), vec));
 
     TEST_CYCLE() imencode(GetParam(), vec, buf);
 
+    EXPECT_FALSE(buf.empty());
     std::cout << "  Encoded buffer size: " << buf.size()
         << " bytes, Compression ratio: " << std::fixed << std::setprecision(2)
         << (static_cast<double>(buf.size()) / (vec[0].total() * vec[0].channels())) * 100.0 << "%" << std::endl;
@@ -235,7 +235,10 @@ PERF_TEST_P(Encode, animation, testing::ValuesIn(exts_anim))
     SANITY_CHECK_NOTHING();
 }
 
-PERF_TEST_P(Encode, multi_page, testing::ValuesIn(exts_multi))
+#ifdef HAVE_TIFF
+// Only TIFF has its own writemulti(); for the other formats multi-page I/O goes through
+// writeanimation() and the same reader, which Encode.animation / Decode.animation measure.
+PERF_TEST_P(Encode, multi_page, testing::Values(".tiff"))
 {
     Animation animation = makeCirclesAnimation();
 
@@ -247,6 +250,7 @@ PERF_TEST_P(Encode, multi_page, testing::ValuesIn(exts_multi))
 
     SANITY_CHECK_NOTHING();
 }
+#endif // HAVE_TIFF
 
 PERF_TEST_P(Decode, animation, testing::ValuesIn(exts_anim))
 {
@@ -263,7 +267,8 @@ PERF_TEST_P(Decode, animation, testing::ValuesIn(exts_anim))
     SANITY_CHECK_NOTHING();
 }
 
-PERF_TEST_P(Decode, multi_page, testing::ValuesIn(exts_multi))
+#ifdef HAVE_TIFF
+PERF_TEST_P(Decode, multi_page, testing::Values(".tiff"))
 {
     Animation animation = makeCirclesAnimation();
     vector<uchar> buf;
@@ -277,5 +282,6 @@ PERF_TEST_P(Decode, multi_page, testing::ValuesIn(exts_multi))
 
     SANITY_CHECK_NOTHING();
 }
+#endif // HAVE_TIFF
 
 } // namespace

@@ -10,7 +10,10 @@
 //
 // Pattern (post-importer; bias has already been absorbed into MatMul.blobs[1]
 // by BiasedMatmulSubgraph when it was a const Add):
-//   A(any rank) -> MatMul[const B (2D), optional const bias [N] / scalar]
+//   A(any rank) -> MatMul[const B (2D), optional const bias]
+//
+// B is a blob when it was already const at parse time, and a const input arg when
+// constFold() made it const afterwards (e.g. a Transpose of an initializer).
 //
 // Replacement:
 //   A -> Gemm[transA=false, transB=mm.trans_b, alpha=mm.alpha, beta=mm.beta,
@@ -20,11 +23,12 @@
 // Restrictions (skip otherwise):
 //   - MatMul.trans_a must be false (ND-A flattening assumes row-major K is the
 //     last axis)
-//   - blobs.size() in {1, 2} and blobs[0] (B) is 2D float32
-//   - if a bias is present, it must be scalar (total==1) or 1D length-N. The
-//     Gemm flatten_a=false bias path tiles a per-row pattern, so 2D / per-row
-//     biases like [M, N] aren't supported by this rewriter (they would change
-//     value across the flattened rows).
+//   - B is 2D float32, from blobs[0] or from a const input; a bias needs blobs[1]
+//   - if a bias is present, it must have 1 element, or N elements with last
+//     dimension N, and no more dimensions than A (requiring A's rank to be
+//     known when bias.dims > 1); higher-rank biases are reshaped to 1D before
+//     building Gemm. The Gemm flatten_a=false bias path tiles a per-row
+//     pattern, so per-row biases like [M, 1] or [M, N] aren't supported.
 //
 // A per-channel constant Mul/Add right after the MatMul (e.g. ViT LayerScale) is folded
 // into B and the bias, so it costs nothing at run time. Only done when alpha == beta == 1.
@@ -171,17 +175,23 @@ struct ModelFusionMatMulToGemm
             // doesn't know how to translate to Gemm.
             if (dynamic_cast<MatMulInt8Layer*>(layer.get())) continue;
 
-            // Constant B lives in blobs[0] post-parse; if blobs is empty the
-            // MatMul has a runtime B and isn't a candidate.
-            if (layer->blobs.empty() || layer->blobs.size() > 2) continue;
+            if (layer->blobs.size() > 2) continue;
 
             if (mm->trans_a) continue;            // ND-A flatten assumes K = last axis
 
-            const Mat& B = layer->blobs[0];
+            // parseMatMul blobs a B that is const at import time; one that constFold()
+            // made const afterwards is still an input, and carries no bias.
+            Mat B;
+            bool constInputB = layer->blobs.empty();
+            if (constInputB) {
+                if (layer->inputs.size() != 2) continue;
+                if (!netimpl->isConstArg(layer->inputs[1])) continue;
+                B = netimpl->argTensor(layer->inputs[1]);
+            } else {
+                if (layer->inputs.size() != 1) continue;
+                B = layer->blobs[0];
+            }
             if (B.dims != 2 || B.type() != CV_32F) continue;
-
-            // Single runtime input expected (the const B was absorbed into blobs).
-            if (layer->inputs.size() != 1) continue;
 
             int N = mm->trans_b ? B.size[0] : B.size[1];
             int K = mm->trans_b ? B.size[1] : B.size[0];
@@ -193,10 +203,22 @@ struct ModelFusionMatMulToGemm
                 const Mat& bias = layer->blobs[1];
                 if (bias.type() != CV_32F) continue;
                 int total = (int)bias.total();
-                if (total != 1 && total != N) continue;
+                if (total != 1 && (bias.dims < 1 || total != N || bias.size[bias.dims - 1] != N))
+                    continue;
+                // A bias with more dimensions than A would add leading axes to the output, which a Gemm
+                // cannot do, and A's rank is known here only for graph inputs.
+                const int a_dims = netimpl->argData(layer->inputs[0]).shape.dims;
+                if (bias.dims > 1 && (a_dims < 0 || bias.dims > a_dims))
+                    continue;
             }
 
-            Mat Bw = B, bias = have_bias ? layer->blobs[1] : Mat();
+            Mat Bw = B;
+            Mat bias;
+            if (have_bias) {
+                const Mat& raw_bias = layer->blobs[1];
+                Mat cont = raw_bias.isContinuous() ? raw_bias : raw_bias.clone();
+                bias = cont.reshape(1, std::vector<int>{(int)cont.total()});
+            }
             vector<Arg> outputs = layer->outputs;
             if (mm->alpha == 1.f && mm->beta == 1.f)
                 outputs = foldChannelAffine(newprog, layer, consumer, usecounts,
@@ -231,7 +253,7 @@ struct ModelFusionMatMulToGemm
 
             Ptr<LayerInfo> gemm = LayerFactory::createLayerInstance("Gemm", gp);
             CV_Assert(gemm);  // the Mul/Add layers folded into it are already marked as dropped
-            gemm->inputs  = layer->inputs;
+            gemm->inputs  = constInputB ? vector<Arg>{ layer->inputs[0] } : layer->inputs;
             gemm->outputs = outputs;
             gemm->netimpl = netimpl;
 

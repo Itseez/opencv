@@ -127,6 +127,22 @@ PERF_TEST_P( TestWarpPerspective, WarpPerspective,
     SANITY_CHECK(dst, 1);
 }
 
+PERF_TEST_P(TestWarpPerspective, WarpPerspectiveNearestOtherTypes,
+            Combine(Values(szVGA, sz1080p),
+                    Values(INTER_NEAREST), Values(BORDER_CONSTANT, BORDER_REPLICATE),
+                    Values(CV_8SC1, CV_8UC2, CV_16SC1, CV_16SC3, CV_32FC2, CV_64FC1, CV_8UC(5))))
+{
+    const Size size = get<0>(GetParam());
+    const int border = get<2>(GetParam());
+    const int type = get<3>(GetParam());
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 100);
+    Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    declare.in(src).out(dst);
+    TEST_CYCLE() warpPerspective(src, dst, matrix, size, INTER_NEAREST | WARP_INVERSE_MAP, border);
+    SANITY_CHECK_NOTHING();
+}
+
 PERF_TEST_P( TestRemap, map1_32fc1,
              Combine(
                  Values( szVGA, sz1080p ),
@@ -186,6 +202,64 @@ PERF_TEST_P( TestRemap, map1_32fc2,
     TEST_CYCLE()
     {
         remap(source, destination, map_x, map_y, interpolationType, borderMode);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT)
+typedef TestBaseWithParam< tuple<Size, BorderModeCubic, MatType> > TestWarpCubic;
+
+PERF_TEST_P( TestWarpCubic, remap_random_map,
+             Combine(
+                 Values( szVGA, sz1080p ),
+                 BorderModeCubic::all(),
+                 Values(CV_8UC1, CV_8UC3, CV_8UC4)
+                 )
+             )
+{
+    Size size = get<0>(GetParam());
+    int borderMode = get<1>(GetParam());
+    int type = get<2>(GetParam());
+    Size srcSize(640, 640);
+    Mat source(srcSize, type), destination(size, type);
+    Mat map_x(size, CV_32F), map_y(size, CV_32F);
+
+    declare.in(source, destination, WARMUP_RNG);
+    theRNG().fill(map_x, RNG::UNIFORM, 0.f, (float)srcSize.width);
+    theRNG().fill(map_y, RNG::UNIFORM, 0.f, (float)srcSize.height);
+
+    TEST_CYCLE()
+    {
+        remap(source, destination, map_x, map_y, INTER_CUBIC, borderMode);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST_P( TestWarpCubic, warpAffine,
+             Combine(
+                 Values( szVGA, sz1080p ),
+                 BorderModeCubic::all(),
+                 Values(CV_8UC1, CV_8UC3, CV_8UC4)
+                 )
+             )
+{
+    Size size = get<0>(GetParam());
+    int borderMode = get<1>(GetParam());
+    int type = get<2>(GetParam());
+    Size srcSize(512, 512);
+    Mat source(srcSize, type), destination(size, type);
+    Point2f srcCenter(srcSize.width*0.5f, srcSize.height*0.5f);
+    Mat M = getRotationMatrix2D(srcCenter, 2., 1.5);
+    M.at<double>(0, 2) += size.width*0.5 - srcCenter.x;
+    M.at<double>(1, 2) += size.height*0.5 - srcCenter.y;
+
+    declare.in(source, destination, WARMUP_RNG);
+
+    TEST_CYCLE()
+    {
+        warpAffine(source, destination, M, size, INTER_CUBIC, borderMode);
     }
 
     SANITY_CHECK_NOTHING();

@@ -338,6 +338,8 @@ CV_EXPORTS_W void approxPolyDP( InputArray curve,
  It uses a greedy algorithm for contracting two vertices into one in such a way that the additional area is minimal.
  Straight lines formed by each edge of the convex contour are drawn and the areas of the resulting triangles are considered.
  Each vertex will lie either on the original contour or outside it.
+ If the two edges next to an edge are parallel (for example, opposite sides of a rectangle), the edge cannot be contracted.
+ If no edge can be contracted any more, the algorithm stops and returns more than nsides vertices.
 
  The algorithm based on the paper @cite LowIlie2003 .
 
@@ -442,7 +444,8 @@ CV_EXPORTS_W double minEnclosingConvexPolygon ( InputArray points, OutputArray p
  * The function computes moments, up to the 3rd order, of a vector shape or a rasterized shape. The
  * results are returned in the structure cv::Moments.
  *
- * @param array Single channel raster image (CV_8U, CV_16U, CV_16S, CV_32F, CV_64F) or an array (
+ * @param array Single channel raster image (CV_8U, CV_8S, CV_Bool, CV_16U, CV_16S, CV_16F, CV_16BF,
+ * CV_32U, CV_32S, CV_32F, CV_64U, CV_64S, CV_64F, CV_8F_E4M3FN, CV_8F_E4M3FNUZ) or an array (
  * \f$1 \times N\f$ or \f$N \times 1\f$ ) of 2D points (Point or Point2f).
  * @param binaryImage If it is true, all non-zero image pixels are treated as 1's. The parameter is
  * used for images only.

@@ -1,7 +1,8 @@
 package org.opencv.test.core;
 
-import java.util.Arrays;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.opencv.core.Core;
 import org.opencv.core.CvException;
@@ -1085,6 +1086,40 @@ public class MatTest extends OpenCVTestCase {
         assertTrue(gray0.empty());
         assertEquals(0, gray0.rows());
         assertEquals(0, gray0.dataAddr());
+    }
+
+    private static void allocateAndReleaseMat() {
+        Mat m = new Mat(256, 256, CvType.CV_8UC4);
+        m.release();
+    }
+
+    public void testReleaseUnderGcPressure() throws InterruptedException {
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        Thread gcThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!stop.get()) {
+                    System.gc();
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        });
+        gcThread.setDaemon(true);
+        gcThread.start();
+        try {
+            for (int i = 0; i < 5000; i++) {
+                allocateAndReleaseMat();
+            }
+        } finally {
+            stop.set(true);
+            gcThread.interrupt();
+            gcThread.join(1000);
+        }
     }
 
     public void testReshapeInt() {

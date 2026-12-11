@@ -75,6 +75,15 @@ public class VideoCaptureTest extends OpenCVTestCase {
         assertNotNull(capture);
     }
 
+    public void testGetStreamBufferedBackendsRepeated() {
+        List<Integer> expected = Videoio.getStreamBufferedBackends();
+        assertNotNull(expected);
+        for (int i = 0; i < 5; i++) {
+            System.gc();
+            assertEquals(expected, Videoio.getStreamBufferedBackends());
+        }
+    }
+
     public void testConstructorStream() throws FileNotFoundException {
         // Check backend is available
         Integer apiPref = Videoio.CAP_ANY;

@@ -341,10 +341,14 @@ struct EwAdd {
     // 64-bit has no wider WT to hold a+b, so the generic path would overflow. Saturate to match
     // the smaller depths.
     static uint64_t scl(uint64_t a, uint64_t b, uint64_t) { uint64_t s = a + b; return s < a ? UINT64_MAX : s; }
+    // Keep the if form: the equivalent nested ?: crashes MSVC 19.51 (VS 2026) at /O2 with C1001.
     static int64_t scl(int64_t a, int64_t b, int64_t)
     {
-        return b > 0 ? (a > INT64_MAX - b ? INT64_MAX : a + b)
-                     : (a < INT64_MIN - b ? INT64_MIN : a + b);
+        if (b > 0 && a > INT64_MAX - b)
+            return INT64_MAX;
+        if (b < 0 && a < INT64_MIN - b)
+            return INT64_MIN;
+        return a + b;
     }
 };
 
@@ -363,10 +367,14 @@ struct EwSub {
     // Saturate at 0 to match cv::subtract (8/16/32-bit already saturate via SIMD floor / wide WT).
     static uint64_t scl(uint64_t a, uint64_t b, uint64_t) { return uint64_t(a >= b)*(a - b); }
     // 64-bit signed has no wider WT either, so saturate at both ends.
+    // Keep the if form, as in EwAdd (MSVC 19.51 C1001 on the nested ?: form).
     static int64_t scl(int64_t a, int64_t b, int64_t)
     {
-        return b > 0 ? (a < INT64_MIN + b ? INT64_MIN : a - b)
-                     : (a > INT64_MAX + b ? INT64_MAX : a - b);
+        if (b > 0 && a < INT64_MIN + b)
+            return INT64_MIN;
+        if (b < 0 && a > INT64_MAX + b)
+            return INT64_MAX;
+        return a - b;
     }
 };
 
@@ -1393,7 +1401,9 @@ static KernelFunc compareByType(int T)
     case CV_16BF: return vecCompareKernel<bfloat,   v_float32, v_uint32, Cmp>;   // widen bf16->f32 (no native)
     // CV_Bool is logical, not a one-byte integer: compare it as (x != 0), so a non-canonical
     // byte compares equal to 1 rather than above it.
-    case CV_Bool: return scalarCompareKernel<uchar,    uchar,    Cmp, true>;
+    case CV_Bool:        return scalarCompareKernel<uchar,    uchar,    Cmp, true>;
+    case CV_8F_E4M3FN:   return scalarCompareKernel<fp8_t,    float,    Cmp>;
+    case CV_8F_E4M3FNUZ: return scalarCompareKernel<fp8a_t,   float,    Cmp>;
     case CV_64U:  return scalarCompareKernel<uint64_t, uint64_t, Cmp>;
     case CV_64S:  return scalarCompareKernel<int64_t,  int64_t,  Cmp>;
     #if CV_SIMD_64F || CV_SIMD_SCALABLE_64F

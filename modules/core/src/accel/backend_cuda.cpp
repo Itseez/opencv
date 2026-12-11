@@ -14,7 +14,7 @@
 
 #ifdef HAVE_CUDA
 
-#include "gpu/gpu_backend.impl.hpp"
+#include "gpu/backend.impl.hpp"
 
 namespace cv { namespace accel { namespace cuda_impl {
 
