@@ -44,34 +44,19 @@ public:
     }
 
 #ifdef HAVE_CUDA
-    virtual void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays) CV_OVERRIDE {
-        std::vector<Mat> inputs;
-        inputs_arr.getMatVector(inputs);
-        CV_CheckEQ(inputs.size(), 3u, "DNN/SDPA: expects Q, K^T, V");
-        const Mat& Q = inputs[0];
-        const Mat& V = inputs[2];
-        CV_CheckEQ(Q.dims, 4, "DNN/SDPA: Q must be 4D");
-        CV_CheckEQ(V.dims, 4, "DNN/SDPA: V must be 4D");
-        cuda_B = static_cast<size_t>(Q.size[0]);
-        cuda_H = static_cast<size_t>(Q.size[1]);
-        cuda_Sq = static_cast<size_t>(Q.size[2]);
-        cuda_D = static_cast<size_t>(Q.size[3]);
-        cuda_Skv = static_cast<size_t>(V.size[2]);
-        cuda_Dv = static_cast<size_t>(V.size[3]);
-    }
-
     Ptr<BackendNode> initCUDA(void* context_,
-                              InputArrayOfArrays,
+                              InputArrayOfArrays inputs_arr,
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const MatShape q = inputs_arr.shape(0), v = inputs_arr.shape(2);
         cuda4dnn::SDPAConfiguration cfg;
-        cfg.batch_size = cuda_B;
-        cfg.num_heads = cuda_H;
-        cfg.seq_len_q = cuda_Sq;
-        cfg.seq_len_kv = cuda_Skv;
-        cfg.head_dim_qk = cuda_D;
-        cfg.head_dim_v = cuda_Dv;
+        cfg.batch_size = static_cast<size_t>(q[0]);
+        cfg.num_heads = static_cast<size_t>(q[1]);
+        cfg.seq_len_q = static_cast<size_t>(q[2]);
+        cfg.seq_len_kv = static_cast<size_t>(v[2]);
+        cfg.head_dim_qk = static_cast<size_t>(q[3]);
+        cfg.head_dim_v = static_cast<size_t>(v[3]);
         cfg.scale = (scale > 0.f) ? (1.f / scale) : 1.f;
         return make_cuda_node<cuda4dnn::SDPAOp>(preferableTarget, std::move(context->stream),
                                                 std::move(context->cublas_handle),
@@ -191,9 +176,6 @@ public:
 
 private:
     float scale;
-#ifdef HAVE_CUDA
-    size_t cuda_B = 0, cuda_H = 0, cuda_Sq = 0, cuda_Skv = 0, cuda_D = 0, cuda_Dv = 0;
-#endif
     std::vector<unsigned char> flash_scratch;
 };
 

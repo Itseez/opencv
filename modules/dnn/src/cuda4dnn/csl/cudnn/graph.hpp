@@ -602,7 +602,9 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                              << " Dqk=" << p.D_qk << " Dv=" << p.D_v
                              << " ws=" << workspace_size << ")");
                 return true;
-            } catch (const cv::Exception&) {
+            } catch (const cv::Exception& e) {
+                CV_LOG_DEBUG(NULL, "DNN/CUDA: no cuDNN FlashAttention SDPA plan, using the query-tiled path: "
+                             << e.what());
                 reset();
                 return false;
             }
