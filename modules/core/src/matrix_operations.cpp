@@ -702,8 +702,13 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
 
     if (op == REDUCE_AVG)
     {
-        if (sdepth < CV_32S && ddepth < CV_32S)
-            ddepth = CV_32S;
+        // Same accumulator choice as the CPU path, so it does not depend on dst being a UMat.
+        if (ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
+            ddepth == CV_16S || ddepth == CV_32S)
+            ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
+        // Unlike the CPU, a CV_64F accumulator is not always available here.
+        if (ddepth == CV_64F && !doubleSupport)
+            return false;
     }
 
     const char * const ops[5] = { "OCL_CV_REDUCE_SUM", "OCL_CV_REDUCE_AVG",
@@ -851,8 +856,12 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
-            ddepth = CV_32S;
+        // An average is summed before it is divided, so an integer destination is accumulated
+        // wider. Destinations are listed, not compared: CV_Bool, CV_64U, CV_64S and CV_32U sit
+        // above CV_32S in the enum.
+        if( ddepth == CV_8U || ddepth == CV_8S || ddepth == CV_16U ||
+            ddepth == CV_16S || ddepth == CV_32S )
+            ddepth = (sdepth == CV_8U || sdepth == CV_8S) ? CV_32S : CV_64F;
         else if( wideSum )
             ddepth = CV_64F; // Scale the sum before rounding to the output depth.
         if( ddepth != dst.depth() )
