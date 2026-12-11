@@ -763,6 +763,144 @@ TEST(Layer_LSTM2_Test_Accuracy_, BatchOneReverseParallel)
     testLSTM2BatchOneParallel(false, true, 128);
 }
 
+TEST(Layer_LSTM2_Test_Guards, InputValidation)
+{
+    LayerParams lp;
+    lp.type = "LSTM2";
+    lp.name = "lstm2_guard";
+    lp.set("hidden_size", 16);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<MatShape> outShapes, internalShapes;
+
+    auto expectGuardError = [](const auto& fn, const char* expectedSubstr) {
+        try
+        {
+            fn();
+            FAIL() << "Expected cv::Exception containing: " << expectedSubstr;
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_NE(e.msg.find(expectedSubstr), std::string::npos) << "Actual msg: " << e.msg;
+        }
+    };
+
+    // Fewer than 3 inputs must be rejected
+    std::vector<MatShape> tooFew = {shape(1, 1, 8), shape(1, 64, 8)};
+    expectGuardError([&]() { layer->getMemoryShapes(tooFew, 1, outShapes, internalShapes); },
+                     "LSTM requires at least 3 inputs");
+
+    // Rank < 3 for W must be rejected
+    std::vector<MatShape> underRankedW = {shape(1, 1, 8), shape(64, 8), shape(1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(underRankedW, 1, outShapes, internalShapes); },
+                     "LSTM input W must have rank 3");
+
+    // Rank < 3 for R must be rejected
+    std::vector<MatShape> underRankedR = {shape(1, 1, 8), shape(1, 64, 8), shape(64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(underRankedR, 1, outShapes, internalShapes); },
+                     "LSTM input R must have rank 3");
+
+    // Over-ranked W (rank > 3) must be rejected
+    std::vector<MatShape> overRankedW = {shape(1, 1, 8), shape(1, 1, 64, 8), shape(1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(overRankedW, 1, outShapes, internalShapes); },
+                     "LSTM input W must have rank 3");
+
+    // Over-ranked R (rank > 3) must be rejected
+    std::vector<MatShape> overRankedR = {shape(1, 1, 8), shape(1, 64, 8), shape(1, 1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(overRankedR, 1, outShapes, internalShapes); },
+                     "LSTM input R must have rank 3");
+
+    // Rank < 3 for X when useTimestampDim is true must be rejected
+    std::vector<MatShape> invalidX = {shape(1, 8), shape(1, 64, 8), shape(1, 64, 16)};
+    expectGuardError([&]() { layer->getMemoryShapes(invalidX, 1, outShapes, internalShapes); },
+                     "LSTM input X with timestamp must have rank 3");
+
+    // Verify forward() also rejects over-ranked W and R
+    std::vector<Mat> dummyOut = {Mat()};
+    std::vector<Mat> dummyInternals;
+    Mat validX({1, 1, 8}, CV_32F);
+    Mat validW({1, 64, 8}, CV_32F);
+    Mat validR({1, 64, 16}, CV_32F);
+    Mat overW({1, 1, 64, 8}, CV_32F);
+    Mat overR({1, 1, 64, 16}, CV_32F);
+
+    std::vector<Mat> fwdOverRankedW = {validX, overW, validR};
+    expectGuardError([&]() { layer->forward(fwdOverRankedW, dummyOut, dummyInternals); },
+                     "LSTM input W must have rank 3");
+
+    std::vector<Mat> fwdOverRankedR = {validX, validW, overR};
+    expectGuardError([&]() { layer->forward(fwdOverRankedR, dummyOut, dummyInternals); },
+                     "LSTM input R must have rank 3");
+}
+
+TEST(Layer_LSTM2_Test_Accuracy_, CellOutputOnly)
+{
+    const int T = 3, N = 2, I = 8, H = 16, D = 1;
+    const float k = 1.f / std::sqrt((float)H);
+
+    Mat X({T, N, I}, CV_32F);
+    Mat W({D, 4 * H, I}, CV_32F);
+    Mat R({D, 4 * H, H}, CV_32F);
+    Mat B({D, 8 * H}, CV_32F);
+    Mat h0({D, N, H}, CV_32F), c0({D, N, H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -k, k);
+    randu(R, -k, k);
+    randu(B, -k, k);
+    randu(h0, -1.f, 1.f);
+    randu(c0, -1.f, 1.f);
+
+    LayerParams lp;
+    lp.type = "LSTM2";
+    lp.name = "lstm2_cell_output_only";
+    lp.set("hidden_size", H);
+    lp.set("bidirectional", false);
+    lp.set("reverse", false);
+    lp.set("use_timestamp_dim", true);
+    lp.set("produce_output_yh", false);
+    lp.set("produce_cell_output", true);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {X, W, R, B, Mat(), h0, c0};
+    std::vector<MatShape> inShapes, outShapes, internalShapes;
+    std::vector<cv::dnn::MatType> inTypes, outTypes, internalTypes;
+    for (size_t i = 0; i < inputs.size(); i++)
+    {
+        inShapes.push_back(shape(inputs[i]));
+        inTypes.push_back(inputs[i].type());
+    }
+
+    layer->getMemoryShapes(inShapes, 3, outShapes, internalShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)3);
+    EXPECT_EQ(outShapes[0], shape(T, D, N, H));
+    EXPECT_EQ(outShapes[1], shape(D, N, H));
+    EXPECT_EQ(outShapes[2], shape(D, N, H));
+    layer->getTypes(inTypes, 3, (int)internalShapes.size(), outTypes, internalTypes);
+
+    std::vector<Mat> outputs, internals;
+    for (size_t i = 0; i < outShapes.size(); i++)
+    {
+        Mat out(outShapes[i], outTypes[i]);
+        out.setTo(0);
+        outputs.push_back(out);
+    }
+    for (size_t i = 0; i < internalShapes.size(); i++)
+        internals.push_back(Mat(internalShapes[i], internalTypes[i]));
+
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+
+    Mat expectedY, expectedYh, expectedYc;
+    lstmReference(X, W, R, B, h0, c0, false, expectedY, expectedYh, expectedYc);
+
+    normAssert(expectedY, outputs[0], "LSTM2 Y", 1e-4, 1e-4);
+    // ONNX LSTM outputs are positional: output[1] is Y_h (unused, remains 0), output[2] is Y_c
+    EXPECT_EQ(countNonZero(outputs[1].reshape(1, 1)), 0);
+    normAssert(expectedYc, outputs[2], "LSTM2 Y_c as output 2", 1e-4, 1e-4);
+}
+
 TEST(Layer_GRU_Test_Accuracy_with_, Pytorch)
 {
     Mat Wx = blobFromNPY(_tf("gru.W.npy"));
