@@ -386,4 +386,26 @@ TEST(Photo_CalibrateDebevec, bug_24966)
     double max_diff = cvtest::norm(response.rowRange(15, 240), response_ext.rowRange(15, 240), NORM_INF);
     EXPECT_LT(max_diff, 0.5);
 }
+
+TEST(Photo_CalibrateDebevec, submatrix)
+{
+    // the response must not depend on whether the input images are continuous
+    RNG rng(20261211);
+    vector<Mat> images, rois;
+    vector<float> times;
+    for (int i = 0; i < 4; i++) {
+        Mat big(58, 84, CV_8UC3);
+        rng.fill(big, RNG::UNIFORM, 0, 256);
+        Mat roi = big(Rect(7, 3, 64, 48));
+        ASSERT_FALSE(roi.isContinuous());
+        rois.push_back(roi);
+        images.push_back(roi.clone());
+        times.push_back(0.25f * (1 << i));
+    }
+    Ptr<CalibrateDebevec> calibrate = createCalibrateDebevec();
+    Mat response, response_roi;
+    calibrate->process(images, response, times);
+    calibrate->process(rois, response_roi, times);
+    EXPECT_EQ(0, cvtest::norm(response, response_roi, NORM_INF));
+}
 }} // namespace
