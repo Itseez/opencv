@@ -1469,7 +1469,7 @@ static uint64_t sampleBitsAt(const Mat& img, int y, int x, int ch)
 // start at 0 with an empty file.
 static void appendTiffPage(std::vector<uchar>& file, size_t& ifdLinkPos, const Mat& img,
                            uint16_t planarConfig, int rowsPerStrip, Size tileSize = Size(),
-                           int bitsOverride = 0)
+                           int bitsOverride = 0, int orientation = 0)
 {
     const int w = img.cols, h = img.rows, spp = img.channels();
     const bool tiled = tileSize.width > 0;
@@ -1644,6 +1644,8 @@ static void appendTiffPage(std::vector<uchar>& file, size_t& ifdLinkPos, const M
     }
     add(277, 3, 1, (uint32_t)spp);
     add(284, 3, 1, planarConfig);
+    if (orientation > 0)
+        add(274, 3, 1, (uint32_t)orientation);
     if (spp == 2 || spp == 4)
         add(338, 3, 1, 2);   // one extra sample, unassociated alpha
     if (spp == 1)
@@ -1696,6 +1698,61 @@ static Mat makePlanarTestMat(int type, Size size)
     }
     return img;
 }
+
+typedef tuple<perf::MatType, int, int> TiffOrientationParams;
+typedef testing::TestWithParam<TiffOrientationParams> Imgcodecs_Tiff_Orientation;
+
+// Orientation tag on a non-square image, as strips and as tiles (issue #30635).
+TEST_P(Imgcodecs_Tiff_Orientation, decode_orientation)
+{
+    const int type = get<0>(GetParam());
+    const int orientation = get<1>(GetParam());
+    const int rowsPerStrip = get<2>(GetParam());
+    // 32x32 avoids the libtiff raw-buffer size check hit by smaller 8-bit tiles.
+    const Size tileSize = rowsPerStrip > 0 ? Size() : Size(32, 32);
+    const Mat truth = makePlanarTestMat(type, Size(75, 45));
+
+    std::vector<uchar> file;
+    size_t link = 0;
+    appendTiffPage(file, link, truth, TIFF_PLANARCONFIG_CONTIG, rowsPerStrip,
+                   tileSize, 0, orientation);
+
+    Mat expected;
+    switch (orientation)
+    {
+    case 2: cv::flip(truth, expected, 1); break;
+    case 3: cv::flip(truth, expected, -1); break;
+    case 5: cv::transpose(truth, expected); break;
+    case 6: cv::rotate(truth, expected, ROTATE_90_CLOCKWISE); break;
+    case 7:
+        cv::rotate(truth, expected, ROTATE_90_CLOCKWISE);
+        cv::flip(expected, expected, 0);
+        break;
+    default: cv::rotate(truth, expected, ROTATE_90_COUNTERCLOCKWISE); break;
+    }
+
+    Mat decoded;
+    imdecode(file, IMREAD_ANYDEPTH | IMREAD_GRAYSCALE, &decoded);
+    ASSERT_EQ(expected.size(), decoded.size());
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decoded);
+
+    const string filename = tempfile(".tiff");
+    FILE* fp = fopen(filename.c_str(), "wb");
+    ASSERT_TRUE(fp != NULL);
+    ASSERT_EQ((size_t)1, fwrite(&file[0], file.size(), 1, fp));
+    fclose(fp);
+    const Mat decodedFile = imread(filename, IMREAD_ANYDEPTH | IMREAD_GRAYSCALE);
+    EXPECT_PRED_FORMAT2(cvtest::MatComparator(0, 0), expected, decodedFile);
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
+INSTANTIATE_TEST_CASE_P(Orientations, Imgcodecs_Tiff_Orientation,
+        testing::Combine(
+            testing::Values(perf::MatType(CV_8UC1), perf::MatType(CV_16UC1)),
+            testing::Values(2, 3, 5, 6, 7, 8),
+            testing::Values(45, 0)
+        )
+);
 
 typedef tuple<perf::MatType, int> PlanarSeparateParams;   // rowsPerStrip > 0, or 0 for 16x16 tiles
 typedef testing::TestWithParam<PlanarSeparateParams> Imgcodecs_Tiff_PlanarSeparate;
