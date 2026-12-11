@@ -112,8 +112,8 @@ CV_GPU(Error_t) flipInplaceN(unsigned char* data, size_t step, int rows, int col
 #endif // !CV_ACCEL_GPU_JIT_DEVICE
 
 #ifdef CV_ACCEL_GPU_JIT_HOST
-//! the kernel instances the launchers above use, compiled together on first use
-inline void flipJitInstances(std::vector<std::string>& names)
+//! the kernel instances the launchers above use, all compiled together on the first use of any, as they are cheap
+inline void flipJitInstances(const std::string&, std::vector<std::string>& names)
 {
     jitElementInstances("flipKernel", names);
     jitElementInstances("flipInplaceKernel", names);

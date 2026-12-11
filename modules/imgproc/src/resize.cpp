@@ -4359,6 +4359,10 @@ void resizeImage(InputArray _src, OutputArray _dst, const ResizeParams& params)
     const int interpolation = resolveInterpolation(params, _src.depth());
     const bool classic = isClassicResize(params);
 
+    CV_ACCEL_RUN(classic && _src.isUMat(),
+                 accel::run(&accel::ImgprocOps::resize, "imgproc", _src, _dst, dsize, _src.type(), inv_scale_x,
+                            inv_scale_y, interpolation))
+
     CV_OCL_RUN(classic && _src.dims() <= 2 && _dst.isUMat() && _src.cols() > 10 && _src.rows() > 10,
                ocl_resize(_src, _dst, dsize, inv_scale_x, inv_scale_y, interpolation))
 

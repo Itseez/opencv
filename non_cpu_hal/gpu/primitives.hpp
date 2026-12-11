@@ -66,6 +66,21 @@ inline bool aligned(const void* src, size_t sstep, const void* dst, size_t dstep
 
 #endif
 
+// the helpers of the imgproc kernels, which only the HIP backend has
+#if !defined(CV_ACCEL_GPU_JIT_HOST) && defined(CV_ACCEL_GPU_HIP)
+
+//! saturate_cast<T>(v): rounded half to even as cvRound, clamped to the range of T
+template<typename T> __device__ inline T saturate(float v);
+template<> __device__ inline float saturate<float>(float v) { return v; }
+template<> __device__ inline unsigned char saturate<unsigned char>(float v)
+{ return (unsigned char)fminf(fmaxf(rintf(v), 0.f), 255.f); }
+template<> __device__ inline unsigned short saturate<unsigned short>(float v)
+{ return (unsigned short)fminf(fmaxf(rintf(v), 0.f), 65535.f); }
+template<> __device__ inline short saturate<short>(float v)
+{ return (short)fminf(fmaxf(rintf(v), -32768.f), 32767.f); }
+
+#endif // !CV_ACCEL_GPU_JIT_HOST && CV_ACCEL_GPU_HIP
+
 } // namespace
 
 }}}} // namespace cv::accel::CV_GPU_NS::kernels
