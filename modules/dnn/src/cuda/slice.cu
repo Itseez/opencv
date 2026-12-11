@@ -7,6 +7,8 @@
 
 #include "array.hpp"
 #include "types.hpp"
+#include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "kernel_dispatcher.hpp"
@@ -21,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 #include <iostream>
 #include <algorithm>
@@ -31,44 +34,74 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        template <class T, std::size_t Rank>
+        template <class T, std::size_t V, std::size_t Rank>
         __global__ void slice(
-            Span<T> output, array<size_type, Rank> out_strides,
-            View<T> input, array<size_type, Rank> in_strides, array<index_type, Rank> in_offset)
+            T* output, array<fast_divmod, Rank> out_dm,
+            const T* input, array<size_type, Rank> in_strides_v, array<index_type, Rank> in_offset_v,
+            int total_vecs)
         {
-            for (auto i : grid_stride_range(output.size())) {
-                index_type out_index = i / out_strides[0];
-                index_type in_index = in_offset[0] + out_index;
-                index_type iidx = in_index * in_strides[0];
-                for (int j = 1; j < Rank; j++) {
-                    out_index = (i % out_strides[j - 1]) / out_strides[j];
-                    in_index = in_offset[j] + out_index;
-                    iidx += in_index * in_strides[j];
+            using vec_t = get_vector_type_t<T, V>;
+            auto* out_v = reinterpret_cast<vec_t*>(output);
+            const auto* in_v = reinterpret_cast<const vec_t*>(input);
+            for (int i : grid_stride_range(total_vecs)) {
+                int rem = i;
+                index_type iidx = 0;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    out_dm[j].divmod(rem, coord, rem);
+                    iidx += (in_offset_v[j] + coord) * in_strides_v[j];
                 }
-
-                output[i] = input[iidx];
+                iidx += (in_offset_v[Rank - 1] + rem);
+                vec_t val;
+                v_load(val, in_v[iidx]);
+                v_store(out_v[i], val);
             }
         }
 
         template <class T, std::size_t Rank>
         __global__ void slice_strided(
-            Span<T> output, array<size_type, Rank> out_strides,
+            Span<T> output, array<fast_divmod, Rank> out_dm,
             View<T> input, array<size_type, Rank> in_strides,
             array<index_type, Rank> in_offset, array<index_type, Rank> in_step)
         {
-            for (auto i : grid_stride_range(output.size())) {
-                index_type out_index = i / out_strides[0];
-                index_type in_index = in_offset[0] + out_index * in_step[0];
-                index_type iidx = in_index * in_strides[0];
-                for (int j = 1; j < Rank; j++) {
-                    out_index = (i % out_strides[j - 1]) / out_strides[j];
-                    in_index = in_offset[j] + out_index * in_step[j];
-                    iidx += in_index * in_strides[j];
+            const int n = static_cast<int>(output.size());
+            for (int i : grid_stride_range(n)) {
+                int rem = i;
+                index_type iidx = 0;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    out_dm[j].divmod(rem, coord, rem);
+                    iidx += (in_offset[j] + static_cast<index_type>(coord) * in_step[j]) * in_strides[j];
                 }
-
+                iidx += (in_offset[Rank - 1] + static_cast<index_type>(rem) * in_step[Rank - 1]) * in_strides[Rank - 1];
                 output[i] = input[iidx];
             }
         }
+    }
+
+    template <class T, std::size_t V, std::size_t Rank> static
+    void launch_slice_vec(
+        const Stream& stream,
+        Span<T> output, const std::vector<std::size_t>& outStride,
+        View<T> input, const std::vector<std::size_t>& inStride, const std::vector<std::size_t>& inOffset)
+    {
+        array<fast_divmod, Rank> outDm;
+        array<size_type, Rank> inS_v;
+        array<index_type, Rank> inOff_v;
+        for (std::size_t j = 0; j + 1 < Rank; ++j) {
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+            inS_v[j] = static_cast<size_type>(inStride[j] / V);
+            inOff_v[j] = static_cast<index_type>(inOffset[j]);
+        }
+        outDm[Rank - 1] = fast_divmod(1);
+        inS_v[Rank - 1] = 1;
+        inOff_v[Rank - 1] = static_cast<index_type>(inOffset[Rank - 1] / V);
+        const int total_vecs = static_cast<int>(output.size() / V);
+        auto kernel = raw::slice<T, V, Rank>;
+        auto policy = make_policy(kernel, total_vecs, 0, stream);
+        launch_kernel(kernel, policy, output.data().get(), outDm, input.data().get(), inS_v, inOff_v, total_vecs);
     }
 
     template <class T, std::size_t Rank> static
@@ -80,17 +113,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(outStride.size() == Rank);
         CV_Assert(inStride.size() == Rank);
         CV_Assert(inOffset.size() == Rank);
+        CV_Assert(inStride[Rank - 1] == 1);
 
-        array<size_type, Rank> outStride_k, inStride_k;
-        outStride_k.assign(std::begin(outStride), std::end(outStride));
-        inStride_k.assign(std::begin(inStride), std::end(inStride));
-
-        array<index_type, Rank> inOffset_k;
-        inOffset_k.assign(std::begin(inOffset), std::end(inOffset));
-
-        auto kernel = raw::slice<T, Rank>;
-        auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, output, outStride_k, input, inStride_k, inOffset_k);
+        constexpr std::size_t Vmax = max_vector_size<T>();
+        bool ok = (inOffset[Rank - 1] % Vmax == 0) &&
+                  is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
+        for (std::size_t j = 0; j + 1 < Rank && ok; ++j) {
+            if (outStride[j] % Vmax != 0 || inStride[j] % Vmax != 0)
+                ok = false;
+        }
+        if (ok)
+            launch_slice_vec<T, Vmax, Rank>(stream, output, outStride, input, inStride, inOffset);
+        else
+            launch_slice_vec<T, 1, Rank>(stream, output, outStride, input, inStride, inOffset);
     }
 
     GENERATE_KERNEL_DISPATCHER(slice_dispatcher, launch_slice);
@@ -107,17 +142,19 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(inOffset.size() == Rank);
         CV_Assert(inStep.size() == Rank);
 
-        array<size_type, Rank> outStride_k, inStride_k;
-        outStride_k.assign(std::begin(outStride), std::end(outStride));
+        array<size_type, Rank> inStride_k;
         inStride_k.assign(std::begin(inStride), std::end(inStride));
 
         array<index_type, Rank> inOffset_k, inStep_k;
         inOffset_k.assign(std::begin(inOffset), std::end(inOffset));
         inStep_k.assign(std::begin(inStep), std::end(inStep));
 
+        array<fast_divmod, Rank> outDm;
+        for (std::size_t j = 0; j < Rank; ++j)
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j]));
         auto kernel = raw::slice_strided<T, Rank>;
         auto policy = make_policy(kernel, output.size(), 0, stream);
-        launch_kernel(kernel, policy, output, outStride_k, input, inStride_k, inOffset_k, inStep_k);
+        launch_kernel(kernel, policy, output, outDm, input, inStride_k, inOffset_k, inStep_k);
     }
 
     GENERATE_KERNEL_DISPATCHER(slice_strided_dispatcher, launch_slice_strided);
@@ -130,6 +167,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     {
         CV_Assert(output.rank() == input.rank());
         CV_Assert(output.rank() == offsets.size());
+        CV_Assert(input.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
         bool has_stride = std::any_of(std::begin(steps), std::end(steps),
                                        [](std::int64_t s) { return s != 1; });

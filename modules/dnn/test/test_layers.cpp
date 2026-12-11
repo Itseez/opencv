@@ -1763,6 +1763,131 @@ INSTANTIATE_TEST_CASE_P(Layer_Test, Scale_untrainable, Combine(
 /*conv fusion*/  testing::Bool()
 ));
 
+struct Layer_Test_Scale_Inner1 : public testing::TestWithParam<tuple<MatShape, tuple<Backend, Target> > >
+{
+    void test_scale_mode(int mode)
+    {
+        const MatShape shp = get<0>(GetParam());
+        int backendId = get<0>(get<1>(GetParam()));
+        int targetId = get<1>(get<1>(GetParam()));
+        // ScaleLayerImpl::initNgraph leaves the intermediate node null when !hasWeights
+        // (bias-only Scale) and passes it to ov::op::v1::Add.
+        if (mode == 1 && backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
+            applyTestTag(CV_TEST_TAG_DNN_SKIP_IE_NGRAPH);
+
+        double l1 = 0, lInf = 0;
+        DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+        const int C = shp[1];
+        Mat X(shp, CV_32F), W(MatShape{C}, CV_32F), B(MatShape{C}, CV_32F);
+        theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+        theRNG().fill(W, RNG::UNIFORM, 0.5f, 1.5f);
+        theRNG().fill(B, RNG::UNIFORM, -0.5f, 0.5f);
+
+        auto buildNet = [&]() {
+            Net net;
+            LayerParams lp;
+            lp.type = "Scale";
+            lp.name = "sc0";
+            lp.set("axis", 1);
+            if (mode == 0) {
+                lp.set("bias_term", false);
+                lp.blobs = {W.clone()};
+            } else if (mode == 1) {
+                lp.set("bias_term", true);
+                lp.blobs = {B.clone()};
+            } else {
+                lp.set("bias_term", true);
+                lp.blobs = {W.clone(), B.clone()};
+            }
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            return net;
+        };
+
+        Net cpu = buildNet();
+        cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+        cpu.setPreferableTarget(DNN_TARGET_CPU);
+        cpu.setInput(X);
+        Mat ref = cpu.forward().clone();
+
+        Net net = buildNet();
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(X);
+        Mat out = net.forward().clone();
+        normAssert(ref, out, "", l1, lInf);
+    }
+};
+
+TEST_P(Layer_Test_Scale_Inner1, scale_only)
+{
+    test_scale_mode(0);
+}
+
+TEST_P(Layer_Test_Scale_Inner1, bias_only)
+{
+    test_scale_mode(1);
+}
+
+TEST_P(Layer_Test_Scale_Inner1, scale_and_bias)
+{
+    test_scale_mode(2);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Scale_Inner1, Combine(
+    Values(
+        MatShape{4, 256}, MatShape{19, 132}, MatShape{1, 1024},
+        MatShape{4, 66}, MatShape{4, 35}, MatShape{4, 12}, MatShape{2, 32, 8, 8}
+    ),
+    dnnBackendsAndTargets()
+));
+
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_Test_InnerProduct_Bias1D;
+TEST_P(Layer_Test_InnerProduct_Bias1D, bias_1d)
+{
+    const int N = get<0>(GetParam());
+    int backendId = get<0>(get<1>(GetParam()));
+    int targetId = get<1>(get<1>(GetParam()));
+    double l1 = 0, lInf = 0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    const int M = 16, K = 32;
+    Mat W(MatShape{N, K}, CV_32F), B(MatShape{1, N}, CV_32F), X(MatShape{M, K}, CV_32F);
+    theRNG().fill(W, RNG::UNIFORM, -0.2f, 0.2f);
+    theRNG().fill(B, RNG::UNIFORM, -0.5f, 0.5f);
+    theRNG().fill(X, RNG::UNIFORM, -1.f, 1.f);
+
+    auto buildNet = [&]() {
+        Net net;
+        LayerParams lp;
+        lp.type = "InnerProduct";
+        lp.name = "fc0";
+        lp.set("num_output", N);
+        lp.set("bias_term", true);
+        lp.blobs = {W.clone(), B.clone()};
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        return net;
+    };
+
+    Net cpu = buildNet();
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    cpu.setInput(X);
+    Mat ref = cpu.forward().clone();
+
+    Net net = buildNet();
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    net.setInput(X);
+    Mat out = net.forward().clone();
+    normAssert(ref, out, "", l1, lInf);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_InnerProduct_Bias1D, Combine(
+    Values(256, 132, 66, 35, 12),
+    dnnBackendsAndTargets()
+));
+
 typedef testing::TestWithParam<tuple<Vec4i, Vec4i, int, int, int> > Crop;
 TEST_P(Crop, Accuracy)
 {
@@ -3218,6 +3343,80 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Eltwise_bcast, Combine(
         dnnBackendsAndTargets()
 ));
 
+struct Layer_Test_NaryEltwise_BcastVec : public testing::TestWithParam<tuple<Backend, Target> >
+{
+    void test_bcast_vec(const MatShape& aShape, const MatShape& bShape)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+        double l1 = 0, lInf = 0;
+        DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+        Mat X(aShape, CV_32F), BV(bShape, CV_32F);
+        theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+        theRNG().fill(BV, RNG::UNIFORM, -1.f, 1.f);
+
+        auto buildNet = []() {
+            Net net;
+            LayerParams lp;
+            lp.type = "NaryEltwise";
+            lp.name = "add0";
+            lp.set("operation", "sum");
+            int id = net.addLayerToPrev(lp.name, lp.type, lp);
+            net.connect(0, 1, id, 1);
+            net.setInputsNames({"X", "B"});
+            return net;
+        };
+
+        Net cpu = buildNet();
+        cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+        cpu.setPreferableTarget(DNN_TARGET_CPU);
+        cpu.setInput(X, "X");
+        cpu.setInput(BV, "B");
+        Mat ref = cpu.forward().clone();
+
+        Net net = buildNet();
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(X, "X");
+        net.setInput(BV, "B");
+        Mat out = net.forward().clone();
+        normAssert(ref, out, "", l1, lInf);
+    }
+};
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_outer_aligned)
+{
+    test_bcast_vec(MatShape{2, 17, 64}, MatShape{1, 1, 64});
+}
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_rhs_last_aligned)
+{
+    test_bcast_vec(MatShape{2, 17, 64}, MatShape{2, 17, 1});
+}
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_lhs_last_aligned)
+{
+    test_bcast_vec(MatShape{2, 17, 1}, MatShape{2, 17, 64});
+}
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_unaligned)
+{
+    test_bcast_vec(MatShape{2, 17, 63}, MatShape{1, 1, 63});
+}
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_1d_aligned)
+{
+    test_bcast_vec(MatShape{64}, MatShape{1});
+}
+
+TEST_P(Layer_Test_NaryEltwise_BcastVec, bcast_3d_mixed_aligned)
+{
+    test_bcast_vec(MatShape{2, 5, 1}, MatShape{1, 5, 64});
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_NaryEltwise_BcastVec, dnnBackendsAndTargets());
+
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_Resize;
 TEST_P(Layer_Test_Resize, change_input)
 {
@@ -3688,7 +3887,87 @@ TEST_P(Layer_Test_Slice, variable_input_shape)
     }
 }
 
+TEST_P(Layer_Test_Slice, slice_3d_aligned)
+{
+    const int inputShape[3] = {2, 8, 64};
+    const int begin[] = {0, 2, 8};
+    const int end[] = {2, 6, 56};
+    test_slice<3>(inputShape, begin, end);
+}
+
+TEST_P(Layer_Test_Slice, slice_3d_unaligned)
+{
+    const int inputShape[3] = {2, 8, 64};
+    const int begin[] = {0, 2, 3};
+    const int end[] = {2, 6, 50};
+    test_slice<3>(inputShape, begin, end);
+}
+
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Slice, dnnBackendsAndTargets());
+
+struct Layer_Test_Permute : public testing::TestWithParam<tuple<Backend, Target> >
+{
+    void test_permute(const MatShape& shape, const std::vector<int>& order)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+        double l1 = 0, lInf = 0;
+        DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+        Mat X(shape, CV_32F);
+        theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+
+        auto buildNet = [&]() {
+            Net net;
+            LayerParams lp;
+            lp.type = "Permute";
+            lp.name = "perm0";
+            lp.set("order", DictValue::arrayInt<const int*>(order.data(), static_cast<int>(order.size())));
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            return net;
+        };
+
+        Net cpu = buildNet();
+        cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+        cpu.setPreferableTarget(DNN_TARGET_CPU);
+        cpu.setInput(X);
+        Mat ref = cpu.forward().clone();
+
+        Net net = buildNet();
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(X);
+        Mat out = net.forward().clone();
+        normAssert(ref, out, "", l1, lInf);
+    }
+};
+
+TEST_P(Layer_Test_Permute, permute_4d_aligned)
+{
+    test_permute(MatShape{2, 16, 4, 32}, {0, 2, 1, 3});
+}
+
+TEST_P(Layer_Test_Permute, permute_4d_unaligned)
+{
+    test_permute(MatShape{2, 13, 3, 7}, {0, 2, 1, 3});
+}
+
+TEST_P(Layer_Test_Permute, transpose_2d)
+{
+    test_permute(MatShape{65, 37}, {1, 0});
+}
+
+TEST_P(Layer_Test_Permute, transpose_3d_batched)
+{
+    test_permute(MatShape{12, 65, 37}, {0, 2, 1});
+}
+
+TEST_P(Layer_Test_Permute, permute_3d_last_axis)
+{
+    test_permute(MatShape{3, 5, 7}, {2, 1, 0});
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Permute, dnnBackendsAndTargets());
 
 typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_BatchNorm;
 TEST_P(Layer_Test_BatchNorm, fusion)
@@ -3742,6 +4021,55 @@ TEST_P(Layer_Test_BatchNorm, fusion)
         ranges[0].start = i;
         ranges[0].end = i + 1;
         normAssert(out(ranges), ref);
+    }
+}
+
+TEST_P(Layer_Test_BatchNorm, inner1_and_spatial)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId == DNN_BACKEND_CANN)
+        applyTestTag(CV_TEST_TAG_DNN_SKIP_CANN);
+
+    double l1 = 0, lInf = 0;
+    DNNTestLayer::getDefaultThresholds(backendId, targetId, &l1, &lInf);
+
+    for (const MatShape& bnShp : std::vector<MatShape>{MatShape{4, 256}, MatShape{2, 32, 8, 8}})
+    {
+        SCOPED_TRACE(testing::Message() << "shape=" << bnShp);
+        const int C = bnShp[1];
+        Mat Mean(MatShape{C}, CV_32F), Var(MatShape{C}, CV_32F), S(MatShape{C}, CV_32F), B(MatShape{C}, CV_32F);
+        Mat X(bnShp, CV_32F);
+        theRNG().fill(Mean, RNG::UNIFORM, -0.2f, 0.2f);
+        theRNG().fill(Var, RNG::UNIFORM, 0.5f, 2.0f);
+        theRNG().fill(S, RNG::UNIFORM, 0.5f, 1.5f);
+        theRNG().fill(B, RNG::UNIFORM, -0.5f, 0.5f);
+        theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+
+        auto buildNet = [&]() {
+            Net net;
+            LayerParams lp;
+            lp.type = "BatchNorm";
+            lp.name = "bn0";
+            lp.set("has_weight", true);
+            lp.set("has_bias", true);
+            lp.blobs = {Mean.clone(), Var.clone(), S.clone(), B.clone()};
+            net.addLayerToPrev(lp.name, lp.type, lp);
+            return net;
+        };
+
+        Net cpu = buildNet();
+        cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+        cpu.setPreferableTarget(DNN_TARGET_CPU);
+        cpu.setInput(X);
+        Mat ref = cpu.forward().clone();
+
+        Net net = buildNet();
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.setInput(X);
+        Mat out = net.forward().clone();
+        normAssert(ref, out, "", l1, lInf);
     }
 }
 

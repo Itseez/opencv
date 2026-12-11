@@ -53,6 +53,43 @@ struct Layer_Slice : public TestBaseWithParam<tuple<Backend, Target> >
 
         SANITY_CHECK_NOTHING();
     }
+
+    // Each slice drops the first 8 columns, so the 3-D slices stay aligned on the last axis. A chain keeps
+    // the host-device copies of the input and the output from dominating the timed forward().
+    void test_slice_chain(int B, int S, int C_out, int depth)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        const int C_in = C_out + depth * 8;
+        Mat input(MatShape{B, S, C_in}, CV_32FC1);
+        randu(input, -1.f, 1.f);
+
+        Net net;
+        for (int i = 0; i < depth; ++i)
+        {
+            const int begin[] = {0, 0, 8};
+            const int end[] = {B, S, C_in - i * 8};
+            LayerParams lp;
+            lp.type = "Slice";
+            lp.name = cv::format("slice%d", i);
+            lp.set("begin", DictValue::arrayInt<const int*>(begin, 3));
+            lp.set("end", DictValue::arrayInt<const int*>(end, 3));
+            net.addLayerToPrev(lp.name, lp.type, lp);
+        }
+
+        net.setInput(input);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_EQ(C_out, out.size[2]);
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
 };
 
 static std::set<std::string> nary_eltwise_cuda_deny_ops = {"equal", "greater", "less", "mean", "pow", "sub"};
@@ -115,6 +152,43 @@ struct Layer_NaryEltwise : public TestBaseWithParam<tuple<Backend, Target> >
             Mat res = net.forward();
         }
 
+        SANITY_CHECK_NOTHING();
+    }
+
+    // Adds b to the running result depth times. A chain keeps the host-device copies of the inputs and
+    // the output from dominating the timed forward().
+    void test_bcast_add_chain(const std::vector<int>& a_shape, const std::vector<int>& b_shape, int depth)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        Mat a(a_shape, CV_32FC1);
+        Mat b(b_shape, CV_32FC1);
+        randu(a, -1.f, 1.f);
+        randu(b, -0.1f, 0.1f);
+
+        Net net;
+        for (int i = 0; i < depth; ++i)
+        {
+            LayerParams lp;
+            lp.type = "NaryEltwise";
+            lp.name = cv::format("add%d", i);
+            lp.set("operation", "add");
+            int id = net.addLayerToPrev(lp.name, lp.type, lp);
+            net.connect(0, 1, id, 1);
+        }
+
+        net.setInputsNames({"a", "b"});
+        net.setInput(a, "a");
+        net.setInput(b, "b");
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
         SANITY_CHECK_NOTHING();
     }
 
@@ -225,6 +299,11 @@ PERF_TEST_P_(Layer_NaryEltwise, NHWC_H)
     test_layer({N, H, W, C}, {1, H, 1, 1}, "sum");
 }
 
+PERF_TEST_P_(Layer_NaryEltwise, Bcast3D_LastAxis)
+{
+    test_bcast_add_chain({8, 512, 768}, {1, 1, 768}, 60);
+}
+
 PERF_TEST_P_(Layer_Slice, YOLOv4_tiny_1)
 {
     const int inputShape[4] = {1, 64, 104, 104};
@@ -256,6 +335,110 @@ PERF_TEST_P_(Layer_Slice, FastNeuralStyle_eccv16)
     const int begin[] = {0, 0, 2, 2};
     const int end[] = {1, 128, 76, 96};
     test_slice<4>(inputShape, begin, end);
+}
+
+PERF_TEST_P_(Layer_Slice, Slice3D_Aligned)
+{
+    test_slice_chain(8, 512, 512, 40);
+}
+
+struct Layer_Permute : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    // A chain of Permute + ReLU pairs keeps the host-device copies of the input and the output from
+    // dominating the timed forward().
+    void test_permute(const MatShape& shape, const std::vector<int>& order, int depth = 40)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        Mat input(shape, CV_32FC1);
+        randu(input, -1.f, 1.f);
+
+        Net net;
+        for (int i = 0; i < depth; ++i)
+        {
+            LayerParams lp;
+            lp.type = "Permute";
+            lp.name = cv::format("permute%d", i);
+            lp.set("order", DictValue::arrayInt<const int*>(order.data(), static_cast<int>(order.size())));
+            net.addLayerToPrev(lp.name, lp.type, lp);
+
+            LayerParams rp;
+            rp.type = "ReLU";
+            rp.name = cv::format("relu%d", i);
+            net.addLayerToPrev(rp.name, rp.type, rp);
+        }
+
+        net.setInput(input);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_GT(cv::norm(out, NORM_INF), 0);
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_Permute, Transpose4D_HeadSwap)
+{
+    test_permute(MatShape{8, 512, 12, 64}, {0, 2, 1, 3});
+}
+
+PERF_TEST_P_(Layer_Permute, Transpose3D_Batched)
+{
+    test_permute(MatShape{48, 256, 256}, {0, 2, 1});
+}
+
+struct Layer_Scale : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    // A chain of Scale-with-bias layers keeps host-device copies from dominating forward().
+    void test_scale_chain(const MatShape& shape, int depth = 60)
+    {
+        int backendId = get<0>(GetParam());
+        int targetId = get<1>(GetParam());
+
+        const int C = shape[1];
+        Mat input(shape, CV_32FC1);
+        Mat W(MatShape{C}, CV_32FC1);
+        Mat B(MatShape{C}, CV_32FC1);
+        randu(input, -1.f, 1.f);
+        // Keep per-layer weights near 1 so repeated scaling stays finite in FP16.
+        randu(W, 0.99f, 1.01f);
+        randu(B, -0.01f, 0.01f);
+
+        Net net;
+        for (int i = 0; i < depth; ++i)
+        {
+            LayerParams lp;
+            lp.type = "Scale";
+            lp.name = cv::format("scale%d", i);
+            lp.set("axis", 1);
+            lp.set("bias_term", true);
+            lp.blobs = {W.clone(), B.clone()};
+            net.addLayerToPrev(lp.name, lp.type, lp);
+        }
+
+        net.setInput(input);
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        Mat out = net.forward();
+        EXPECT_GT(cv::norm(out, NORM_INF), 0);
+
+        TEST_CYCLE()
+        {
+            Mat res = net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_Scale, Inner1_Bias)
+{
+    test_scale_chain(MatShape{4096, 768});
 }
 
 using Layer_Scatter = TestBaseWithParam<tuple<std::vector<int>, std::string, int, tuple<Backend, Target>>>;
@@ -985,6 +1168,8 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
 
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Permute, dnnBackendsAndTargets(false, false));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Scale, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 #ifdef HAVE_CUDA
 INSTANTIATE_TEST_CASE_P(CUDA, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_CUDA, DNN_TARGET_CUDA)));

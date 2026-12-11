@@ -7,6 +7,8 @@
 
 #include "array.hpp"
 #include "types.hpp"
+#include "vector_traits.hpp"
+#include "fast_divmod.hpp"
 #include "grid_stride_range.hpp"
 #include "execution.hpp"
 #include "kernel_dispatcher.hpp"
@@ -19,7 +21,10 @@
 
 #include <opencv2/core.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 using namespace cv::dnn::cuda4dnn::csl;
@@ -28,73 +33,90 @@ using namespace cv::dnn::cuda4dnn::csl::device;
 namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
 
     namespace raw {
-        template <class T, std::size_t Rank>
+        template <class T, std::size_t V, std::size_t Rank>
         __global__ void permute(
             array<index_type, Rank> axis_order,
-            Span<T> output, array<size_type, Rank> outStrides,
-            View<T> input, array<size_type, Rank> inStrides)
+            T* output, array<fast_divmod, Rank> outStrides_dm,
+            const T* input, array<size_type, Rank> inStrides,
+            int total_vecs)
         {
-            for (auto i : grid_stride_range(input.size())) {
-                index_type oldPosition = 0;
-                index_type newPosition = i;
-
-                for (int j = 0; j < Rank; j++)
-                {
-                    auto order = axis_order[j];
-                    oldPosition += (newPosition / outStrides[j]) * inStrides[order];
-                    newPosition %= outStrides[j];
+            using vec_t = get_vector_type_t<T, V>;
+            auto* out_v = reinterpret_cast<vec_t*>(output);
+            const auto* in_v = reinterpret_cast<const vec_t*>(input);
+            for (int i : grid_stride_range(total_vecs)) {
+                index_type oldPos = 0;
+                int rem = i;
+#pragma unroll
+                for (int j = 0; j < static_cast<int>(Rank) - 1; j++) {
+                    int coord = 0;
+                    outStrides_dm[j].divmod(rem, coord, rem);
+                    oldPos += static_cast<index_type>(coord) * inStrides[axis_order[j]];
                 }
-
-                output[i] = input[oldPosition];
+                if (V == 1)
+                    oldPos += static_cast<index_type>(rem) * inStrides[axis_order[Rank - 1]];
+                else
+                    oldPos += static_cast<index_type>(rem); // last axis unpermuted, stride=1 in vec units
+                vec_t val;
+                v_load(val, in_v[oldPos]);
+                v_store(out_v[i], val);
             }
         }
 
         template <class T, int TILE_SIZE, int ROWS_PER_THREAD>
-        __global__ void transpose(Span<T> output, View<T> input, size_type in_width, size_type out_width, size_type num_tiles_y)
+        __global__ void transpose(Span<T> output, View<T> input, size_type batch, size_type in_width, size_type out_width, size_type num_tiles_y)
         {
             __shared__ T tile[TILE_SIZE][TILE_SIZE + 1];
 
             /* blockDim.y = TILE_SIZE / ROWS_PER_THREAD, blockDim.x = TILE_SIZE */
             const index_type in_x = blockIdx.x * TILE_SIZE + threadIdx.x;
             const index_type out_y_begin = blockIdx.x * TILE_SIZE + threadIdx.y;
+            const index_type mat_size = in_width * out_width;
 
-            for (size_type tile_y = blockIdx.y; tile_y < num_tiles_y; tile_y += gridDim.y)
+            for (size_type b = blockIdx.z; b < batch; b += gridDim.z)
             {
-                const index_type in_y_begin = tile_y * TILE_SIZE + threadIdx.y;
+                const index_type batch_offset = b * mat_size;
 
-                /* Every valid input location has a corresponding output location and vice versa.
-                 * Hence, if we do not load values into the shared memory for a given location, we
-                 * also won't read them for storing in the output.
-                 */
-                for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD)
+                for (size_type tile_y = blockIdx.y; tile_y < num_tiles_y; tile_y += gridDim.y)
                 {
-                    const auto in_y_current = in_y_begin + j;
-                    if (in_x < in_width && in_y_current < out_width)
-                        tile[threadIdx.y + j][threadIdx.x] = input[in_y_current * in_width + in_x];
+                    const index_type in_y_begin = tile_y * TILE_SIZE + threadIdx.y;
+
+                    /* Every valid input location has a corresponding output location and vice versa.
+                     * Hence, if we do not load values into the shared memory for a given location, we
+                     * also won't read them for storing in the output.
+                     */
+                    for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD)
+                    {
+                        const auto in_y_current = in_y_begin + j;
+                        if (in_x < in_width && in_y_current < out_width)
+                            tile[threadIdx.y + j][threadIdx.x] = input[batch_offset + in_y_current * in_width + in_x];
+                    }
+
+                    __syncthreads();
+
+                    /* We interchange `threadIdx.x` and `threadIdx.y` so that consecutive output indices map to
+                     * consecutive threads. This would allow writes across threads in a warp to be coalesced.
+                     */
+                    const index_type out_x = tile_y * TILE_SIZE + threadIdx.x;
+
+                    for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD)
+                    {
+                        const auto out_y_current = out_y_begin + j;
+                        if (out_x < out_width && out_y_current < in_width)
+                            output[batch_offset + out_y_current * out_width + out_x] = tile[threadIdx.x][threadIdx.y + j];
+                    }
+
+                    __syncthreads();
                 }
-
-                __syncthreads();
-
-                /* We interchange `threadIdx.x` and `threadIdx.y` so that consecutive output indices map to
-                 * consecutive threads. This would allow writes across threads in a warp to be coalesced.
-                 */
-                const index_type out_x = tile_y * TILE_SIZE + threadIdx.x;
-
-                for (int j = 0; j < TILE_SIZE; j += TILE_SIZE / ROWS_PER_THREAD)
-                {
-                    const auto out_y_current = out_y_begin + j;
-                    if (out_x < out_width && out_y_current < in_width)
-                        output[out_y_current * out_width + out_x] = tile[threadIdx.x][threadIdx.y + j];
-                }
-
-                __syncthreads();
             }
         }
     }
 
-    template <class T>
-    void transpose(const Stream& stream, Span<T> output, View<T> input, std::size_t in_width, std::size_t out_width)
+    template <class T> static
+    void launch_transpose(const Stream& stream, Span<T> output, View<T> input, std::size_t batch, std::size_t in_width, std::size_t out_width)
     {
+        if (batch == 0 || in_width == 0 || out_width == 0)
+            return;
+
         /* Each block processes a TILE_SIZE x TILE_SIZE piece */
         constexpr int TILE_SIZE = 32;
 
@@ -106,12 +128,22 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         constexpr std::size_t max_blocks = 65535;
 
         const std::size_t num_tiles_y = (out_width + TILE_SIZE - 1) / TILE_SIZE;
-        dim3 grid_size((in_width + TILE_SIZE - 1) / TILE_SIZE, std::min(num_tiles_y, max_blocks));
+        dim3 grid_size(static_cast<unsigned int>((in_width + TILE_SIZE - 1) / TILE_SIZE),
+                       static_cast<unsigned int>(std::min(num_tiles_y, max_blocks)),
+                       static_cast<unsigned int>(std::min(batch, max_blocks)));
         dim3 block_size(TILE_SIZE, TILE_SIZE / ROWS_PER_THREAD);
         auto policy = execution_policy(grid_size, block_size, stream);
 
         auto kernel = raw::transpose<T, TILE_SIZE, ROWS_PER_THREAD>;
-        launch_kernel(kernel, policy, output, input, in_width, out_width, num_tiles_y);
+        launch_kernel(kernel, policy, output, input,
+                      static_cast<size_type>(batch), static_cast<size_type>(in_width),
+                      static_cast<size_type>(out_width), static_cast<size_type>(num_tiles_y));
+    }
+
+    template <class T>
+    void transpose(const Stream& stream, Span<T> output, View<T> input, std::size_t in_width, std::size_t out_width)
+    {
+        launch_transpose<T>(stream, output, input, 1, in_width, out_width);
     }
 
     template void transpose(const Stream&, Span<__half>, View<__half>, std::size_t, std::size_t);
@@ -120,6 +152,30 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     template void transpose(const Stream&, Span<uint8_t>, View<uint8_t>, std::size_t, std::size_t);
     template void transpose(const Stream&, Span<int32_t>, View<int32_t>, std::size_t, std::size_t);
     template void transpose(const Stream&, Span<int64_t>, View<int64_t>, std::size_t, std::size_t);
+
+    template <class T, std::size_t V, std::size_t Rank> static
+    void launch_permute_vec(
+        const Stream& stream,
+        const std::vector<std::size_t>& order,
+        Span<T> output, const std::vector<std::size_t>& outStride,
+        View<T> input, const std::vector<std::size_t>& inStride)
+    {
+        array<index_type, Rank> order_k;
+        order_k.assign(std::begin(order), std::end(order));
+
+        array<fast_divmod, Rank> outDm;
+        array<size_type, Rank> inS_v;
+        for (std::size_t j = 0; j + 1 < Rank; ++j) {
+            outDm[j] = fast_divmod(static_cast<int>(outStride[j] / V));
+            inS_v[j] = static_cast<size_type>(inStride[j] / V);
+        }
+        outDm[Rank - 1] = fast_divmod(1);
+        inS_v[Rank - 1] = static_cast<size_type>(inStride[Rank - 1]);
+        const int total_vecs = static_cast<int>(input.size() / V);
+        auto kernel = raw::permute<T, V, Rank>;
+        auto policy = make_policy(kernel, total_vecs, 0, stream);
+        launch_kernel(kernel, policy, order_k, output.data().get(), outDm, input.data().get(), inS_v, total_vecs);
+    }
 
     template <class T, std::size_t Rank> static
     void launch_permute_kernel(
@@ -132,16 +188,20 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(outStride.size() == Rank);
         CV_Assert(inStride.size() == Rank);
 
-        array<index_type, Rank> order_k;
-        order_k.assign(std::begin(order), std::end(order));
-
-        array<size_type, Rank> outStride_k, inStride_k;
-        outStride_k.assign(std::begin(outStride), std::end(outStride));
-        inStride_k.assign(std::begin(inStride), std::end(inStride));
-
-        auto kernel = raw::permute<T, Rank>;
-        auto policy = make_policy(kernel, input.size(), 0, stream);
-        launch_kernel(kernel, policy, order_k, output, outStride_k, input, inStride_k);
+        // Vectorized fast path when the innermost axis is unpermuted (e.g. [B,S,N,D] <-> [B,N,S,D])
+        if (order[Rank - 1] == Rank - 1) {
+            constexpr std::size_t Vmax = max_vector_size<T>();
+            bool vec_ok = is_fully_aligned<T>(output, Vmax) && is_fully_aligned<T>(input, Vmax);
+            for (std::size_t j = 0; j + 1 < Rank && vec_ok; ++j) {
+                if (outStride[j] % Vmax != 0 || inStride[j] % Vmax != 0)
+                    vec_ok = false;
+            }
+            if (vec_ok) {
+                launch_permute_vec<T, Vmax, Rank>(stream, order, output, outStride, input, inStride);
+                return;
+            }
+        }
+        launch_permute_vec<T, 1, Rank>(stream, order, output, outStride, input, inStride);
     }
 
     GENERATE_KERNEL_DISPATCHER(permute_dispatcher, launch_permute_kernel);
@@ -155,6 +215,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         CV_Assert(output.rank() == input.rank());
         CV_Assert(input.rank() == order.size());
         CV_Assert(input.size() == output.size());
+        CV_Assert(input.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()));
 
         auto rank = output.rank();
         auto inShape = input.shape_as_vector();
@@ -289,7 +350,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
         else if(rank == 2)
         {
             /* use the more efficient transpose kernel */
-            transpose<T>(stream, output, input, inShape[1], outShape[1]);
+            launch_transpose<T>(stream, output, input, 1, inShape[1], outShape[1]);
+        }
+        else if (rank == 3 && order[0] == 0 && order[1] == 2 && order[2] == 1)
+        {
+            launch_transpose<T>(stream, output, input, inShape[0], inShape[2], outShape[2]);
         }
         else
         {

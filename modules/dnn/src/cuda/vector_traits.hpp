@@ -13,6 +13,7 @@
 #include "../cuda4dnn/csl/pointer.hpp"
 #include "opencv2/core/cuda/cuda_compat.hpp"
 
+#include <cstddef>
 #include <type_traits>
 
 namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace device {
@@ -117,6 +118,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace de
 
     template <class T, size_type N>
     using get_vector_type_t = typename get_vector_type<T, N>::type;
+
+    /** Returns the largest vector width (up to MaxElems elements and 16 bytes) for T. */
+    template <class T, std::size_t MaxElems = 4>
+    __host__ __device__ constexpr std::size_t max_vector_size() {
+        static_assert(sizeof(T) <= 16, "element type exceeds 128-bit vector width");
+        return (16 / sizeof(T) < MaxElems) ? (16 / sizeof(T)) : MaxElems;
+    }
 
     template <class T, int vec_size>
     struct alignas(sizeof(T) * vec_size) aligned_vector {
