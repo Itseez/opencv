@@ -43,6 +43,97 @@
 
 namespace opencv_test { namespace {
 
+static detail::ImageFeatures makeByteMatcherTestFeatures(bool translated, bool perturbDescriptors)
+{
+    const int count = 80;
+    detail::ImageFeatures features;
+    features.img_idx = translated ? 1 : 0;
+    features.img_size = Size(640, 480);
+    Mat descriptors(count, 32, CV_8U);
+    unsigned int state = 0x12345678;
+
+    for (int i = 0; i < count; ++i)
+    {
+        const Point2f point(30.f + (i % 10) * 55.f + (translated ? 8.f : 0.f),
+                            30.f + (i / 10) * 50.f + (translated ? 6.f : 0.f));
+        features.keypoints.push_back(KeyPoint(point, 31.f));
+        for (int j = 0; j < descriptors.cols; ++j)
+        {
+            state = state * 1664525 + 1013904223;
+            descriptors.at<uchar>(i, j) = static_cast<uchar>(state >> 24);
+        }
+    }
+
+    if (perturbDescriptors)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            descriptors.at<uchar>(i, (i * 7) % descriptors.cols) ^= 1 << ((i * 3) % 8);
+            descriptors.at<uchar>(i, (i * 13 + 1) % descriptors.cols) ^= 1 << ((i * 5 + 1) % 8);
+        }
+    }
+
+    descriptors.copyTo(features.descriptors);
+    return features;
+}
+
+static detail::ImageFeatures makeFloatMatcherTestFeatures(bool translated)
+{
+    const int count = 80;
+    const int descriptorSize = 16;
+    detail::ImageFeatures features;
+    features.img_idx = translated ? 1 : 0;
+    features.img_size = Size(640, 480);
+    Mat descriptors(count, descriptorSize, CV_32F);
+
+    for (int i = 0; i < count; ++i)
+    {
+        const Point2f point(30.f + (i % 10) * 55.f + (translated ? 8.f : 0.f),
+                            30.f + (i / 10) * 50.f + (translated ? 6.f : 0.f));
+        features.keypoints.push_back(KeyPoint(point, 31.f));
+
+        for (int j = 0; j < descriptorSize; ++j)
+        {
+            const int bit = (i >> (j % 7)) & 1;
+            const float variation = static_cast<float>((i * (j + 3) + j * 11) % 101) * 0.0001f;
+            descriptors.at<float>(i, j) = (bit ? 10.f : -10.f) + variation +
+                                          (translated ? 0.00001f : 0.f);
+        }
+    }
+
+    descriptors.copyTo(features.descriptors);
+    return features;
+}
+
+static detail::ImageFeatures makeDeterministicMatcherTestFeatures(int descriptorDepth, bool translated)
+{
+    if (descriptorDepth == CV_8U)
+        return makeByteMatcherTestFeatures(translated, translated);
+
+    CV_Assert(descriptorDepth == CV_32F);
+    return makeFloatMatcherTestFeatures(translated);
+}
+
+static void expectSameMatches(const detail::MatchesInfo& expected, const detail::MatchesInfo& actual)
+{
+    ASSERT_EQ(expected.matches.size(), actual.matches.size());
+    ASSERT_EQ(expected.inliers_mask, actual.inliers_mask);
+    EXPECT_EQ(expected.num_inliers, actual.num_inliers);
+    ASSERT_EQ(expected.H.size(), actual.H.size());
+    if (!expected.H.empty())
+    {
+        EXPECT_EQ(0., cv::norm(expected.H, actual.H, NORM_INF));
+    }
+
+    for (size_t i = 0; i < expected.matches.size(); ++i)
+    {
+        EXPECT_EQ(expected.matches[i].queryIdx, actual.matches[i].queryIdx);
+        EXPECT_EQ(expected.matches[i].trainIdx, actual.matches[i].trainIdx);
+        EXPECT_EQ(expected.matches[i].imgIdx, actual.matches[i].imgIdx);
+        EXPECT_EQ(expected.matches[i].distance, actual.matches[i].distance);
+    }
+}
+
 #if defined(HAVE_OPENCV_XFEATURES2D) && defined(OPENCV_ENABLE_NONFREE)
 
 TEST(SurfFeaturesFinder, CanFindInROIs)
@@ -115,6 +206,82 @@ TEST(ParallelFeaturesFinder, IsSameWithSerial)
         EXPECT_EQ(serial_features.keypoints.size(), para_features[i].keypoints.size());
     }
 }
+
+class BestOf2NearestMatcherDeterministicTest : public TestWithParam<int>
+{};
+
+TEST_P(BestOf2NearestMatcherDeterministicTest, IsDeterministic)
+{
+    const int descriptorDepth = GetParam();
+    const detail::ImageFeatures features1 = makeDeterministicMatcherTestFeatures(descriptorDepth, false);
+    const detail::ImageFeatures features2 = makeDeterministicMatcherTestFeatures(descriptorDepth, true);
+
+    ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features1.descriptors.type());
+    ASSERT_EQ(CV_MAKETYPE(descriptorDepth, 1), features2.descriptors.type());
+
+    detail::BestOf2NearestMatcher matcher(false, 0.3f, 6, 6);
+
+    cv::RNG& rng = cv::theRNG();
+
+    struct RestoreRNGState
+    {
+        explicit RestoreRNGState(cv::RNG& rng_) : rng(rng_), state(rng_.state) {}
+        ~RestoreRNGState() { rng.state = state; }
+
+        cv::RNG& rng;
+        uint64 state;
+    } restoreRNGState(rng);
+
+    detail::MatchesInfo expected;
+    const uint64 firstRngState = 0x0123456789abcdefULL;
+    rng.state = firstRngState;
+    matcher(features1, features2, expected);
+    EXPECT_EQ(firstRngState, rng.state);
+    ASSERT_GE(expected.matches.size(), 6u);
+    ASSERT_GE(expected.num_inliers, 6);
+
+    detail::MatchesInfo actual;
+    const uint64 secondRngState = 0xfedcba9876543210ULL;
+    rng.state = secondRngState;
+    matcher(features1, features2, actual);
+    EXPECT_EQ(secondRngState, rng.state);
+
+    expectSameMatches(expected, actual);
+
+    std::vector<detail::ImageFeatures> features;
+    features.push_back(features1);
+    features.push_back(features2);
+    features.push_back(features1);
+    features.push_back(features2);
+
+    std::vector<detail::MatchesInfo> pairwiseMatches;
+    const uint64 firstVectorRngState = 0x0f1e2d3c4b5a6978ULL;
+    rng.state = firstVectorRngState;
+    matcher(features, pairwiseMatches);
+    ASSERT_EQ(features.size() * features.size(), pairwiseMatches.size());
+    EXPECT_EQ(firstVectorRngState, rng.state);
+
+    const detail::MatchesInfo expectedPair = pairwiseMatches[1];
+    ASSERT_GE(expectedPair.matches.size(), 6u);
+    ASSERT_GE(expectedPair.num_inliers, 6);
+    expectSameMatches(expected, expectedPair);
+    expectSameMatches(expectedPair, pairwiseMatches[3]);
+    expectSameMatches(expectedPair, pairwiseMatches[2 * features.size() + 3]);
+
+    std::vector<detail::MatchesInfo> actualPairwiseMatches;
+    const uint64 secondVectorRngState = 0x89abcdef01234567ULL;
+    rng.state = secondVectorRngState;
+    matcher(features, actualPairwiseMatches);
+    ASSERT_EQ(features.size() * features.size(), actualPairwiseMatches.size());
+    EXPECT_EQ(secondVectorRngState, rng.state);
+    expectSameMatches(expectedPair, actualPairwiseMatches[1]);
+    expectSameMatches(expectedPair, actualPairwiseMatches[3]);
+    expectSameMatches(expectedPair, actualPairwiseMatches[2 * features.size() + 3]);
+
+}
+
+INSTANTIATE_TEST_CASE_P(DescriptorDepth, BestOf2NearestMatcherDeterministicTest,
+        testing::Values(CV_8U, CV_32F));
 
 TEST(RangeMatcher, MatchesRangeOnly)
 {
