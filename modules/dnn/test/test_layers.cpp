@@ -297,6 +297,42 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+TEST(Layer_Test_QuantizeLinear, int2_per_tensor_saturates)
+{
+    const int n = 35;
+    const float vals[6] = {-100.f, -2.f, -1.f, 0.f, 1.f, 1000.f};
+    Mat x(1, n, CV_32F);
+    for (int i = 0; i < n; i++)
+        x.at<float>(0, i) = vals[i % 6];
+    const int one = 1;
+    Mat scale(1, &one, CV_32F, Scalar(1.f));  // rank-1 per-tensor scale, as ONNX exports it
+
+    {
+        LayerParams lp;
+        lp.set("axis", 1);
+        lp.set("output_onnx_dtype", 26);  // ONNX INT2, stored as CV_8S
+        Mat zp(1, &one, CV_8S, Scalar(0));
+        std::vector<Mat> inputs{x, scale, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8S, out.type());
+        const int expected[6] = {-2, -2, -1, 0, 1, 1};
+        for (int i = 0; i < n; i++)
+            EXPECT_EQ(expected[i % 6], (int)out.at<schar>(0, i)) << "i=" << i;
+    }
+    {
+        LayerParams lp;
+        lp.set("axis", 1);
+        lp.set("output_onnx_dtype", 25);  // ONNX UINT2, stored as CV_8U
+        Mat zp(1, &one, CV_8U, Scalar(1));
+        std::vector<Mat> inputs{x, scale, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8U, out.type());
+        const int expected[6] = {0, 0, 0, 1, 2, 3};
+        for (int i = 0; i < n; i++)
+            EXPECT_EQ(expected[i % 6], (int)out.at<uchar>(0, i)) << "i=" << i;
+    }
+}
+
 // GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
 // positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
 // zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and

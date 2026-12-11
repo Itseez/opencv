@@ -105,41 +105,6 @@
 "test_training_dropout_mask",  // ---- same as above ---
 
 // ===== ONNX 1.22 additions: ops/dtypes not yet supported by the importer =====
-// INT2/UINT2 (2-bit) dtype not supported
-"test_cast_FLOAT16_to_INT2",
-"test_cast_FLOAT16_to_UINT2",
-"test_cast_FLOAT_to_INT2",
-"test_cast_FLOAT_to_UINT2",
-"test_cast_INT2_to_FLOAT",
-"test_cast_INT2_to_FLOAT16",
-"test_cast_INT2_to_INT8",
-"test_cast_UINT2_to_FLOAT",
-"test_cast_UINT2_to_FLOAT16",
-"test_cast_UINT2_to_UINT8",
-"test_castlike_FLOAT16_to_INT2",
-"test_castlike_FLOAT16_to_INT2_expanded",
-"test_castlike_FLOAT16_to_UINT2",
-"test_castlike_FLOAT16_to_UINT2_expanded",
-"test_castlike_FLOAT_to_INT2",
-"test_castlike_FLOAT_to_INT2_expanded",
-"test_castlike_FLOAT_to_UINT2",
-"test_castlike_FLOAT_to_UINT2_expanded",
-"test_castlike_INT2_to_FLOAT",
-"test_castlike_INT2_to_FLOAT16",
-"test_castlike_INT2_to_FLOAT16_expanded",
-"test_castlike_INT2_to_FLOAT_expanded",
-"test_castlike_INT2_to_INT8",
-"test_castlike_INT2_to_INT8_expanded",
-"test_castlike_UINT2_to_FLOAT",
-"test_castlike_UINT2_to_FLOAT16",
-"test_castlike_UINT2_to_FLOAT16_expanded",
-"test_castlike_UINT2_to_FLOAT_expanded",
-"test_castlike_UINT2_to_UINT8",
-"test_castlike_UINT2_to_UINT8_expanded",
-"test_dequantizelinear_int2",
-"test_dequantizelinear_uint2",
-"test_quantizelinear_int2",
-"test_quantizelinear_uint2",
 // ===== ONNX 1.22 additions: forward/accuracy not yet supported =====
 // Attention softcap accuracy
 // CausalConvWithState fp16 (expanded) accuracy

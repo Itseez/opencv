@@ -43,7 +43,9 @@ inline int  fp8NativeDepth(int t) { return t == 17 ? CV_8F_E4M3FN : CV_8F_E4M3FN
 inline bool isExoticFloat(int t) { return isFp8(t) || t == 23 /*FP4*/ || t == ONNX_FLOAT8E8M0; }
 inline bool isInt4(int t)        { return t == 22; }
 inline bool isUint4(int t)       { return t == 21; }
-inline bool isExotic(int t)      { return isExoticFloat(t) || isInt4(t) || isUint4(t); }
+inline bool isInt2(int t)        { return t == 26; }
+inline bool isUint2(int t)       { return t == 25; }
+inline bool isExotic(int t)      { return isExoticFloat(t) || isInt4(t) || isUint4(t) || isInt2(t) || isUint2(t); }
 
 inline uint32_t f2u(float f) { Cv32suf s; s.f = f; return s.u; }
 
@@ -175,13 +177,30 @@ inline uint8_t f32ToFp4(float x)
 
 inline float fp4ToF32(uint8_t code) { return (code & 0x8 ? -1.f : 1.f) * fp4Values()[code & 7]; }
 
-// INT4/UINT4: truncate toward zero, keep low 4 bits (wraps; ONNX does not clamp).
-inline int8_t  f32ToInt4(float x)  { int n = (int)std::trunc(x) & 0xF; return (int8_t)(n >= 8 ? n - 16 : n); }
-inline uint8_t f32ToUint4(float x) { return (uint8_t)((int)std::trunc(x) & 0xF); }
-inline int8_t  int4SignExtend(uint8_t nib) { return (int8_t)((nib & 0xF) >= 8 ? (int)(nib & 0xF) - 16 : (nib & 0xF)); }
+// Sub-byte integers: INT4/UINT4 are 4 bits wide, INT2/UINT2 are 2 bits wide. They travel
+// unpacked in CV_8S/CV_8U, and the helpers below take the bit width so both share one code path.
+inline bool isSubByteInt(int t)    { return isInt4(t) || isUint4(t) || isInt2(t) || isUint2(t); }
+inline bool isSubByteSigned(int t) { return isInt4(t) || isInt2(t); }
+inline int  subByteBits(int t)     { return (isInt2(t) || isUint2(t)) ? 2 : 4; }
+inline int  subByteMin(int bits, bool isSigned) { return isSigned ? -(1 << (bits - 1)) : 0; }
+inline int  subByteMax(int bits, bool isSigned) { return isSigned ? (1 << (bits - 1)) - 1 : (1 << bits) - 1; }
 
-// Extract the i-th 4-bit element from a tensor packed two-per-byte (low nibble first).
-inline uint8_t unpackNibble(const uchar* raw, size_t i) { return (i & 1) ? (raw[i >> 1] >> 4) & 0xF : raw[i >> 1] & 0xF; }
+// Keep the low `bits` bits of v, sign-extended when isSigned.
+inline int wrapBits(int v, int bits, bool isSigned)
+{
+    v &= (1 << bits) - 1;
+    return (isSigned && v >= (1 << (bits - 1))) ? v - (1 << bits) : v;
+}
+
+// Cast: truncate toward zero, keep the low `bits` bits (wraps; ONNX Cast does not clamp).
+inline int f32ToSubByte(float x, int bits, bool isSigned) { return wrapBits((int)std::trunc(x), bits, isSigned); }
+
+// Extract the i-th `bits`-wide element from a tensor packed 8/bits per byte, lowest bits first.
+inline uint8_t unpackBits(const uchar* raw, size_t i, int bits)
+{
+    const size_t perByte = 8 / bits;
+    return (uint8_t)((raw[i / perByte] >> (bits * (i % perByte))) & ((1 << bits) - 1));
+}
 
 }}} // namespace cv::dnn::onnx_dtype
 

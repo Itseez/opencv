@@ -104,7 +104,7 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
-        // Exotic dtypes (FP8/FP4/INT4/UINT4) are handled on the CPU path only.
+        // Exotic dtypes (FP8/FP4/INT4/UINT4/INT2/UINT2) are handled on the CPU path only.
         if (onnx_dtype::isExotic(toOnnxType_))
             return backendId == DNN_BACKEND_OPENCV;
 #ifdef HAVE_CUDA
@@ -424,17 +424,21 @@ public:
             for (size_t i = 0; i < total; i++)
                 d[i] = hfloat(onnx_dtype::fp4ToF32(onnx_dtype::f32ToFp4(CV_DNN_SRC_F(i))));
         }
-        else if (onnx_dtype::isInt4(onnxType))
+        else // INT4/UINT4/INT2/UINT2
         {
-            schar* d = dst.ptr<schar>();
-            for (size_t i = 0; i < total; i++)
-                d[i] = onnx_dtype::f32ToInt4(CV_DNN_SRC_F(i));
-        }
-        else // UINT4
-        {
-            uchar* d = dst.ptr<uchar>();
-            for (size_t i = 0; i < total; i++)
-                d[i] = onnx_dtype::f32ToUint4(CV_DNN_SRC_F(i));
+            const int bits = onnx_dtype::subByteBits(onnxType);
+            if (onnx_dtype::isSubByteSigned(onnxType))
+            {
+                schar* d = dst.ptr<schar>();
+                for (size_t i = 0; i < total; i++)
+                    d[i] = (schar)onnx_dtype::f32ToSubByte(CV_DNN_SRC_F(i), bits, true);
+            }
+            else
+            {
+                uchar* d = dst.ptr<uchar>();
+                for (size_t i = 0; i < total; i++)
+                    d[i] = (uchar)onnx_dtype::f32ToSubByte(CV_DNN_SRC_F(i), bits, false);
+            }
         }
         #undef CV_DNN_SRC_F
     }
@@ -470,8 +474,7 @@ private:
         if (v == onnx_dtype::ONNX_FLOAT8E8M0) return CV_32F;                  // range exceeds FP16
         if (onnx_dtype::isFp8Native(v)) return onnx_dtype::fp8NativeDepth(v); // E4M3FN/E4M3FNUZ
         if (onnx_dtype::isExoticFloat(v)) return CV_16F;                     // E5M2/FP4
-        if (onnx_dtype::isInt4(v))        return CV_8S;
-        if (onnx_dtype::isUint4(v))       return CV_8U;
+        if (onnx_dtype::isSubByteInt(v))  return onnx_dtype::isSubByteSigned(v) ? CV_8S : CV_8U;
         switch (v)
         {
             case ONNX_DT_FLOAT:    return CV_32F;
