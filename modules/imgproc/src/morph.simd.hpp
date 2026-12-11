@@ -544,6 +544,124 @@ template<class Op, class VecOp> struct MorphRowFilter : public BaseRowFilter
 };
 
 
+#if CV_RVV && CV_SIMD_SCALABLE
+// Sliding extrema through power-of-two doubling with vslidedown.
+template<class Op>
+static __attribute__((noinline)) void morphRow8uRVV(const uchar* src, uchar* dst,
+                                                   int width, int ksize, size_t maxVL)
+{
+    for (int i = 0; i < width; )
+    {
+        const int count = (int)std::min((size_t)(width - i), maxVL - (size_t)(ksize - 1));
+        const size_t loaded = (size_t)count + ksize - 1;
+        // FilterEngine supplies width + ksize - 1 samples, including borders.
+        vuint8m8_t value = __riscv_vle8_v_u8m8(src + i, loaded);
+        int span = 1;
+        for (; span * 2 <= ksize; span *= 2)
+        {
+            const vuint8m8_t shifted = __riscv_vslidedown_vx_u8m8(value, span, loaded);
+            if constexpr (std::is_same<Op, MinOp<uchar> >::value)
+                value = __riscv_vminu_vv_u8m8(value, shifted, loaded);
+            else
+                value = __riscv_vmaxu_vv_u8m8(value, shifted, loaded);
+        }
+        if (span < ksize)
+        {
+            // Two overlapping power-of-two ranges cover the exact window.
+            const vuint8m8_t shifted = __riscv_vslidedown_vx_u8m8(value, ksize - span, loaded);
+            if constexpr (std::is_same<Op, MinOp<uchar> >::value)
+                value = __riscv_vminu_vv_u8m8(value, shifted, loaded);
+            else
+                value = __riscv_vmaxu_vv_u8m8(value, shifted, loaded);
+        }
+        // Only these lanes have a complete window; other lanes are discarded.
+        __riscv_vse8_v_u8m8(dst + i, value, count);
+        i += count;
+    }
+}
+
+template<class Op, class VecOp>
+struct MorphRowFilterRVV8u : public MorphRowFilter<Op, VecOp>
+{
+    MorphRowFilterRVV8u(int _ksize, int _anchor) : MorphRowFilter<Op, VecOp>(_ksize, _anchor) {}
+
+    void operator()(const uchar* src, uchar* dst, int width, int cn) CV_OVERRIDE
+    {
+        if (cn == 1 && width >= 128)
+        {
+            const size_t maxVL = __riscv_vsetvlmax_e8m8();
+            if ((size_t)this->ksize <= maxVL / 2)
+            {
+                CV_INSTRUMENT_REGION();
+                morphRow8uRVV<Op>(src, dst, width, this->ksize, maxVL);
+                return;
+            }
+        }
+        MorphRowFilter<Op, VecOp>::operator()(src, dst, width, cn);
+    }
+};
+// Every output row j needs the extremum of source rows [j, j+ksize-1].
+// The rows shared by all output rows of the call are reduced once:
+//     core = Op over rows [count-1, ksize-1]
+// and each output row then only adds the rows above it ([j, count-2]) and below
+// it ([ksize, ksize+j-1]).  Cost per call drops from (ksize-1)*count reductions
+// to (ksize-count) + count*(count-1) without a temporary buffer.
+static const int MORPH_COL_RVV_MAX_H = 8;
+
+template<class Op>
+static inline vuint8m2_t morphColOp(vuint8m2_t a, vuint8m2_t b, size_t vl)
+{
+    if constexpr (std::is_same<Op, MinOp<uchar> >::value)
+        return __riscv_vminu_vv_u8m2(a, b, vl);
+    else
+        return __riscv_vmaxu_vv_u8m2(a, b, vl);
+}
+
+template<class Op>
+static __attribute__((noinline)) void morphColumn8uRVV(const uchar** src, uchar* dst,
+                                                       int dststep, int count, int width, int ksize)
+{
+    for (int i = 0; i < width; )
+    {
+        size_t vl = __riscv_vsetvl_e8m2((size_t)(width - i));
+
+        // Use four independent accumulators to shorten the shared reduction's
+        // dependency chain. The caller ensures at least four shared rows.
+        vuint8m2_t c0 = __riscv_vle8_v_u8m2(src[count-1] + i, vl);
+        vuint8m2_t c1 = __riscv_vle8_v_u8m2(src[count] + i, vl);
+        vuint8m2_t c2 = __riscv_vle8_v_u8m2(src[count+1] + i, vl);
+        vuint8m2_t c3 = __riscv_vle8_v_u8m2(src[count+2] + i, vl);
+        int sharedRow = count + 3;
+        for (; sharedRow + 4 <= ksize; sharedRow += 4)
+        {
+            c0 = morphColOp<Op>(c0, __riscv_vle8_v_u8m2(src[sharedRow] + i, vl), vl);
+            c1 = morphColOp<Op>(c1, __riscv_vle8_v_u8m2(src[sharedRow + 1] + i, vl), vl);
+            c2 = morphColOp<Op>(c2, __riscv_vle8_v_u8m2(src[sharedRow + 2] + i, vl), vl);
+            c3 = morphColOp<Op>(c3, __riscv_vle8_v_u8m2(src[sharedRow + 3] + i, vl), vl);
+        }
+        for (; sharedRow < ksize; sharedRow++)
+            c0 = morphColOp<Op>(c0, __riscv_vle8_v_u8m2(src[sharedRow] + i, vl), vl);
+        const vuint8m2_t core = morphColOp<Op>(morphColOp<Op>(c0, c1, vl),
+                                               morphColOp<Op>(c2, c3, vl), vl);
+
+        for (int j = 0; j < count; j++)
+        {
+            vuint8m2_t acc = core;
+            // rows [j, count-2]: the part of the window above the shared core
+            for (int r = j; r < count-1; r++)
+                acc = morphColOp<Op>(acc, __riscv_vle8_v_u8m2(src[r] + i, vl), vl);
+            // rows [ksize, ksize+j-1]: the part below the shared core
+            for (int r = 0; r < j; r++)
+                acc = morphColOp<Op>(acc, __riscv_vle8_v_u8m2(src[ksize + r] + i, vl), vl);
+            __riscv_vse8_v_u8m2(dst + (size_t)j * dststep + i, acc, vl);
+        }
+
+        i += (int)vl;
+    }
+}
+
+#endif
+
 template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilter
 {
     typedef typename Op::rtype T;
@@ -643,6 +761,37 @@ template<class Op, class VecOp> struct MorphColumnFilter : public BaseColumnFilt
 };
 
 
+#if CV_RVV && CV_SIMD_SCALABLE
+template<class Op, class VecOp> struct MorphColumnFilterRVV8u : public MorphColumnFilter<Op, VecOp>
+{
+    MorphColumnFilterRVV8u(int _ksize, int _anchor) : MorphColumnFilter<Op, VecOp>(_ksize, _anchor) {}
+
+    int preferredBufRows() const CV_OVERRIDE
+    {
+        // A centered filter gets four output rows by default. With ksize / count
+        // + count - 2 reductions per output, eight rows help when ksize > 32.
+        if (this->anchor == this->ksize / 2 && this->ksize > 32)
+            return this->ksize - 1 + MORPH_COL_RVV_MAX_H;
+        return 0;
+    }
+
+    void operator()(const uchar** src, uchar* dst, int dststep, int count, int width) CV_OVERRIDE
+    {
+        // Shared-core form degenerates once most rows are distinct output rows,
+        // so hand those cases back to the generic two-row kernel.
+        if (count >= 1 && count <= MORPH_COL_RVV_MAX_H && width >= 32 &&
+            this->ksize - count >= 4)
+        {
+            CV_INSTRUMENT_REGION();
+            morphColumn8uRVV<Op>(src, dst, dststep, count, width, this->ksize);
+            return;
+        }
+        MorphColumnFilter<Op, VecOp>::operator()(src, dst, dststep, count, width);
+    }
+};
+#endif
+
+
 template<class Op, class VecOp> struct MorphFilter : public BaseFilter
 {
     typedef typename Op::rtype T;
@@ -722,6 +871,14 @@ Ptr<BaseRowFilter> getMorphologyRowFilter(int op, int type, int ksize, int ancho
     if( anchor < 0 )
         anchor = ksize/2;
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
+#if CV_RVV && CV_SIMD_SCALABLE
+    if (type == CV_8UC1 && ksize >= 15 && ksize <= 63)
+    {
+        if (op == MORPH_ERODE)
+            return makePtr<MorphRowFilterRVV8u<MinOp<uchar>, ErodeRowVec8u> >(ksize, anchor);
+        return makePtr<MorphRowFilterRVV8u<MaxOp<uchar>, DilateRowVec8u> >(ksize, anchor);
+    }
+#endif
     if( op == MORPH_ERODE )
     {
         if( depth == CV_8U || depth == CV_Bool )
@@ -770,6 +927,14 @@ Ptr<BaseColumnFilter> getMorphologyColumnFilter(int op, int type, int ksize, int
     if( anchor < 0 )
         anchor = ksize/2;
     CV_Assert( op == MORPH_ERODE || op == MORPH_DILATE );
+#if CV_RVV && CV_SIMD_SCALABLE
+    if (type == CV_8UC1 && ksize >= 15 && ksize <= 63)
+    {
+        if (op == MORPH_ERODE)
+            return makePtr<MorphColumnFilterRVV8u<MinOp<uchar>, ErodeColumnVec8u> >(ksize, anchor);
+        return makePtr<MorphColumnFilterRVV8u<MaxOp<uchar>, DilateColumnVec8u> >(ksize, anchor);
+    }
+#endif
     if( op == MORPH_ERODE )
     {
         if( depth == CV_8U || depth == CV_Bool )
