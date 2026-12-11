@@ -188,11 +188,12 @@ struct NormInf_SIMD<short, int> {
     }
 };
 
+// unsigned result, as in normInf_32s: |INT_MIN| does not fit into int
 template<>
-struct NormInf_SIMD<int, int> {
-    int operator() (const int* src, int n) const {
+struct NormInf_SIMD<int, unsigned> {
+    unsigned operator() (const int* src, int n) const {
         int j = 0;
-        int s = 0;
+        unsigned s = 0;
         v_uint32 r0 = vx_setzero_u32(), r1 = vx_setzero_u32();
         v_uint32 r2 = vx_setzero_u32(), r3 = vx_setzero_u32();
         for (; j <= n - 4 * VTraits<v_int32>::vlanes(); j += 4 * VTraits<v_int32>::vlanes()) {
@@ -202,9 +203,9 @@ struct NormInf_SIMD<int, int> {
             r3 = v_max(r3, v_abs(vx_load(src + j + 3 * VTraits<v_int32>::vlanes())));
         }
         r0 = v_max(r0, v_max(r1, v_max(r2, r3)));
-        s = std::max(s, saturate_cast<int>(v_reduce_max(r0)));
+        s = std::max(s, v_reduce_max(r0));
         for (; j < n; j++) {
-            s = std::max(s, std::abs(src[j]));
+            s = std::max(s, cv_abs(src[j]));
         }
         return s;
     }

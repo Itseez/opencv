@@ -3388,6 +3388,22 @@ TEST(Core_Norm, NORM_L2SQR_16S_min_value)
     }
 }
 
+// |INT_MIN| does not fit into int; checked in the vector body and in the scalar tail
+TEST(Core_Norm, NORM_INF_32S_min_value)
+{
+    for (int len : { 1, 7, 8, 15, 16, 17, 33, 127 })
+    {
+        for (int pos : { 0, len / 2, len - 1 })
+        {
+            Mat src(1, len, CV_32S, Scalar(-5));
+            src.at<int>(pos) = INT_MIN;
+            Mat mask(1, len, CV_8U, Scalar(255));
+            EXPECT_EQ(2147483648.0, cv::norm(src, NORM_INF)) << "len=" << len << " pos=" << pos;
+            EXPECT_EQ(2147483648.0, cv::norm(src, NORM_INF, mask)) << "len=" << len << " pos=" << pos;
+        }
+    }
+}
+
 TEST(Core_Norm, NORM_L2SQR_32S_min_value)
 {
     // INT_MIN^2 + INT_MIN^2 does not fit into int64
