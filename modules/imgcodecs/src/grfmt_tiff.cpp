@@ -867,11 +867,24 @@ bool  TiffDecoder::readData( Mat& img )
                 tile_height0 = 1;
             }
 
-            const size_t src_buffer_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * bpp), static_cast<size_t>(bitsPerByte));
-            const size_t src_buffer_size = tile_height0 * src_buffer_bytes_per_row;
-            CV_CheckLT(src_buffer_size, MAX_TILE_SIZE, "buffer_size is too large: >= 1Gb");
-            const size_t src_buffer_unpacked_bytes_per_row = divUp(static_cast<size_t>(ncn * tile_width0 * dst_bpp), static_cast<size_t>(bitsPerByte));
-            const size_t src_buffer_unpacked_size = tile_height0 * src_buffer_unpacked_bytes_per_row;
+            // ncn, tile_width0 and bpp are 16/32 bit types, and size_t is 32 bit on Win32 and
+            // armv7, so the row and tile sizes are computed in uint64_t: with ncn <= 4, bpp <= 64
+            // and tile_width0 <= TILE_MAX_WIDTH the bit count per row reaches exactly 2^32. Both
+            // sizes are checked against MAX_TILE_SIZE before they are narrowed for allocation.
+            const uint64_t src_buffer_bytes_per_row_u64 =
+                (static_cast<uint64_t>(ncn) * tile_width0 * bpp + bitsPerByte - 1) / bitsPerByte;
+            const uint64_t src_buffer_size_u64 = static_cast<uint64_t>(tile_height0) * src_buffer_bytes_per_row_u64;
+            if (src_buffer_size_u64 >= MAX_TILE_SIZE)
+                CV_Error(cv::Error::StsError, "buffer_size is too large: >= 1Gb");
+            const uint64_t src_buffer_unpacked_bytes_per_row_u64 =
+                (static_cast<uint64_t>(ncn) * tile_width0 * dst_bpp + bitsPerByte - 1) / bitsPerByte;
+            const uint64_t src_buffer_unpacked_size_u64 = static_cast<uint64_t>(tile_height0) * src_buffer_unpacked_bytes_per_row_u64;
+            if (src_buffer_unpacked_size_u64 >= MAX_TILE_SIZE)
+                CV_Error(cv::Error::StsError, "unpacked buffer_size is too large: >= 1Gb");
+            const size_t src_buffer_bytes_per_row = static_cast<size_t>(src_buffer_bytes_per_row_u64);
+            const size_t src_buffer_size = static_cast<size_t>(src_buffer_size_u64);
+            const size_t src_buffer_unpacked_bytes_per_row = static_cast<size_t>(src_buffer_unpacked_bytes_per_row_u64);
+            const size_t src_buffer_unpacked_size = static_cast<size_t>(src_buffer_unpacked_size_u64);
             const bool needsUnpacking = (bpp < dst_bpp);
             AutoBuffer<uchar> _src_buffer(src_buffer_size);
             uchar* src_buffer = _src_buffer.data();
