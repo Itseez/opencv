@@ -209,7 +209,7 @@ void medianBlur( InputArray _src0, OutputArray _dst, int ksize )
     //CV_IPP_RUN_FAST(ipp_medianFilter(src0, dst, ksize));
 
     const int channels = src0.channels();
-    if (src0.depth() == CV_8U && ksize > 5 && channels != 1 && channels != 3 && channels != 4)
+    if (src0.depth() == CV_8U && ksize > 7 && channels != 1 && channels != 3 && channels != 4)
     {
         std::vector<Mat> srcChannels, dstChannels(channels);
         cv::split(src0, srcChannels);

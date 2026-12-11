@@ -1278,8 +1278,8 @@ In-place operation is supported.
 
 @note The median filter uses #BORDER_REPLICATE internally to cope with border pixels, see #BorderTypes
 
-@param src Input image. CV_8U supports any channel count. With ksize 3 or 5, CV_16U and CV_32F
-1-, 3-, or 4-channel images are also supported.
+@param src Input image. CV_8U supports any channel count. With ksize 3, 5, or 7, CV_16U, CV_16S,
+and CV_32F images with any channel count are also supported.
 @param dst destination array of the same size and type as src.
 @param ksize aperture linear size; it must be odd and positive, for example: 1, 3, 5, 7 ... (ksize = 1 returns the image unchanged)
 @sa  bilateralFilter, blur, boxFilter, GaussianBlur

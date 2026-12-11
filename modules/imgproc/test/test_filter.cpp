@@ -1034,6 +1034,147 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_MedianBlurChannels,
                         testing::Combine(testing::Values(1, 2, 3, 4, 5, 6, 9),
                                          testing::Values(3, 5, 7, 9), testing::Bool()));
 
+template<typename T>
+static void medianBlurReference(const Mat& src, Mat& ref, int ksize)
+{
+    ref.create(src.size(), src.type());
+    const int r = ksize / 2;
+    const int cn = src.channels();
+    std::vector<T> win(ksize * ksize);
+    for (int y = 0; y < src.rows; ++y)
+    {
+        for (int x = 0; x < src.cols; ++x)
+        {
+            for (int c = 0; c < cn; ++c)
+            {
+                int idx = 0;
+                for (int dy = -r; dy <= r; ++dy)
+                {
+                    int sy = std::max(0, std::min(src.rows - 1, y + dy));
+                    const T* row = src.ptr<T>(sy);
+                    for (int dx = -r; dx <= r; ++dx)
+                    {
+                        int sx = std::max(0, std::min(src.cols - 1, x + dx));
+                        win[idx++] = row[sx * cn + c];
+                    }
+                }
+                std::nth_element(win.begin(), win.begin() + (ksize * ksize) / 2, win.end());
+                ref.ptr<T>(y)[x * cn + c] = win[(ksize * ksize) / 2];
+            }
+        }
+    }
+}
+
+TEST(Imgproc_MedianBlur, sortnet_exact_all_depths_and_shapes)
+{
+    const int depths[] = { CV_8U, CV_16U, CV_16S, CV_32F };
+    const int ksizes[] = { 3, 5, 7 };
+    const int channels_list[] = { 1, 2, 3, 4 };
+    const Size sizes[] = { Size(1, 17), Size(17, 1), Size(2, 13), Size(13, 2), Size(3, 13), Size(37, 41), Size(37, 65) };
+
+    for (int depth : depths)
+    {
+        for (int ksize : ksizes)
+        {
+            for (int cn : channels_list)
+            {
+                for (Size sz : sizes)
+                {
+                    Mat src(sz, CV_MAKETYPE(depth, cn));
+                    if (depth == CV_8U) cv::theRNG().fill(src, RNG::UNIFORM, 0, 256);
+                    else if (depth == CV_16U) cv::theRNG().fill(src, RNG::UNIFORM, 0, 65536);
+                    else if (depth == CV_16S) cv::theRNG().fill(src, RNG::UNIFORM, -32768, 32768);
+                    else cv::theRNG().fill(src, RNG::UNIFORM, -1000.f, 1000.f);
+
+                    Mat ref, dst, inplace = src.clone();
+                    if (depth == CV_8U) medianBlurReference<uchar>(src, ref, ksize);
+                    else if (depth == CV_16U) medianBlurReference<ushort>(src, ref, ksize);
+                    else if (depth == CV_16S) medianBlurReference<short>(src, ref, ksize);
+                    else medianBlurReference<float>(src, ref, ksize);
+
+                    medianBlur(src, dst, ksize);
+                    medianBlur(inplace, inplace, ksize);
+                    ASSERT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                        << "depth=" << depth << " ksize=" << ksize << " cn=" << cn << " sz=" << sz;
+                    ASSERT_EQ(0.0, cvtest::norm(inplace, ref, NORM_INF))
+                        << "inplace depth=" << depth << " ksize=" << ksize << " cn=" << cn << " sz=" << sz;
+                }
+            }
+        }
+    }
+}
+
+template<typename T>
+static void testMedianBlurZeroOne(int depth)
+{
+    // Exhaustive 3x3: all 2^9 = 512 binary patterns (Zero-One Principle).
+    {
+        Mat src(16 * 3, 32 * 3, depth), dst;
+        for (int m = 0; m < 512; ++m)
+            for (int dy = 0; dy < 3; ++dy)
+                for (int dx = 0; dx < 3; ++dx)
+                    src.at<T>((m / 32) * 3 + dy, (m % 32) * 3 + dx) = (T)((m >> (dy * 3 + dx)) & 1);
+        medianBlur(src, dst, 3);
+        for (int m = 0; m < 512; ++m)
+        {
+            int ones = 0;
+            for (int b = 0; b < 9; ++b) ones += (m >> b) & 1;
+            ASSERT_EQ((T)(ones >= 5), dst.at<T>((m / 32) * 3 + 1, (m % 32) * 3 + 1)) << "3x3 mask=" << m;
+        }
+    }
+    // Exhaustive 5x5: all 6^5 = 7,776 row-sorted binary patterns at both row parities
+    // so both row-pair branches of the 2-row SIMD kernel are tested on every pattern.
+    for (int y_pad = 0; y_pad < 2; ++y_pad)
+    {
+        Mat src(72 * 5 + y_pad, 108 * 5, depth, Scalar::all(0)), dst;
+        for (int idx = 0; idx < 7776; ++idx)
+            for (int dy = 0, t = idx; dy < 5; ++dy, t /= 6)
+                for (int dx = 0, c = t % 6; dx < 5; ++dx)
+                    src.at<T>(y_pad + (idx / 108) * 5 + dy, (idx % 108) * 5 + dx) = (T)(dx < c);
+        medianBlur(src, dst, 5);
+        for (int idx = 0; idx < 7776; ++idx)
+        {
+            int ones = 0;
+            for (int dy = 0, t = idx; dy < 5; ++dy, t /= 6) ones += t % 6;
+            ASSERT_EQ((T)(ones >= 13), dst.at<T>(y_pad + (idx / 108) * 5 + 2, (idx % 108) * 5 + 2))
+                << "5x5 y_pad=" << y_pad << " idx=" << idx;
+        }
+    }
+    // 7x7 binary boundary & edge patterns (critical 24 vs 25 ones threshold) at both row parities.
+    for (int y_pad = 0; y_pad < 2; ++y_pad)
+    {
+        const int cols = 64, rows = 32, total = cols * rows;
+        Mat src(rows * 7 + y_pad, cols * 7, depth, Scalar::all(0)), dst;
+        std::vector<T> expected(total);
+        for (int idx = 0; idx < total; ++idx)
+        {
+            int c[7], ones = 0;
+            unsigned h = (unsigned)idx * 2654435761u;
+            for (int r = 0; r < 6; ++r)
+                c[r] = (idx < 2) ? (idx * 7) : (idx < 8) ? (((r + idx) & 1) * 7) : (int)((h >> (r * 3)) & 7u);
+            int s6 = c[0] + c[1] + c[2] + c[3] + c[4] + c[5];
+            c[6] = (idx < 2) ? (idx * 7) : std::max(0, std::min(7, 24 + (idx & 1) - s6));
+            for (int r = 0; r < 7; ++r)
+            {
+                ones += c[r];
+                for (int dx = 0; dx < 7; ++dx)
+                    src.at<T>(y_pad + (idx / cols) * 7 + r, (idx % cols) * 7 + dx) = (T)(dx < c[r]);
+            }
+            expected[idx] = (T)(ones >= 25);
+        }
+        medianBlur(src, dst, 7);
+        for (int idx = 0; idx < total; ++idx)
+            ASSERT_EQ(expected[idx], dst.at<T>(y_pad + (idx / cols) * 7 + 3, (idx % cols) * 7 + 3))
+                << "7x7 y_pad=" << y_pad << " idx=" << idx;
+    }
+}
+
+TEST(Imgproc_MedianBlur, zero_one_exhaustive_networks)
+{
+    testMedianBlurZeroOne<uchar>(CV_8U);
+    testMedianBlurZeroOne<float>(CV_32F);
+}
+
 TEST(Imgproc_Sobel, s16_regression_13506)
 {
     Mat src = Mat_<short>({8, 16}, {
