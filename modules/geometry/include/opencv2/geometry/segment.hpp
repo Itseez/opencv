@@ -176,11 +176,14 @@ public:
  *
  * @param[out] sampled_point_flags  Flags of the sampled point, (pass in std::vector<int> or std::vector<char> etc.)
  *                     sampled_point_flags[i] is 1 means i-th point selected, 0 means it is not selected.
+ *                     Released when input_pts is empty.
  * @param input_pts  Original point cloud, vector of Point3 or Mat of size Nx3/3xN.
- * @param length Grid length.
- * @param width  Grid width.
- * @param height  Grid height.
- * @return The number of points actually sampled.
+ *                   All point coordinates must be finite; non-finite coordinates (NaN or Inf)
+ *                   or voxel coordinates exceeding int64_t range throw an exception.
+ * @param length Grid length. Must be finite and strictly positive, otherwise an exception is thrown.
+ * @param width  Grid width. Must be finite and strictly positive, otherwise an exception is thrown.
+ * @param height  Grid height. Must be finite and strictly positive, otherwise an exception is thrown.
+ * @return The number of points actually sampled, or 0 if input_pts is empty.
  */
 CV_EXPORTS int voxelGridSampling(OutputArray sampled_point_flags, InputArray input_pts,
         float length, float width, float height);

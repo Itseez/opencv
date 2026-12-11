@@ -191,7 +191,7 @@ TEST_F(SamplingTest, VoxelGridSamplingExtentsAndCentroid)
         {0.1f, 0.1f, 0.1f}, // voxel (0,0,0), index 0
         {0.5f, 0.5f, 0.5f}, // voxel (0,0,0), index 1 (closest to centroid (0.467,0.467,0.467))
         {0.8f, 0.8f, 0.8f}, // voxel (0,0,0), index 2
-        {2.1f, 0.1f, 0.1f}, // voxel (2,0,0), index 3 (first of 2 points -> selected)
+        {2.5f, 0.1f, 0.1f}, // voxel (2,0,0), index 3 (first of 2 points -> selected)
         {2.9f, 0.9f, 0.9f}  // voxel (2,0,0), index 4
     }, 2, {0, 1, 0, 1, 0});
 
