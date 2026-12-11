@@ -51,9 +51,11 @@ void loadImage(string path, Mat &img)
 
 void checkEqual(Mat img0, Mat img1, double threshold, const string& name)
 {
+    ASSERT_TRUE(cv::checkRange(img0)) << "non-finite values in the first image, method=" << name;
+    ASSERT_TRUE(cv::checkRange(img1)) << "non-finite values in the second image, method=" << name;
     double max = 1.0;
     minMaxLoc(abs(img0 - img1), NULL, &max);
-    ASSERT_FALSE(max > threshold) << "max=" << max << " threshold=" << threshold << " method=" << name;
+    ASSERT_LE(max, threshold) << "method=" << name;
 }
 
 // Radiance .hdr files store three mantissas with one shared exponent, so each
@@ -467,6 +469,182 @@ TEST(Photo_CalibrateRobertson, regression)
     Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson();
     calibrate->process(images, response, times);
     checkEqual(expected, response, 1e-1f, "CalibrateRobertson");
+}
+
+TEST(Photo_CalibrateRobertson, regression_1channel)
+{
+    string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
+
+    vector<Mat> images_bgr;
+    vector<float> times;
+    loadExposureSeq(test_path + "exposures/", images_bgr, times);
+
+    vector<Mat> images, images_gray3;
+    toGraySeq(images_bgr, images);
+    for (const Mat& gray : images)
+    {
+        Mat gray3;
+        cvtColor(gray, gray3, COLOR_GRAY2BGR);
+        images_gray3.push_back(gray3);
+    }
+
+    Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson();
+    Mat response, response3;
+    calibrate->process(images, response, times);
+    ASSERT_EQ(CV_32FC1, response.type());
+    ASSERT_EQ(Size(1, 256), response.size());
+    ASSERT_TRUE(cv::checkRange(response));
+
+    calibrate->process(images_gray3, response3, times);
+    vector<Mat> channels;
+    split(response3, channels);
+    checkEqual(channels[0], response, 1e-5f, "CalibrateRobertson 1ch vs 3ch");
+}
+
+TEST(Photo_CalibrateRobertson, exact_values_and_unseen_levels)
+{
+    Mat image(4, 4, CV_8UC1, Scalar(64));
+    image.rowRange(2, 4).setTo(128);
+    vector<Mat> images(1, image);
+    vector<float> times(1, 1.0f);
+
+    Mat response;
+    createCalibrateRobertson()->process(images, response, times);
+
+    ASSERT_EQ(CV_32FC1, response.type());
+    EXPECT_EQ(0.5f, response.at<float>(64));
+    EXPECT_EQ(1.0f, response.at<float>(128));
+    for (int i = 0; i < 256; i++)
+    {
+        if (i != 64 && i != 128)
+            EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
+    }
+}
+
+TEST(Photo_CalibrateRobertson, missing_middle_level)
+{
+    vector<Mat> images(1, Mat(4, 4, CV_8UC3, Scalar(64, 64, 64)));
+    vector<float> times(1, 1.0f);
+
+    Mat response;
+    createCalibrateRobertson()->process(images, response, times);
+
+    ASSERT_TRUE(cv::checkRange(response));
+    EXPECT_EQ(Vec3f::all(0.5f), response.at<Vec3f>(64));
+    EXPECT_EQ(Vec3f::all(0.0f), response.at<Vec3f>(128));
+}
+
+TEST(Photo_CalibrateRobertson, unseen_levels_zero_without_iterations)
+{
+    vector<Mat> images(1, Mat(4, 4, CV_8UC1, Scalar(64)));
+    vector<float> times(1, 1.0f);
+
+    Mat response;
+    createCalibrateRobertson(0, 0.01f)->process(images, response, times);
+
+    EXPECT_EQ(0.5f, response.at<float>(64));
+    for (int i = 0; i < 256; i++)
+    {
+        if (i != 64)
+            EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
+    }
+}
+
+TEST(Photo_CalibrateRobertson, all_black_image)
+{
+    vector<Mat> images(1, Mat(4, 4, CV_8UC1, Scalar(0)));
+    vector<float> times(1, 1.0f);
+
+    Mat response;
+    createCalibrateRobertson()->process(images, response, times);
+
+    ASSERT_TRUE(cv::checkRange(response));
+    for (int i = 1; i < 256; i++)
+        EXPECT_EQ(0.0f, response.at<float>(i)) << "level=" << i;
+}
+
+TEST(Photo_CalibrateRobertson, two_channels_match_single_channels)
+{
+    string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
+    vector<Mat> images_bgr;
+    vector<float> times;
+    loadExposureSeq(test_path + "exposures/", images_bgr, times);
+
+    vector<Mat> images2, images_b, images_r;
+    for (const Mat& bgr : images_bgr)
+    {
+        vector<Mat> channels;
+        split(bgr, channels);
+        Mat two;
+        merge(vector<Mat>{channels[0], channels[2]}, two);
+        images2.push_back(two);
+        images_b.push_back(channels[0]);
+        images_r.push_back(channels[2]);
+    }
+
+    Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson(5, 0.0f);
+    Mat response2, response_b, response_r;
+    calibrate->process(images2, response2, times);
+    calibrate->process(images_b, response_b, times);
+    calibrate->process(images_r, response_r, times);
+
+    ASSERT_EQ(CV_32FC2, response2.type());
+    vector<Mat> curves;
+    split(response2, curves);
+    checkEqual(curves[0], response_b, 1e-5f, "CalibrateRobertson 2ch, channel 0");
+    checkEqual(curves[1], response_r, 1e-5f, "CalibrateRobertson 2ch, channel 1");
+}
+
+TEST(Photo_CalibrateRobertson, region_matches_copy)
+{
+    string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
+    vector<Mat> images;
+    vector<float> times;
+    loadExposureSeq(test_path + "exposures/", images, times);
+
+    vector<Mat> regions, copies;
+    const Rect roi(10, 20, images[0].cols / 2, images[0].rows / 2);
+    for (const Mat& image : images)
+    {
+        regions.push_back(image(roi));
+        copies.push_back(image(roi).clone());
+    }
+
+    Ptr<CalibrateRobertson> calibrate = createCalibrateRobertson();
+    Mat response_region, response_copy;
+    calibrate->process(regions, response_region, times);
+    calibrate->process(copies, response_copy, times);
+
+    checkEqual(response_copy, response_region, 0, "CalibrateRobertson region vs copy");
+}
+
+TEST(Photo_MergeRobertson, regression_1channel)
+{
+    string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
+
+    vector<Mat> images_bgr;
+    vector<float> times;
+    loadExposureSeq(test_path + "exposures/", images_bgr, times);
+
+    vector<Mat> images, images_gray3;
+    toGraySeq(images_bgr, images);
+    for (const Mat& gray : images)
+    {
+        Mat gray3;
+        cvtColor(gray, gray3, COLOR_GRAY2BGR);
+        images_gray3.push_back(gray3);
+    }
+
+    Ptr<MergeRobertson> merge = createMergeRobertson();
+    Mat result, result3;
+    merge->process(images, result, times);
+    ASSERT_EQ(CV_32FC1, result.type());
+    ASSERT_EQ(images[0].size(), result.size());
+
+    merge->process(images_gray3, result3, times);
+    vector<Mat> channels;
+    split(result3, channels);
+    checkEqual(channels[0], result, 1e-5f, "MergeRobertson 1ch vs 3ch");
 }
 
 TEST(Photo_CalibrateRobertson, bug_18180)
