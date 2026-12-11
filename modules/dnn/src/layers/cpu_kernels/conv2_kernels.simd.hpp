@@ -1301,7 +1301,7 @@ static void conv32fC8_3x3s1(const void* inp__, const void* residual__, void* out
 }
 
 #if CV_SIMD256 && defined(__AVX2__)
-// Fast AVX2 3x3 conv for any stride: computes two blocks of 8 output channels at once.
+// Fast AVX2/AVX-512 3x3 conv for any stride: computes two blocks of 8 output channels at once.
 // Covers the first Kpair_ pairs of full blocks.
 static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void* out__,
                                 const ConvState& cs, const void* weights__,
@@ -1328,7 +1328,6 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
     const double nstripes = convStripes(total_tasks, pix_macs * total_blocks_pair * planeblocks_);
 
     parallel_for_(Range(0, total_tasks), [&](const Range& range) {
-        constexpr int SPAT_BLOCK_SIZE = 6;
         constexpr int C0shift = 3;
         constexpr int C0 = 1 << C0shift, K0 = C0;
 
@@ -1349,10 +1348,6 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
         int planeblocks = planeblocks_;
         int planesize = planeblocks*K0;
         int iplanesize = Hi*Wi*C0;
-
-        constexpr int MAX_CONV_DIMS = ConvState::MAX_CONV_DIMS;
-        const int innerY0 = cs.inner[1], innerY1 = cs.inner[MAX_CONV_DIMS+1];
-        const int innerX0 = cs.inner[2], innerX1 = cs.inner[MAX_CONV_DIMS+2];
 
         const float* scaleptr = (const float*)scale__;
         const float* biasptr = (const float*)bias__;
@@ -1395,6 +1390,88 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
             float* outbaseB = (float*)out__ + n*(K1*planesize) + k_baseB*planeblocks;
             const float* resbaseA = residual__ ? (float*)residual__ + n*(K1*planesize) + k_baseA*planeblocks : nullptr;
             const float* resbaseB = residual__ ? (float*)residual__ + n*(K1*planesize) + k_baseB*planeblocks : nullptr;
+
+#if CV_AVX512_SKX
+            // 10 output positions per step, 16 output channels in each register.
+            constexpr int NPOS = 10;
+            const __m512 vscale = v512_load_halves(scalebufA, scalebufB).val;
+            const __m512 vbias = v512_load_halves(biasbufA, biasbufB).val;
+            const __m512 valpha = v512_load_halves(alphabufA, alphabufB).val;
+            // Loaded from an array: with _mm512_set1_ps(maxval) MSVC 2019 used 9, the final
+            // value of the kpos counter below, as the limit from the second block on.
+            float maxvalbuf[K0];
+            std::fill_n(maxvalbuf, K0, maxval);
+            const __m512 vmaxval = v512_load_halves(maxvalbuf, maxvalbuf).val;
+            const float zbuf[C0] = {};
+            // The sums are separate variables: Clang keeps an array of them in memory.
+            #define KPAIR3_512_POSITIONS(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9)
+
+            for (int p = p0; p < p1; p += NPOS)
+            {
+                const int npos = std::min(NPOS, p1 - p);
+                int yi[NPOS], xi[NPOS];
+                for (int j = 0; j < NPOS; j++) {
+                    const int yj = (p + j) / W;
+                    // Positions past the range read only zeros and are not stored.
+                    yi[j] = j < npos ? yj*SY - padY : -3;
+                    xi[j] = (p + j - yj*W)*SX - padX;
+                }
+
+                #define KPAIR3_512_INIT(j) __m512 s##j = _mm512_setzero_ps();
+                KPAIR3_512_POSITIONS(KPAIR3_512_INIT)
+                #undef KPAIR3_512_INIT
+
+                for (int kpos = 0; kpos < 9; kpos++) {
+                    const float* in[NPOS];
+                    int step[NPOS];
+                    for (int j = 0; j < NPOS; j++) {
+                        const int y = yi[j] + kpos / 3, x = xi[j] + kpos % 3;
+                        const bool inside = (unsigned)y < (unsigned)Hi && (unsigned)x < (unsigned)Wi;
+                        in[j] = inside ? inpbaseptr + (y*Wi + x)*C0 : zbuf;
+                        step[j] = inside ? iplanesize : 0;
+                    }
+                    const float* wA = wbaseptrA + kpos * C1Max * C0 * K0;
+                    const float* wB = wbaseptrB + kpos * C1Max * C0 * K0;
+                    for (int c1 = 0; c1 < cblocks; c1++) {
+                        #define KPAIR3_512_BASE(j) const float* b##j = in[j];
+                        KPAIR3_512_POSITIONS(KPAIR3_512_BASE)
+                        #undef KPAIR3_512_BASE
+                        for (int kk = 0; kk < C0; kk++, wA += K0, wB += K0) {
+                            const __m512 w = v512_load_halves(wA, wB).val;
+                            #define KPAIR3_512_FMA(j) s##j = _mm512_fmadd_ps(_mm512_set1_ps(b##j[kk]), w, s##j);
+                            KPAIR3_512_POSITIONS(KPAIR3_512_FMA)
+                            #undef KPAIR3_512_FMA
+                        }
+                        for (int j = 0; j < NPOS; j++)
+                            in[j] += step[j];
+                    }
+                }
+
+                const __m512 sum[NPOS] = {s0, s1, s2, s3, s4, s5, s6, s7, s8, s9};
+                float* outA = outbaseA + (size_t)p * K0;
+                float* outB = outbaseB + (size_t)p * K0;
+                for (int j = 0; j < npos; j++) {
+                    __m512 v = _mm512_fmadd_ps(sum[j], vscale, vbias);
+                    if (resbaseA)
+                        v = _mm512_add_ps(v, v512_load_halves(resbaseA + (size_t)(p + j) * K0,
+                                                              resbaseB + (size_t)(p + j) * K0).val);
+                    const __mmask16 negative = _mm512_cmp_ps_mask(v, _mm512_setzero_ps(), _CMP_NGE_UQ);
+                    v = _mm512_min_ps(_mm512_mask_mul_ps(v, negative, v, valpha), vmaxval);
+                    _mm256_storeu_ps(outA + j * K0, _mm512_castps512_ps256(v));
+                    _mm256_storeu_ps(outB + j * K0, _mm512_extractf32x8_ps(v, 1));
+                }
+
+                if (activation) {
+                    activation(outA, outA, npos*K0, activParams);
+                    activation(outB, outB, npos*K0, activParams);
+                }
+            }
+            #undef KPAIR3_512_POSITIONS
+#else
+            constexpr int SPAT_BLOCK_SIZE = 6;
+            constexpr int MAX_CONV_DIMS = ConvState::MAX_CONV_DIMS;
+            const int innerY0 = cs.inner[1], innerY1 = cs.inner[MAX_CONV_DIMS+1];
+            const int innerX0 = cs.inner[2], innerX1 = cs.inner[MAX_CONV_DIMS+2];
 
             const __m256 vscaleA = _mm256_loadu_ps(scalebufA);
             const __m256 vbiasA  = _mm256_loadu_ps(biasbufA);
@@ -1602,6 +1679,7 @@ static void conv32fC8_3x3_kpair(const void* inp__, const void* residual__, void*
                     activation(outB_s, outB_s, K0, activParams);
                 }
             }
+#endif // CV_AVX512_SKX
         }
     }, nstripes);
 }
