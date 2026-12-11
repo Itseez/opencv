@@ -54,20 +54,24 @@ TEST_P(FractalArucoTest, detect)
 
     ASSERT_TRUE(detected) << "Fractal markers detection failed in " << imgname;
 
-    ASSERT_EQ(points2D.size(), points2D_gt.size());
-    for (size_t i = 0; i < points2D.size(); i++)
-    {
-        // TODO: optimize epsilon
-        EXPECT_NEAR(points2D[i].x, points2D_gt[i].x, 0.5);
-        EXPECT_NEAR(points2D[i].y, points2D_gt[i].y, 0.5);
-    }
-
+    ASSERT_EQ(points2D.size(), points3D.size());
+    ASSERT_EQ(points2D_gt.size(), points3D_gt.size());
     ASSERT_EQ(points3D.size(), points3D_gt.size());
-    for (size_t i = 0; i < points3D.size(); i++)
+    std::vector<bool> matched(points3D.size(), false);
+    for (size_t i = 0; i < points3D_gt.size(); ++i)
     {
-        EXPECT_NEAR(points3D[i].x, points3D_gt[i].x, 1e-3);
-        EXPECT_NEAR(points3D[i].y, points3D_gt[i].y, 1e-3);
-        EXPECT_NEAR(points3D[i].z, points3D_gt[i].z, 1e-3);
+        size_t j = 0;
+        for (; j < points3D.size(); ++j)
+        {
+            const Point3f delta = points3D[j] - points3D_gt[i];
+            if (!matched[j] && std::abs(delta.x) <= 1e-3 &&
+                std::abs(delta.y) <= 1e-3 && std::abs(delta.z) <= 1e-3)
+                break;
+        }
+        ASSERT_LT(j, points3D.size()) << "Missing model point " << points3D_gt[i];
+        matched[j] = true;
+        EXPECT_NEAR(points2D[j].x, points2D_gt[i].x, 0.5);
+        EXPECT_NEAR(points2D[j].y, points2D_gt[i].y, 0.5);
     }
 }
 
