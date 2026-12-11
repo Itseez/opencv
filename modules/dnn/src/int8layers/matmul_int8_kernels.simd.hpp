@@ -103,45 +103,43 @@ static CV_ALWAYS_INLINE void macStep(v_int32 (&acc)[MR][MMI8_NV], const int8_t* 
 #endif
 
 #if MMI8_USE_VNNI && !CV_SIMD512
-#define MMI8_ROW6(i, a4) { \
-        __m256i av = _mm256_set1_epi32(a4); \
-        if constexpr (XOR) av = _mm256_xor_si256(av, vxor); \
-        c##i##0 = _mm256_dpbusd_epi32(c##i##0, av, b0); \
-        c##i##1 = _mm256_dpbusd_epi32(c##i##1, av, b1); }
+#define MMI8_ROW6(i) { \
+        int a4; \
+        memcpy(&a4, a[i] + k, MMI8_KR); \
+        v_int8 av = v_reinterpret_as_s8(vx_setall_s32(a4)); \
+        if constexpr (XOR) av = v_xor(av, vxor); \
+        c##i##0 = dot4(av, b0, c##i##0); \
+        c##i##1 = dot4(av, b1, c##i##1); }
 
 template<bool XOR>
 static void accumulateVnni6(const uchar* const (&a)[6], const int8_t* bp, int K,
                             int (&accbuf)[6][MMI8_NR])
 {
-    const __m256i vxor = _mm256_set1_epi32((int)0x80808080u);
-    __m256i c00 = _mm256_setzero_si256(), c01 = c00, c10 = c00, c11 = c00, c20 = c00, c21 = c00,
+    const int VLB = VTraits<v_int8>::vlanes(), VLI = VTraits<v_int32>::vlanes();
+    [[maybe_unused]] const v_int8 vxor = v_reinterpret_as_s8(vx_setall_s32((int)0x80808080u));
+    v_int32 c00 = vx_setzero_s32(), c01 = c00, c10 = c00, c11 = c00, c20 = c00, c21 = c00,
             c30 = c00, c31 = c00, c40 = c00, c41 = c00, c50 = c00, c51 = c00;
     int k = 0;
-    auto load4 = [&](int i) { int v; memcpy(&v, a[i] + k, MMI8_KR); return v; };
     for (; k + MMI8_KR <= K; k += MMI8_KR, bp += MMI8_PSTEP) {
-        __m256i b0 = _mm256_loadu_si256((const __m256i*)bp);
-        __m256i b1 = _mm256_loadu_si256((const __m256i*)(bp + 32));
-        MMI8_ROW6(0, load4(0)) MMI8_ROW6(1, load4(1)) MMI8_ROW6(2, load4(2))
-        MMI8_ROW6(3, load4(3)) MMI8_ROW6(4, load4(4)) MMI8_ROW6(5, load4(5))
+        v_int8 b0 = vx_load(bp), b1 = vx_load(bp + VLB);
+        MMI8_ROW6(0) MMI8_ROW6(1) MMI8_ROW6(2) MMI8_ROW6(3) MMI8_ROW6(4) MMI8_ROW6(5)
     }
-    __m256i* out = (__m256i*)&accbuf[0][0];
-    _mm256_store_si256(out + 0, c00); _mm256_store_si256(out + 1, c01);
-    _mm256_store_si256(out + 2, c10); _mm256_store_si256(out + 3, c11);
-    _mm256_store_si256(out + 4, c20); _mm256_store_si256(out + 5, c21);
-    _mm256_store_si256(out + 6, c30); _mm256_store_si256(out + 7, c31);
-    _mm256_store_si256(out + 8, c40); _mm256_store_si256(out + 9, c41);
-    _mm256_store_si256(out + 10, c50); _mm256_store_si256(out + 11, c51);
+    v_store_aligned(accbuf[0], c00); v_store_aligned(accbuf[0] + VLI, c01);
+    v_store_aligned(accbuf[1], c10); v_store_aligned(accbuf[1] + VLI, c11);
+    v_store_aligned(accbuf[2], c20); v_store_aligned(accbuf[2] + VLI, c21);
+    v_store_aligned(accbuf[3], c30); v_store_aligned(accbuf[3] + VLI, c31);
+    v_store_aligned(accbuf[4], c40); v_store_aligned(accbuf[4] + VLI, c41);
+    v_store_aligned(accbuf[5], c50); v_store_aligned(accbuf[5] + VLI, c51);
     // The K % 4 tail works on the stored sums: with all 12 still live after the loop, the
     // compiler would save them to the stack on every iteration instead
     if (k < K) {
-        __m256i b0 = _mm256_loadu_si256((const __m256i*)bp);
-        __m256i b1 = _mm256_loadu_si256((const __m256i*)(bp + 32));
+        v_int8 b0 = vx_load(bp), b1 = vx_load(bp + VLB);
         for (int i = 0; i < 6; i++) {
-            __m256i av = _mm256_set1_epi32(loadTail4(a[i] + k, K - k));
+            v_int8 av = v_reinterpret_as_s8(vx_setall_s32(loadTail4(a[i] + k, K - k)));
             if constexpr (XOR)
-                av = _mm256_xor_si256(av, vxor);
-            out[2 * i] = _mm256_dpbusd_epi32(out[2 * i], av, b0);
-            out[2 * i + 1] = _mm256_dpbusd_epi32(out[2 * i + 1], av, b1);
+                av = v_xor(av, vxor);
+            v_store_aligned(accbuf[i], dot4(av, b0, vx_load_aligned(accbuf[i])));
+            v_store_aligned(accbuf[i] + VLI, dot4(av, b1, vx_load_aligned(accbuf[i] + VLI)));
         }
     }
 }

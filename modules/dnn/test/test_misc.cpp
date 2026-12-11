@@ -956,6 +956,31 @@ TEST(Net_ReshapeViews, repeated_forward)
     }
 }
 
+// Re-planning buffers without views after a CPU run, as a switch to CUDA does, and back again.
+// Any non-OPENCV backend turns views off; enableTF32() makes the next forward finalize() again.
+TEST(Net_ReshapeViews, replan_after_forward)
+{
+    for (const char* name : {"attention_shared_shape_reshape", "matmul_with_two_inputs",
+                             "dynamic_reshape_opset_11", "flatten_by_prod"}) {
+        SCOPED_TRACE(name);
+        Net net = readNetFromONNX(findDataFile(std::string("dnn/onnx/models/") + name + ".onnx"),
+                                  ENGINE_OPENCV);
+        Mat inp = blobFromNPY(findDataFile(std::string("dnn/onnx/data/input_") + name + ".npy"));
+        Mat ref = blobFromNPY(findDataFile(std::string("dnn/onnx/data/output_") + name + ".npy"));
+        net.setInput(inp);
+        normAssert(ref, net.forward(), "cpu", 1e-4, 5e-4);
+
+        net.setPreferableBackend(DNN_BACKEND_VKCOM);
+        net.enableTF32(false);
+        net.setInput(inp);
+        normAssert(ref, net.forward(), "no views", 1e-4, 5e-4);
+
+        net.setPreferableBackend(DNN_BACKEND_OPENCV);
+        net.setInput(inp);
+        normAssert(ref, net.forward(), "cpu again", 1e-4, 5e-4);
+    }
+}
+
 #ifdef HAVE_INF_ENGINE
 static const std::chrono::milliseconds async_timeout(10000);
 
