@@ -2959,19 +2959,11 @@ public:
                     double Y0 = M[3]*x + M[4]*(y + y1) + M[5];
                     double W0 = M[6]*x + M[7]*(y + y1) + M[8];
 
-                    if( interpolation == INTER_NEAREST )
-                        hal::warpPerspectiveBlocklineNN(M, xy, X0, Y0, W0, bw);
-                    else
-                        hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
+                    hal::warpPerspectiveBlockline(M, xy, A + y1*bw, X0, Y0, W0, bw);
                 }
 
-                if( interpolation == INTER_NEAREST )
-                    remap( src, dpart, _XY, Mat(), interpolation, borderType, borderValue );
-                else
-                {
-                    Mat _matA(bh, bw, CV_16U, A);
-                    remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
-                }
+                Mat _matA(bh, bw, CV_16U, A);
+                remap( src, dpart, _XY, _matA, interpolation, borderType, borderValue );
             }
         }
     }
@@ -3029,6 +3021,16 @@ static void warpPerspective(int src_type,
             }
             case CV_32FC4: {
                 CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
+                break;
+            }
+            default: {
+                // Other types must pick the same pixels as the kernels above
+                const int cn = CV_MAT_CN(src_type);
+                Mat border64f(1, cn, CV_64F), border;
+                for (int k = 0; k < cn; k++)
+                    border64f.at<double>(k) = borderValue[k & 3];
+                border64f.convertTo(border, CV_MAT_DEPTH(src_type));
+                CV_CPU_DISPATCH(warpPerspectiveNearestInvoker_generic, (src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, M, borderType, border.data, CV_ELEM_SIZE(src_type)), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
         }

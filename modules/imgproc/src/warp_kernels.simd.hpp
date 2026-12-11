@@ -69,7 +69,7 @@
     dst_x1 = v_add(dst_x1, delta); \
     CV_WARP_VECTOR_COMPUTE_MAPPED_COORD(INTER, CN)
 
-#define CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(INTER, CN) \
+#define CV_WARPPERSPECTIVE_VECTOR_COMPUTE_SRC_COORD() \
     v_float32 src_x0 = v_fma(M0, dst_x0, M_x), \
               src_y0 = v_fma(M3, dst_x0, M_y), \
               src_w0 = v_fma(M6, dst_x0, M_w), \
@@ -81,7 +81,10 @@
     src_x1 = v_div(src_x1, src_w1); \
     src_y1 = v_div(src_y1, src_w1); \
     dst_x0 = v_add(dst_x0, delta); \
-    dst_x1 = v_add(dst_x1, delta); \
+    dst_x1 = v_add(dst_x1, delta);
+
+#define CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD2(INTER, CN) \
+    CV_WARPPERSPECTIVE_VECTOR_COMPUTE_SRC_COORD() \
     CV_WARP_VECTOR_COMPUTE_MAPPED_COORD(INTER, CN)
 
 #define CV_REMAP_VECTOR_COMPUTE_MAPPED_COORD2(INTER, CN) \
@@ -165,6 +168,10 @@ void warpPerspectiveNearestInvoker_32FC3(const float *src_data, size_t src_step,
 void warpPerspectiveNearestInvoker_32FC4(const float *src_data, size_t src_step, int src_rows, int src_cols,
                                          float *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                                          const double M[9], int border_type, const double border_value[4]);
+// Any depth and channel count. border_pixel holds pixel_size bytes in the source type.
+void warpPerspectiveNearestInvoker_generic(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
+                                           uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                           const double M[9], int border_type, const uint8_t *border_pixel, size_t pixel_size);
 void remapNearestInvoker_8UC1(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
                               uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
                               int border_type, const double border_value[4],
@@ -8773,6 +8780,102 @@ ImgWarpFunc getBicubicWarpFunc_(int type)
         return bicubicWarpWrap<double, bicubic64fC4>;
     }
     return (ImgWarpFunc)nullptr;
+}
+
+// PIXEL_SIZE == 0 means the size is only known at run time.
+template<size_t PIXEL_SIZE>
+static void warpPerspectiveNearestGeneric_(const uint8_t *src, size_t srcstep, int srcrows, int srccols,
+                                           uint8_t *dst, size_t dststep, int dstrows, int dstcols,
+                                           const double dM[9], int border_type, const uint8_t *border_pixel, size_t pixel_size) {
+    const size_t esz = PIXEL_SIZE ? PIXEL_SIZE : pixel_size;
+    auto worker = [&](const Range &r) {
+        CV_INSTRUMENT_REGION();
+
+        float M[9];
+        for (int i = 0; i < 9; i++) {
+            M[i] = static_cast<float>(dM[i]);
+        }
+        int border_type_x = border_type != BORDER_CONSTANT &&
+                            border_type != BORDER_TRANSPARENT &&
+                            srccols <= 1 ? BORDER_REPLICATE : border_type;
+        int border_type_y = border_type != BORDER_CONSTANT &&
+                            border_type != BORDER_TRANSPARENT &&
+                            srcrows <= 1 ? BORDER_REPLICATE : border_type;
+        auto copy_pixel = [&](uint8_t *dstptr, int ix, int iy) {
+            const uint8_t *from;
+            if ((((unsigned)ix < (unsigned)srccols) & ((unsigned)iy < (unsigned)srcrows)) != 0) {
+                from = src + iy*srcstep + ix*esz;
+            } else if (border_type == BORDER_CONSTANT) {
+                from = border_pixel;
+            } else if (border_type == BORDER_TRANSPARENT) {
+                return;
+            } else {
+                from = src + borderInterpolate_fast(iy, srcrows, border_type_y)*srcstep
+                           + borderInterpolate_fast(ix, srccols, border_type_x)*esz;
+            }
+            memcpy(dstptr, from, esz);
+        };
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+        constexpr int max_vlanes_32{VTraits<v_float32>::max_nlanes};
+        int vlanes_32 = VTraits<v_float32>::vlanes();
+        int uf = vlanes_32 * 2;
+
+        std::array<float, max_vlanes_32> start_indices;
+        std::iota(start_indices.data(), start_indices.data() + max_vlanes_32, 0.f);
+
+        v_float32 delta = vx_setall_f32(static_cast<float>(uf));
+        int32_t src_ix[max_vlanes_32*2],
+                src_iy[max_vlanes_32*2];
+#endif
+
+        for (int y = r.start; y < r.end; y++) {
+            uint8_t* dstptr = dst + y*dststep;
+            int x = 0;
+
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+            CV_WARPPERSPECTIVE_VECTOR_COMPUTE_MAPPED_COORD1();
+            for (; x <= dstcols - uf; x += uf) {
+                CV_WARPPERSPECTIVE_VECTOR_COMPUTE_SRC_COORD();
+                CV_WARP_VECTOR_NEAREST_COMPUTE_COORD();
+                vx_store(src_ix, src_ix0);
+                vx_store(src_ix + vlanes_32, src_ix1);
+                vx_store(src_iy, src_iy0);
+                vx_store(src_iy + vlanes_32, src_iy1);
+                for (int i = 0; i < uf; i++) {
+                    copy_pixel(dstptr + (x + i)*esz, src_ix[i], src_iy[i]);
+                }
+            }
+#endif // (CV_SIMD || CV_SIMD_SCALABLE)
+
+            for (; x < dstcols; x++) {
+                float w = x*M[6] + y*M[7] + M[8];
+                float sx = (x*M[0] + y*M[1] + M[2]) / w;
+                float sy = (x*M[3] + y*M[4] + M[5]) / w;
+                CV_WARP_SCALAR_NEAREST_COMPUTE_COORD();
+                copy_pixel(dstptr + x*esz, ix, iy);
+            }
+        }
+    };
+    parallel_for_(Range(0, dstrows), worker);
+}
+
+void warpPerspectiveNearestInvoker_generic(const uint8_t *src_data, size_t src_step, int src_rows, int src_cols,
+                                           uint8_t *dst_data, size_t dst_step, int dst_rows, int dst_cols,
+                                           const double M[9], int border_type, const uint8_t *border_pixel, size_t pixel_size) {
+    auto func = warpPerspectiveNearestGeneric_<0>;
+    switch (pixel_size) {
+        case 1: func = warpPerspectiveNearestGeneric_<1>; break;
+        case 2: func = warpPerspectiveNearestGeneric_<2>; break;
+        case 3: func = warpPerspectiveNearestGeneric_<3>; break;
+        case 4: func = warpPerspectiveNearestGeneric_<4>; break;
+        case 6: func = warpPerspectiveNearestGeneric_<6>; break;
+        case 8: func = warpPerspectiveNearestGeneric_<8>; break;
+        case 12: func = warpPerspectiveNearestGeneric_<12>; break;
+        case 16: func = warpPerspectiveNearestGeneric_<16>; break;
+        // no default
+    }
+    func(src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, M, border_type, border_pixel, pixel_size);
 }
 
 #endif // CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
