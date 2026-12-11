@@ -556,7 +556,9 @@ TEST(Imgproc_Threshold, accuracy)
     const int threshTypes[] = {
         THRESH_BINARY,
         THRESH_BINARY_INV,
-        THRESH_TRUNC
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
     };
     checkThresholdAccuracyTypes(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
 }
