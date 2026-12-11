@@ -790,6 +790,12 @@ CV__DNN_INLINE_NS_BEGIN
          * | DNN_TARGET_CUDA        |                    |                              |                 + |
          * | DNN_TARGET_CUDA_FP16   |                    |                              |                 + |
          * | DNN_TARGET_HDDL        |                    |                            + |                   |
+         *
+         * A network read with ENGINE_ORT runs on the CUDA execution provider of ONNX Runtime with
+         * DNN_TARGET_CUDA or DNN_TARGET_CUDA_FP16. On Apple platforms it runs on the CoreML execution
+         * provider with DNN_TARGET_OPENCL (the GPU), DNN_TARGET_OPENCL_FP16 (the GPU, accumulating
+         * in fp16) or DNN_TARGET_NPU (the Neural Engine). Nodes the provider cannot run, and the other
+         * targets, run on the CPU.
          */
         CV_WRAP void setPreferableTarget(int targetId);
 

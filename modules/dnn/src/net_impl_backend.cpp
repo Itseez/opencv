@@ -27,6 +27,19 @@ CV__DNN_INLINE_NS_BEGIN
 
 #ifdef HAVE_ONNXRUNTIME
 
+// Targets that the ONNX Runtime engine runs on an execution provider; the others run on its CPU one.
+static bool isOrtTargetSupported(int target)
+{
+    if (IS_DNN_CUDA_TARGET(target))
+        return true;
+#ifdef __APPLE__
+    // CoreML execution provider: the GPU for the OpenCL targets, the Neural Engine for NPU.
+    if (IS_DNN_OPENCL_TARGET(target) || target == DNN_TARGET_NPU)
+        return true;
+#endif
+    return false;
+}
+
 OrtPathString toOrtPath(const std::string& utf8Path)
 {
 #ifdef _WIN32
@@ -95,7 +108,7 @@ void Net::Impl::finalizeOrt()
         return;
     CV_Assert(!modelFileName.empty());
 
-    int target = IS_DNN_CUDA_TARGET(preferableTarget) ? preferableTarget : DNN_TARGET_CPU;
+    int target = isOrtTargetSupported(preferableTarget) ? preferableTarget : DNN_TARGET_CPU;
     ort_session.reset();
     ort_names_cache.reset();
 
@@ -115,6 +128,24 @@ void Net::Impl::finalizeOrt()
             opts = Ort::SessionOptions();
         }
     }
+#ifdef __APPLE__
+    else if (target != DNN_TARGET_CPU)
+    {
+        // Nodes that CoreML cannot run stay on the CPU execution provider.
+        std::unordered_map<std::string, std::string> coreml;
+        coreml["ModelFormat"] = "MLProgram";
+        coreml["MLComputeUnits"] = target == DNN_TARGET_NPU ? "CPUAndNeuralEngine" : "CPUAndGPU";
+        if (target == DNN_TARGET_OPENCL_FP16)
+            coreml["AllowLowPrecisionAccumulationOnGPU"] = "1";
+        try { opts.AppendExecutionProvider("CoreML", coreml); }
+        catch (const std::exception& e)
+        {
+            CV_LOG_WARNING(NULL, "DNN/ONNX/ORT: CoreML EP unavailable (" << e.what() << "), using CPU");
+            target = DNN_TARGET_CPU;
+            opts = Ort::SessionOptions();
+        }
+    }
+#endif
 
     // If the user set DNN_PROFILE_*, turn on ORT's session profiler. The JSON
     // file is parsed lazily by collectOrtProfileData() inside getPerfProfile()/printPerfProfile().
@@ -363,7 +394,7 @@ void Net::Impl::setPreferableTarget(int targetId)
 #ifdef HAVE_ONNXRUNTIME
     if (useOrtEngine && mainGraph && modelFormat == DNN_MODEL_ONNX && !modelFileName.empty())
     {
-        int resolved = IS_DNN_CUDA_TARGET(targetId) ? targetId : DNN_TARGET_CPU;
+        int resolved = isOrtTargetSupported(targetId) ? targetId : DNN_TARGET_CPU;
         if (preferableTarget != resolved)
         {
             preferableTarget = resolved;
