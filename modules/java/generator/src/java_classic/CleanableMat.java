@@ -29,7 +29,10 @@ public abstract class CleanableMat {
         }
     }
 
-    protected static void reachabilityFence(Object ref) {
+    public static void reachabilityFence(Object ref) {
+        if (ref == null) {
+            return;
+        }
         if (REACHABILITY_FENCE_METHOD != null) {
             try {
                 REACHABILITY_FENCE_METHOD.invoke(null, ref);

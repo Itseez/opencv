@@ -18,7 +18,7 @@ public abstract class CleanableMat {
         cleaner.register(this, () -> n_delete(nativeObjCopy));
     }
 
-    protected static void reachabilityFence(Object ref) {
+    public static void reachabilityFence(Object ref) {
         Reference.reachabilityFence(ref);
     }
 
