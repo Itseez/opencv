@@ -429,6 +429,41 @@ OCL_TEST_P(GaussianBlur_multicols, Mat)
     }
 }
 
+PARAM_TEST_CASE(GaussianBlur1DSubmatrix, BorderType, bool)
+{
+    int borderType;
+    bool isolated;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        borderType = GET_PARAM(0);
+        isolated = GET_PARAM(1);
+    }
+};
+
+OCL_TEST_P(GaussianBlur1DSubmatrix, Mat)
+{
+    const int btype = isolated ? (borderType | BORDER_ISOLATED) : borderType;
+    Mat parent(16, 16, CV_8UC1);
+    randu(parent, 0, 256);
+    UMat uparent = parent.getUMat(ACCESS_READ);
+
+    const Rect rois[] = { Rect(2, 5, 12, 1), Rect(5, 2, 1, 12) };
+    for (const Rect& roi : rois)
+    {
+        Mat src = parent(roi);
+        UMat usrc(uparent, roi);
+        Mat cpuDst, oclDst;
+        UMat udst;
+
+        OCL_OFF(cv::GaussianBlur(src, cpuDst, Size(5, 5), 1.5, 1.5, btype));
+        OCL_ON(cv::GaussianBlur(usrc, udst, Size(5, 5), 1.5, 1.5, btype));
+
+        udst.copyTo(oclDst);
+        EXPECT_MAT_NEAR(cpuDst, oclDst, 1.0);
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
 
@@ -725,6 +760,10 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur_multicols, Combine(
                             Values(0.0), // not used
                             Bool(),
                             Values(1))); // not used
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, GaussianBlur1DSubmatrix, Combine(
+                            FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED,
+                            Bool()));
 
 OCL_INSTANTIATE_TEST_CASE_P(Filter, Erode, Combine(
                             Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_32FC1, CV_32FC3, CV_32FC4, CV_64FC1, CV_64FC4),
