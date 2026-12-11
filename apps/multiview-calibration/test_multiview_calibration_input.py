@@ -25,6 +25,7 @@ class MultiviewCalibrationInputTest(NewOpenCVTests):
 
             self.assertEqual(str(error.exception), "Cannot open calibration results file: " + str(missing))
 
+    @unittest.skipUnless(hasattr(cv, "CALIB_MODEL_PINHOLE"), "OpenCV calib module unavailable")
     def test_calibrate_reports_missing_intrinsics(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             missing = Path(temp_dir) / "missing-intrinsics.yml"
