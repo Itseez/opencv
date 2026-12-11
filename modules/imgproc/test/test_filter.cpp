@@ -1707,7 +1707,7 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
 }
 
 static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
-                              Point anchor, int baseBorder, bool isolated)
+                              Point anchor, int baseBorder, bool isolated, bool sqr = false)
 {
     const int cn = parent.channels();
     if (anchor.x < 0)
@@ -1718,20 +1718,6 @@ static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
     const Size wsz = isolated ? roi.size() : parent.size();
     const Point ofs = isolated ? Point(0, 0) : roi.tl();
     const Mat src = isolated ? parent(roi) : parent;
-
-    if (baseBorder != BORDER_CONSTANT)
-    {
-        if (wsz.height == 1)
-        {
-            ksize.height = 1;
-            anchor.y = 0;
-        }
-        if (wsz.width == 1)
-        {
-            ksize.width = 1;
-            anchor.x = 0;
-        }
-    }
 
     Mat src64;
     src.convertTo(src64, CV_64F);
@@ -1753,7 +1739,10 @@ static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
             {
                 const int px = borderInterpolate(ofs.x + x - anchor.x + j, wsz.width, baseBorder);
                 if (px >= 0)
-                    sum += row[px * cn + c];
+                {
+                    const double v = row[px * cn + c];
+                    sum += sqr ? (v * v) : v;
+                }
             }
         }
         expected.ptr<double>(y)[x * cn + c] = sum * scale;
@@ -1774,7 +1763,8 @@ TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
     const Point anchors[] = { Point(-1, -1), Point(2, 2) };
 
     Mat parent(32, 32, type);
-    RNG(42).fill(parent, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
+    RNG& rng = theRNG();
+    rng.fill(parent, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
 
     const Rect rois[] = {
         Rect(4, 5, 16, 1), // 1-row ROI: BORDER_CONSTANT|BORDER_ISOLATED must not clamp ksize.height
@@ -1792,6 +1782,34 @@ TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
         dst.convertTo(dst64, CV_64F);
         Mat expected = calcBoxFilter1DRef(parent, roi, ksize, anchor, baseBorder, isolated);
         EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
+
+        Mat sqrDst, sqrDst64;
+        ASSERT_NO_THROW(sqrBoxFilter(parent(roi), sqrDst, CV_64F, ksize, anchor, true, border));
+        sqrDst.convertTo(sqrDst64, CV_64F);
+        Mat expectedSqr = calcBoxFilter1DRef(parent, roi, ksize, anchor, baseBorder, isolated, true);
+        EXPECT_LE(cvtest::norm(expectedSqr, sqrDst64, NORM_INF), 1e-3);
+    }
+
+    const Size standaloneSizes[] = { Size(16, 1), Size(1, 16) };
+    for (const Point& anchor : anchors)
+    for (const Size& sz : standaloneSizes)
+    {
+        SCOPED_TRACE(testing::Message() << "standalone=" << sz << " anchor=" << anchor << " isolated=" << isolated);
+        Mat src(sz, type);
+        rng.fill(src, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
+        const Rect fullRect(Point(0, 0), sz);
+
+        Mat dst, dst64;
+        ASSERT_NO_THROW(boxFilter(src, dst, -1, ksize, anchor, true, border));
+        dst.convertTo(dst64, CV_64F);
+        Mat expected = calcBoxFilter1DRef(src, fullRect, ksize, anchor, baseBorder, isolated);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
+
+        Mat sqrDst, sqrDst64;
+        ASSERT_NO_THROW(sqrBoxFilter(src, sqrDst, CV_64F, ksize, anchor, true, border));
+        sqrDst.convertTo(sqrDst64, CV_64F);
+        Mat expectedSqr = calcBoxFilter1DRef(src, fullRect, ksize, anchor, baseBorder, isolated, true);
+        EXPECT_LE(cvtest::norm(expectedSqr, sqrDst64, NORM_INF), 1e-3);
     }
 }
 
