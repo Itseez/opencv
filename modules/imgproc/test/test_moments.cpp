@@ -440,4 +440,127 @@ protected:
 
 TEST(Imgproc_ContourMoment, small) { CV_SmallContourMomentTest test; test.safe_run(); }
 
+class ScopedThreadsGuard
+{
+public:
+    ScopedThreadsGuard() : old_threads(getNumThreads()) {}
+    ~ScopedThreadsGuard() { setNumThreads(old_threads); }
+    void set(int n) { setNumThreads(n); }
+private:
+    int old_threads;
+};
+
+class ScopedIppGuard
+{
+public:
+    ScopedIppGuard() : old_use_ipp(cv::ipp::useIPP()) {}
+    ~ScopedIppGuard() { cv::ipp::setUseIPP(old_use_ipp); }
+    void set(bool on) { cv::ipp::setUseIPP(on); }
+private:
+    bool old_use_ipp;
+};
+
+typedef testing::TestWithParam<tuple<int, bool> > Imgproc_Moments_ThreadInvariance;
+
+TEST_P(Imgproc_Moments_ThreadInvariance, bitexact_1080p)
+{
+    const int depth = get<0>(GetParam());
+    const bool binary = get<1>(GetParam());
+
+#ifdef __riscv
+    // The RVV HAL computes moments for these depths itself and merges tile rows in thread order.
+    if (depth != CV_8U)
+        throw SkipTestException("moments() is handled by the RVV HAL for this depth");
+#endif
+
+    Mat img(1080, 1920, depth);
+    {
+        double lo = -1, hi = 1;
+        if (depth == CV_8U)       { lo = 0;     hi = 256;  }
+        else if (depth == CV_16U) { lo = 0;     hi = 1000; }
+        else if (depth == CV_16S) { lo = -1000; hi = 1000; }
+        setRNGSeed(123);
+        randu(img, lo, hi);
+
+        Mat r(img.size(), CV_8U);
+        randu(r, 0, 256);
+        img.setTo(0, r < 128);
+    }
+
+    ScopedIppGuard ippGuard;
+    ippGuard.set(false);
+
+    ScopedThreadsGuard threadsGuard;
+    const int threads = std::max(2, getNumThreads());
+
+    threadsGuard.set(1);
+    const Moments single = moments(img, binary);
+    ASSERT_NE(single.m00, 0.0);
+
+    struct Field { const char* name; double Moments::* ptr; };
+#define MOMENTS_FIELD(f) { #f, &Moments::f }
+    static const Field fields[] = {
+        MOMENTS_FIELD(m00), MOMENTS_FIELD(m10), MOMENTS_FIELD(m01),
+        MOMENTS_FIELD(m20), MOMENTS_FIELD(m11), MOMENTS_FIELD(m02),
+        MOMENTS_FIELD(m30), MOMENTS_FIELD(m21), MOMENTS_FIELD(m12), MOMENTS_FIELD(m03),
+        MOMENTS_FIELD(mu20), MOMENTS_FIELD(mu11), MOMENTS_FIELD(mu02),
+        MOMENTS_FIELD(mu30), MOMENTS_FIELD(mu21), MOMENTS_FIELD(mu12), MOMENTS_FIELD(mu03),
+        MOMENTS_FIELD(nu20), MOMENTS_FIELD(nu11), MOMENTS_FIELD(nu02),
+        MOMENTS_FIELD(nu30), MOMENTS_FIELD(nu21), MOMENTS_FIELD(nu12), MOMENTS_FIELD(nu03)
+    };
+#undef MOMENTS_FIELD
+
+    Moments ref;
+    {
+        const int TILE = 32;
+        for (int y = 0; y < img.rows; y += TILE)
+        {
+            for (int x = 0; x < img.cols; x += TILE)
+            {
+                const Rect r(x, y, std::min(TILE, img.cols - x), std::min(TILE, img.rows - y));
+                const Moments t = moments(img(r), binary);
+                const double mom[10] = { t.m00, t.m10, t.m01, t.m20, t.m11, t.m02, t.m30, t.m21, t.m12, t.m03 };
+                const double xm = x * mom[0], ym = y * mom[0];
+                ref.m00 += mom[0];
+                ref.m10 += mom[1] + xm;
+                ref.m01 += mom[2] + ym;
+                ref.m20 += mom[3] + x * (mom[1] * 2 + xm);
+                ref.m11 += mom[4] + x * (mom[2] + ym) + y * mom[1];
+                ref.m02 += mom[5] + y * (mom[2] * 2 + ym);
+                ref.m30 += mom[6] + x * (3. * mom[3] + x * (3. * mom[1] + xm));
+                ref.m21 += mom[7] + x * (2 * (mom[4] + y * mom[1]) + x * (mom[2] + ym)) + y * mom[3];
+                ref.m12 += mom[8] + y * (2 * (mom[4] + x * mom[2]) + y * (mom[1] + xm)) + x * mom[5];
+                ref.m03 += mom[9] + y * (3. * mom[5] + y * (3. * mom[2] + ym));
+            }
+        }
+    }
+
+    for (int k = 0; k < 10; k++)
+    {
+        const Field& f = fields[k];
+        const double a = ref.*(f.ptr), b = single.*(f.ptr);
+        EXPECT_EQ(0, memcmp(&a, &b, sizeof(double)))
+            << f.name << ": serial tile reference = " << cv::format("%.17g", a)
+            << ", 1 thread = " << cv::format("%.17g", b);
+    }
+
+    threadsGuard.set(threads);
+    for (int iter = 0; iter < 3; iter++)
+    {
+        const Moments multi = moments(img, binary);
+        for (const Field& f : fields)
+        {
+            const double a = single.*(f.ptr), b = multi.*(f.ptr);
+            EXPECT_EQ(0, memcmp(&a, &b, sizeof(double)))
+                << f.name << ": 1 thread = " << cv::format("%.17g", a) << ", "
+                << threads << " threads = " << cv::format("%.17g", b) << " (iteration " << iter << ")";
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Moments_ThreadInvariance,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_16S, CV_32F, CV_64F),
+        testing::Bool()));
+
 }} // namespace
