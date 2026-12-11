@@ -153,7 +153,7 @@ __kernel void knn_kernel(__global const uchar* frame, int frame_step, int frame_
                     float denominator = dot(c_mean, c_mean);
 
                     if (denominator == 0)
-                        break;
+                        continue;
 
                     if (numerator <= denominator && numerator >= c_tau * denominator)
                     {

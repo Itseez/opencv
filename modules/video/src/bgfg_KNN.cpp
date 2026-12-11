@@ -482,7 +482,7 @@ static inline int
 
                 // no division by zero allowed
                 if( denominator == 0 )
-                    return 0;
+                    continue;
 
                 // if tau < a < 1 then also check the color distortion
                 if( numerator <= denominator && numerator >= tau*denominator )
@@ -529,8 +529,9 @@ public:
                float _fTau,
                bool _bShadowDetection,
                uchar _nShadowDetection,
-               const Mat& _knownForegroundMask)
-            :  knownForegroundMask(_knownForegroundMask)
+               const Mat& _knownForegroundMask,
+               bool _updateModel)
+            :  knownForegroundMask(_knownForegroundMask), m_updateModel(_updateModel)
     {
         src = &_src;
         dst = &_dst;
@@ -578,19 +579,22 @@ public:
                 int result= _cvCheckPixelBackgroundNP(data, nchannels,
                         m_nN, m_aModel, m_fTb,m_nkNN, m_fTau,m_bShadowDetection,include);
 
-                _cvUpdatePixelBackgroundNP(x,data,nchannels,
-                        m_nN, m_aModel,
-                        m_nNextLongUpdate,
-                        m_nNextMidUpdate,
-                        m_nNextShortUpdate,
-                        m_aModelIndexLong,
-                        m_aModelIndexMid,
-                        m_aModelIndexShort,
-                        m_nLongCounter,
-                        m_nMidCounter,
-                        m_nShortCounter,
-                        include
-                        );
+                if (m_updateModel)
+                {
+                    _cvUpdatePixelBackgroundNP(x,data,nchannels,
+                            m_nN, m_aModel,
+                            m_nNextLongUpdate,
+                            m_nNextMidUpdate,
+                            m_nNextShortUpdate,
+                            m_aModelIndexLong,
+                            m_aModelIndexMid,
+                            m_aModelIndexShort,
+                            m_nLongCounter,
+                            m_nMidCounter,
+                            m_nShortCounter,
+                            include
+                            );
+                }
                 // Check that foreground mask exists
                 if (!knownForegroundMask.empty()) {
                     // If input mask states pixel is foreground
@@ -642,7 +646,37 @@ public:
     bool m_bShadowDetection;
     uchar m_nShadowDetection;
     const Mat& knownForegroundMask;
+    bool m_updateModel;
 };
+
+static bool computeUpdateRates(double learningRate, int nN, int& nShortUpdate, int& nMidUpdate, int& nLongUpdate)
+{
+    if (learningRate <= 0.0)
+        return false;
+
+    const double log1mAlpha = std::log(1.0 - learningRate);
+    if (!(log1mAlpha < 0.0))
+        return false;
+
+    auto clampK = [](double k) -> int {
+        return k >= (double)(INT_MAX - 2) ? INT_MAX - 2 : (int)k;
+    };
+
+    //approximate exponential learning curve
+    const double dShort = std::trunc(std::log(0.7) / log1mAlpha) + 1.0;
+    const double dMid = std::max(0.0, std::trunc(std::log(0.4) / log1mAlpha) - dShort) + 1.0;
+    const double dLong = std::max(0.0, std::trunc(std::log(0.1) / log1mAlpha) - dShort - dMid) + 1.0;
+
+    const int Kshort = clampK(dShort);
+    const int Kmid = clampK(dMid);
+    const int Klong = clampK(dLong);
+
+    //refresh rates
+    nShortUpdate = (Kshort / nN) + 1;
+    nMidUpdate = (Kmid / nN) + 1;
+    nLongUpdate = (Klong / nN) + 1;
+    return true;
+}
 
 #ifdef HAVE_OPENCL
 bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgmask, double learningRate)
@@ -661,18 +695,8 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
 
     UMat frame = _image.getUMat();
 
-    //recalculate update rates - in case alpha is changed
-    // calculate update parameters (using alpha)
-    int Kshort,Kmid,Klong;
-    //approximate exponential learning curve
-    Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-    Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-    Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
-
-    //refresh rates
-    int nShortUpdate = (Kshort/nN)+1;
-    int nMidUpdate = (Kmid/nN)+1;
-    int nLongUpdate = (Klong/nN)+1;
+    int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
+    const bool updateModel = computeUpdateRates(learningRate, nN, nShortUpdate, nMidUpdate, nLongUpdate);
 
     int idxArg = 0;
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::ReadOnly(frame));
@@ -686,9 +710,18 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::PtrReadWrite(u_sample));
     idxArg = kernel_apply.set(idxArg, ocl::KernelArg::WriteOnlyNoSize(fgmask));
 
-    idxArg = kernel_apply.set(idxArg, nLongCounter);
-    idxArg = kernel_apply.set(idxArg, nMidCounter);
-    idxArg = kernel_apply.set(idxArg, nShortCounter);
+    if (!updateModel)
+    {
+        idxArg = kernel_apply.set(idxArg, -1);
+        idxArg = kernel_apply.set(idxArg, -1);
+        idxArg = kernel_apply.set(idxArg, -1);
+    }else
+    {
+        idxArg = kernel_apply.set(idxArg, nLongCounter);
+        idxArg = kernel_apply.set(idxArg, nMidCounter);
+        idxArg = kernel_apply.set(idxArg, nShortCounter);
+    }
+
     idxArg = kernel_apply.set(idxArg, fTb);
     idxArg = kernel_apply.set(idxArg, nkNN);
     idxArg = kernel_apply.set(idxArg, fTau);
@@ -699,23 +732,26 @@ bool BackgroundSubtractorKNNImpl::ocl_apply(InputArray _image, OutputArray _fgma
     if(!kernel_apply.run(2, globalsize, NULL, true))
         return false;
 
-    nShortCounter++;//0,1,...,nShortUpdate-1
-    nMidCounter++;
-    nLongCounter++;
-    if (nShortCounter >= nShortUpdate)
+    if (updateModel)
     {
-        nShortCounter = 0;
-        randu(u_nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
-    }
-    if (nMidCounter >= nMidUpdate)
-    {
-        nMidCounter = 0;
-        randu(u_nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
-    }
-    if (nLongCounter >= nLongUpdate)
-    {
-        nLongCounter = 0;
-        randu(u_nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        nShortCounter++;//0,1,...,nShortUpdate-1
+        nMidCounter++;
+        nLongCounter++;
+        if (nShortCounter >= nShortUpdate)
+        {
+            nShortCounter = 0;
+            randu(u_nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
+        }
+        if (nMidCounter >= nMidUpdate)
+        {
+            nMidCounter = 0;
+            randu(u_nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
+        }
+        if (nLongCounter >= nLongUpdate)
+        {
+            nLongCounter = 0;
+            randu(u_nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        }
     }
     return true;
 }
@@ -790,18 +826,8 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
     learningRate = learningRate >= 0 && nframes > 1 ? learningRate : 1./std::min( 2*nframes, history );
     CV_Assert(learningRate >= 0);
 
-    //recalculate update rates - in case alpha is changed
-    // calculate update parameters (using alpha)
-    int Kshort,Kmid,Klong;
-    //approximate exponential learning curve
-    Kshort=(int)(std::log(0.7)/std::log(1-learningRate))+1;//Kshort
-    Kmid=(int)(std::log(0.4)/std::log(1-learningRate))-Kshort+1;//Kmid
-    Klong=(int)(std::log(0.1)/std::log(1-learningRate))-Kshort-Kmid+1;//Klong
-
-    //refresh rates
-    int nShortUpdate = (Kshort/nN)+1;
-    int nMidUpdate = (Kmid/nN)+1;
-    int nLongUpdate = (Klong/nN)+1;
+    int nShortUpdate = 0, nMidUpdate = 0, nLongUpdate = 0;
+    const bool updateModel = computeUpdateRates(learningRate, nN, nShortUpdate, nMidUpdate, nLongUpdate);
 
     parallel_for_(Range(0, image.rows),
                   KNNInvoker(image, fgmask,
@@ -821,26 +847,30 @@ void BackgroundSubtractorKNNImpl::apply(InputArray _image, InputArray _knownFore
                              fTau,
                              bShadowDetection,
                              nShadowDetection,
-                             knownForegroundMask),
+                             knownForegroundMask,
+                             updateModel),
                              image.total()/(double)(1 << 16));
 
-    nShortCounter++;//0,1,...,nShortUpdate-1
-    nMidCounter++;
-    nLongCounter++;
-    if (nShortCounter >= nShortUpdate)
+    if (updateModel)
     {
-        nShortCounter = 0;
-        randu(nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
-    }
-    if (nMidCounter >= nMidUpdate)
-    {
-        nMidCounter = 0;
-        randu(nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
-    }
-    if (nLongCounter >= nLongUpdate)
-    {
-        nLongCounter = 0;
-        randu(nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        nShortCounter++;//0,1,...,nShortUpdate-1
+        nMidCounter++;
+        nLongCounter++;
+        if (nShortCounter >= nShortUpdate)
+        {
+            nShortCounter = 0;
+            randu(nNextShortUpdate, Scalar::all(0),  Scalar::all(nShortUpdate));
+        }
+        if (nMidCounter >= nMidUpdate)
+        {
+            nMidCounter = 0;
+            randu(nNextMidUpdate, Scalar::all(0),  Scalar::all(nMidUpdate));
+        }
+        if (nLongCounter >= nLongUpdate)
+        {
+            nLongCounter = 0;
+            randu(nNextLongUpdate, Scalar::all(0),  Scalar::all(nLongUpdate));
+        }
     }
 }
 
@@ -858,7 +888,8 @@ void BackgroundSubtractorKNNImpl::getBackgroundImage(OutputArray backgroundImage
 #endif
 
     int nchannels = CV_MAT_CN(frameType);
-    //CV_Assert( nchannels == 3 );
+    if (nchannels != 1 && nchannels != 3)
+        CV_Error(Error::StsUnsupportedFormat, "");
     Mat meanBackground(frameSize, CV_8UC3, Scalar::all(0));
 
     int ndata=nchannels+1;
@@ -874,7 +905,9 @@ void BackgroundSubtractorKNNImpl::getBackgroundImage(OutputArray backgroundImage
                 const uchar* mean_m = &pbgmodel[n*ndata];
                 if (mean_m[nchannels])
                 {
-                    meanBackground.at<Vec3b>(row, col) = Vec3b(mean_m);
+                    Vec3b& dst_px = meanBackground.at<Vec3b>(row, col);
+                    for (int c = 0; c < nchannels; c++)
+                        dst_px[c] = mean_m[c];
                     break;
                 }
             }
