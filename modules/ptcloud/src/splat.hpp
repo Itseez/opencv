@@ -125,7 +125,8 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
 
     const int maxThreads = std::min(std::max(1, getNumThreads()), 32);
     const int numStripes = std::max(1, std::min(maxThreads, n / 32768));
-    const int stripeSize = (n + numStripes - 1) / numStripes;
+    const int64_t n64 = static_cast<int64_t>(n);
+    const int64_t stripeSize = (n64 + numStripes - 1) / numStripes;
 
     std::vector<uint32_t> keys(n);
     std::vector<uint32_t> hists(static_cast<size_t>(numStripes) * kHistStride, 0u);
@@ -136,10 +137,12 @@ inline void sortByDepth(const Mat& pos, const Vec4f& depth_col, std::vector<int>
         {
             for (int s = range.start; s < range.end; s++)
             {
-                const int begin = s * stripeSize;
-                if (begin >= n)
+                const int64_t begin64 = static_cast<int64_t>(s) * stripeSize;
+                if (begin64 >= n64)
                     continue;
-                body(s, begin, std::min(n, begin + stripeSize));
+                const int begin = static_cast<int>(begin64);
+                const int end = static_cast<int>(std::min(n64, begin64 + stripeSize));
+                body(s, begin, end);
             }
         });
     };
