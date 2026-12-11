@@ -98,6 +98,28 @@ class Imgproc_Tests(NewOpenCVTests):
             for c in range(3):
                 np.testing.assert_array_equal(out[n, c], cv.resize(batch[n, c], params))
 
+    def test_resize_volume(self):
+        # A 3-tuple (width, height, depth) resizes a (D, H, W[, C]) volume.
+        for shape in ((4, 6, 8), (4, 6, 8, 1), (4, 6, 8, 3), (4, 6, 8, 200)):
+            volume = np.random.randint(0, 256, size=shape, dtype=np.uint8)
+            self.assertEqual(cv.resize(volume, (12, 9, 5)).shape, (5, 9, 12) + shape[3:])
+
+        volume = np.random.rand(4, 6, 8, 3).astype(np.float32)
+        params = cv.ResizeParams((12, 9))
+        params.dsizeZ = 5
+        params.channelsLast = True
+        np.testing.assert_array_equal(cv.resize(volume, (12, 9, 5)), cv.resize(volume, params))
+        np.testing.assert_array_equal(cv.resize(volume, dsize=(12, 9, 5), interpolation=cv.INTER_NEAREST),
+                                      cv.resize(volume, (12, 9, 5), interpolation=cv.INTER_NEAREST))
+
+        # An unchanged depth is the 2D resize of every slice.
+        out = cv.resize(volume, (12, 9, 4))
+        for z in range(4):
+            np.testing.assert_array_equal(out[z], cv.resize(volume[z], (12, 9)))
+
+        # A 2-tuple is still the 2D resize.
+        self.assertEqual(cv.resize(volume[0], (12, 9)).shape, (9, 12, 3))
+
     def test_initWideAngleProjMap(self):
         camera_matrix = np.array([[400.0, 0.0, 320.0],
                                   [0.0, 400.0, 240.0],
