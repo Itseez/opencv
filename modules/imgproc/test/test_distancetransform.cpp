@@ -509,7 +509,7 @@ TEST(Imgproc_DistanceTransform, precise)
 TEST(Imgproc_DistanceTransform, output_8u)
 {
     const Mat src = makeTwoComponentSrc();
-    Mat ref, expected_8u, dist_8u;
+    Mat ref(src.size(), CV_32FC1), expected_8u, dist_8u;
     refDistTransform(src, ref, DIST_L1, DIST_MASK_3);
     ref.convertTo(expected_8u, CV_8U);
 
