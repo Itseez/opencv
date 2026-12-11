@@ -348,24 +348,32 @@ void boxFilter(InputArray _src, OutputArray _dst, int ddepth,
         ddepth = sdepth;
     _dst.create( src.size(), CV_MAKETYPE(ddepth, cn) );
     Mat dst = _dst.getMat();
-    if( borderType != BORDER_CONSTANT && normalize && (borderType & BORDER_ISOLATED) != 0 )
-    {
-        if( src.rows == 1 )
-            ksize.height = 1;
-        if( src.cols == 1 )
-            ksize.width = 1;
-    }
-
     Point ofs;
     Size wsz(src.cols, src.rows);
     if(!(borderType&BORDER_ISOLATED))
         src.locateROI( wsz, ofs );
 
+    borderType = (borderType&~BORDER_ISOLATED);
+
+    if( borderType != BORDER_CONSTANT && normalize )
+    {
+        if( wsz.height == 1 || wsz.width == 1 )
+            anchor = normalizeAnchor(anchor, ksize);
+        if( wsz.height == 1 )
+        {
+            ksize.height = 1;
+            anchor.y = 0;
+        }
+        if( wsz.width == 1 )
+        {
+            ksize.width = 1;
+            anchor.x = 0;
+        }
+    }
+
     CALL_HAL(boxFilter, cv_hal_boxFilter, src.ptr(), src.step, dst.ptr(), dst.step, src.cols, src.rows, sdepth, ddepth, cn,
              ofs.x, ofs.y, wsz.width - src.cols - ofs.x, wsz.height - src.rows - ofs.y, ksize.width, ksize.height,
-             anchor.x, anchor.y, normalize, borderType&~BORDER_ISOLATED);
-
-    borderType = (borderType&~BORDER_ISOLATED);
+             anchor.x, anchor.y, normalize, borderType);
 
     if(sdepth >= CV_32F && src.type() == dst.type() && (ksize.height <= 5 && ksize.width <= 5))
     {
