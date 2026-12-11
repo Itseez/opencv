@@ -255,6 +255,9 @@ OCV_OPTION(WITH_VULKAN "Include Vulkan support" OFF
 OCV_OPTION(WITH_OPENVINO "Include Intel OpenVINO toolkit support" (WITH_INF_ENGINE)
   VISIBLE_IF TRUE
   VERIFY TARGET ocv.3rdparty.openvino)
+OCV_OPTION(DOWNLOAD_OPENVINO "Download OpenVINO prebuilt binaries" OFF
+  VISIBLE_IF WITH_OPENVINO)
+set(OPENVINO_DOWNLOAD_VERSION "2026.5.0.23836.73088206582" CACHE STRING "OpenVINO version to download (prebuilt binaries), the full build number of the package")
 OCV_OPTION(WITH_WEBNN "Include WebNN support" OFF
   VISIBLE_IF TRUE
   VERIFY HAVE_WEBNN)
