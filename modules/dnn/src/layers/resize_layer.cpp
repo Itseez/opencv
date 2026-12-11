@@ -46,6 +46,9 @@ public:
 
         alignCorners = params.get<bool>("align_corners", false);
         halfPixelCenters = params.get<bool>("half_pixel_centers", false);
+        // ONNX Resize/Upsample with scales: the output size is rounded down when
+        // input_size * scale is not an integer, but coordinates use the scale.
+        zoomFactorIsScale = params.get<bool>("zoom_factor_is_scale", false);
         if (interpolation == "opencv_linear")
             halfPixelCenters = true;
     }
@@ -71,6 +74,11 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+        // The other backends map the coordinates with output/input size,
+        // so they would sample from the wrong place here.
+        if (useScaleFromZoomFactor)
+            return backendId == DNN_BACKEND_OPENCV;
+
         if (backendId == DNN_BACKEND_CUDA)
             return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
 
@@ -104,6 +112,21 @@ public:
             scaleWidth = static_cast<float>(inputs[0].size[3] - 1) / (outWidth - 1);
         else
             scaleWidth = static_cast<float>(inputs[0].size[3]) / outWidth;
+
+        // cv::resize() derives the scale from the sizes, so it is only used
+        // when that gives the same coordinates as the requested scale.
+        useScaleFromZoomFactor = false;
+        const bool linear = interpolation == "bilinear" || interpolation == "opencv_linear";
+        if (zoomFactorIsScale && linear && !alignCorners && zoomFactorHeight > 0 && zoomFactorWidth > 0 &&
+            outHeight == (int)(inputs[0].size[2] * zoomFactorHeight) &&
+            outWidth == (int)(inputs[0].size[3] * zoomFactorWidth))
+        {
+            const float zoomScaleHeight = 1.f / zoomFactorHeight;
+            const float zoomScaleWidth = 1.f / zoomFactorWidth;
+            useScaleFromZoomFactor = zoomScaleHeight != scaleHeight || zoomScaleWidth != scaleWidth;
+            scaleHeight = zoomScaleHeight;
+            scaleWidth = zoomScaleWidth;
+        }
     }
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr, OutputArrayOfArrays internals_arr) CV_OVERRIDE
@@ -135,8 +158,9 @@ public:
         Mat& inp = inputs[0];
         Mat& out = outputs[0];
         int depth = inp.depth();
-        if ((interpolation == "nearest" && !alignCorners && !halfPixelCenters) || (interpolation == "opencv_linear" && depth != CV_8S) ||
-            (interpolation == "bilinear" && halfPixelCenters && depth != CV_8S))
+        if ((interpolation == "nearest" && !alignCorners && !halfPixelCenters) ||
+            (!useScaleFromZoomFactor && interpolation == "opencv_linear" && depth != CV_8S) ||
+            (!useScaleFromZoomFactor && interpolation == "bilinear" && halfPixelCenters && depth != CV_8S))
         {
             // INTER_LINEAR Resize mode does not support INT8 inputs
             InterpolationFlags mode = interpolation == "nearest" ? INTER_NEAREST : INTER_LINEAR;
@@ -281,13 +305,13 @@ public:
             {
                 for (int y = 0; y < outHeight; ++y)
                 {
-                    float input_y = y * scaleHeight;
+                    float input_y = halfPixelCenters ? std::max((y + 0.5f) * scaleHeight - 0.5f, 0.0f) : y * scaleHeight;
                     int y0 = static_cast<int>(input_y);
                     const float* inpData_row0 = inpPlanes.ptr<float>(y0);
                     const float* inpData_row1 = inpPlanes.ptr<float>(std::min(y0 + 1, inpHeight - 1));
                     for (int x = 0; x < outWidth; ++x)
                     {
-                        float input_x = x * scaleWidth;
+                        float input_x = halfPixelCenters ? std::max((x + 0.5f) * scaleWidth - 0.5f, 0.0f) : x * scaleWidth;
                         int x0 = static_cast<int>(input_x);
                         int x1 = std::min(x0 + 1, inpWidth - 1);
 
@@ -474,6 +498,8 @@ protected:
     const float zoomFactorWidth, zoomFactorHeight;
     String interpolation;
     float scaleWidth, scaleHeight;
+    bool zoomFactorIsScale;
+    bool useScaleFromZoomFactor = false;
     bool alignCorners;
     bool halfPixelCenters;
 };

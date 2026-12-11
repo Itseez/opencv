@@ -1085,6 +1085,12 @@ TEST_P(Test_ONNX_layers, Resize)
     testONNXModels("resize_bilinear");
 }
 
+TEST_P(Test_ONNX_layers, Resize_bilinear_scale_not_exact)
+{
+    testONNXModels("resize_bilinear_scale_down_not_exact");
+    testONNXModels("resize_bilinear_scale_up_not_exact");
+}
+
 TEST_P(Test_ONNX_layers, ResizeUnfused)
 {
     if (backend == DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019)
