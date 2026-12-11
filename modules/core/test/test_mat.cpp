@@ -1284,6 +1284,46 @@ TEST(Core_Reduce, wide_sum_of_8bit_input)
     }
 }
 
+TEST(Core_Reduce, wide_sum2_and_avg_of_8bit_input)
+{
+    for (int value : {255, -128})
+    {
+        const int depth = value > 0 ? CV_8U : CV_8S;
+        const int sumLimit = value > 0 ? INT_MAX / value : INT_MIN / value;
+        const int sum2Limit = INT_MAX / (value * value);
+        const cv::Mat row(1, sumLimit + 1, depth, cv::Scalar(value));
+        for (int dim : {0, 1})
+        {
+            for (int n : {sum2Limit, sum2Limit + 1})
+            {
+                SCOPED_TRACE(cv::format("SUM2 value=%d n=%d dim=%d", value, n, dim));
+                const cv::Mat src = row.colRange(0, n).reshape(1, dim == 0 ? n : 1);
+                const double expected = static_cast<double>(n) * value * value;
+                cv::Mat dst;
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM2, CV_64F);
+                EXPECT_EQ(expected, dst.at<double>(0, 0));
+                cv::reduce(src, dst, dim, cv::REDUCE_SUM2, CV_32F);
+                EXPECT_EQ(static_cast<float>(expected), dst.at<float>(0, 0));
+            }
+
+            const int n = sumLimit + 1;
+            SCOPED_TRACE(cv::format("AVG value=%d n=%d dim=%d", value, n, dim));
+            const cv::Mat src = row.colRange(0, n).reshape(1, dim == 0 ? n : 1);
+            cv::Mat dst;
+            cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_32F);
+            EXPECT_EQ(static_cast<float>(value), dst.at<float>(0, 0));
+            cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_64F);
+            EXPECT_EQ(static_cast<double>(value), dst.at<double>(0, 0));
+            cv::reduce(src, dst, dim, cv::REDUCE_AVG, CV_32S);
+            EXPECT_EQ(value, dst.at<int>(0, 0));
+            cv::reduce(src, dst, dim, cv::REDUCE_AVG, -1);
+            ASSERT_EQ(depth, dst.depth());
+            EXPECT_EQ(value, depth == CV_8U ? static_cast<int>(dst.at<uchar>(0, 0))
+                                            : static_cast<int>(dst.at<schar>(0, 0)));
+        }
+    }
+}
+
 TEST(Core_Reduce, int8_signed_extremes)
 {
     for (int dim = 0; dim <= 1; dim++)

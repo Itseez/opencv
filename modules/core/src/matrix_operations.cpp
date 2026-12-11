@@ -789,6 +789,40 @@ static bool ocl_reduce(InputArray _src, OutputArray _dst,
 
 #endif
 
+namespace cv {
+
+// Kernels with double accumulators for long 8-bit reductions, where the int kernels overflow.
+// A double holds every such sum exactly: even SUM2 stays below 2^53 for any int-sized length.
+static ReduceFunc getReduceWide8bitFunc(int sdepth, int ddepth, int op, int dim)
+{
+    static const ReduceFunc tab[2][2][2][2] =
+    {
+        { // CV_8U
+            { // REDUCE_SUM
+                { reduceR_<uchar, float,  OpAdd<double> >, reduceR_<uchar, double, OpAdd<double> > },
+                { reduceC_<uchar, float,  OpAdd<double> >, reduceC_<uchar, double, OpAdd<double> > }
+            },
+            { // REDUCE_SUM2
+                { reduceR_<uchar, float,  OpAddSqr<double>, OpSqr<double> >, reduceR_<uchar, double, OpAddSqr<double>, OpSqr<double> > },
+                { reduceC_<uchar, float,  OpAddSqr<double>, OpSqr<double> >, reduceC_<uchar, double, OpAddSqr<double>, OpSqr<double> > }
+            }
+        },
+        { // CV_8S
+            { // REDUCE_SUM
+                { reduceR_<schar, float,  OpAdd<double> >, reduceR_<schar, double, OpAdd<double> > },
+                { reduceC_<schar, float,  OpAdd<double> >, reduceC_<schar, double, OpAdd<double> > }
+            },
+            { // REDUCE_SUM2
+                { reduceR_<schar, float,  OpAddSqr<double>, OpSqr<double> >, reduceR_<schar, double, OpAddSqr<double>, OpSqr<double> > },
+                { reduceC_<schar, float,  OpAddSqr<double>, OpSqr<double> >, reduceC_<schar, double, OpAddSqr<double>, OpSqr<double> > }
+            }
+        }
+    };
+    return tab[sdepth == CV_8S][op == REDUCE_SUM2][dim != 0][ddepth == CV_64F];
+}
+
+} // namespace cv
+
 void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
 {
     CV_INSTRUMENT_REGION();
@@ -844,36 +878,32 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
     _dst.create(dim == 0 ? 1 : src.rows, dim == 0 ? src.cols : 1, dtype);
     Mat dst = _dst.getMat(), temp = dst;
 
-    const bool wideSum = (op == REDUCE_SUM || op == REDUCE_AVG) &&
-        (ddepth == CV_32F || ddepth == CV_64F) && (sdepth == CV_8U || sdepth == CV_8S) &&
-        (dim == 0 ? src.rows : src.cols) > (sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128);
+    // The int kernels for 8-bit input overflow once the reduction is longer than these.
+    const bool is8bit = sdepth == CV_8U || sdepth == CV_8S;
+    const int len = dim == 0 ? src.rows : src.cols;
+    const int sumLimit = sdepth == CV_8U ? INT_MAX / 255 : INT_MIN / -128;
+    const int sum2Limit = sdepth == CV_8U ? INT_MAX / (255 * 255) : INT_MAX / (128 * 128);
 
     if( op == REDUCE_AVG )
     {
         op = REDUCE_SUM;
-        if( sdepth < CV_32S && ddepth < CV_32S )
-            ddepth = CV_32S;
-        else if( wideSum )
+        if( is8bit && len > sumLimit )
             ddepth = CV_64F; // Scale the sum before rounding to the output depth.
+        else if( sdepth < CV_32S && ddepth < CV_32S )
+            ddepth = CV_32S;
         if( ddepth != dst.depth() )
             temp.create(dst.size(), CV_MAKETYPE(ddepth, cn));
     }
 
+    // Checked after the AVG block, which may have moved ddepth to CV_64F.
+    const bool wide = is8bit && (ddepth == CV_32F || ddepth == CV_64F) &&
+        ((op == REDUCE_SUM && len > sumLimit) || (op == REDUCE_SUM2 && len > sum2Limit));
+
     ReduceFunc func = 0;
-    // Keep the int kernels unless the reduction length permits overflow.
-    if (wideSum)
+    // Keep the int and SIMD kernels unless the reduction length permits overflow.
+    if (wide)
     {
-        if (ddepth == CV_32F)
-        {
-            if (sdepth == CV_8U)
-                func = dim == 0 ? reduceR_<uchar, float, OpAdd<double> > : reduceC_<uchar, float, OpAdd<double> >;
-            else
-                func = dim == 0 ? reduceR_<schar, float, OpAdd<double> > : reduceC_<schar, float, OpAdd<double> >;
-        }
-        else if (sdepth == CV_8U)
-            func = dim == 0 ? reduceR_<uchar, double, OpAdd<double> > : reduceC_<uchar, double, OpAdd<double> >;
-        else
-            func = dim == 0 ? reduceR_<schar, double, OpAdd<double> > : reduceC_<schar, double, OpAdd<double> >;
+        func = getReduceWide8bitFunc(sdepth, ddepth, op, dim);
     }
     else if( dim == 0 )
     {
