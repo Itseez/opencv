@@ -297,6 +297,237 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+struct QuantizeLinearFp4Case
+{
+    const char* name;
+    int inpType;
+    int scaleType;
+    int zpType;       // -1 omits zero_point input
+    int outputDtype;  // -1 leaves output_dtype unset
+};
+
+static std::ostream& operator<<(std::ostream& os, const QuantizeLinearFp4Case& c)
+{
+    return os << c.name;
+}
+
+class Layer_Test_QuantizeLinear_Fp4 : public testing::TestWithParam<QuantizeLinearFp4Case> {};
+
+TEST_P(Layer_Test_QuantizeLinear_Fp4, RoundingAndDtypeMatrix)
+{
+    const QuantizeLinearFp4Case& c = GetParam();
+    const float vals[12] = {
+        0.f, 0.25f, 0.75f, 1.25f, 1.75f, 2.5f,
+        3.5f, 5.f, 10.f, -1.25f, -std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::quiet_NaN()
+    };
+    const float expected[12] = {
+        0.f, 0.f, 1.f, 1.f, 2.f, 2.f,
+        4.f, 4.f, 6.f, -1.f, -6.f, -0.f
+    };
+
+    Mat x32(3, 4, CV_32F);
+    for (int r = 0; r < 3; r++)
+        for (int col = 0; col < 4; col++)
+            x32.at<float>(r, col) = vals[r * 4 + col] * static_cast<float>(r + 1);
+    Mat x;
+    x32.convertTo(x, c.inpType);
+
+    const int three = 3;
+    Mat sc32(1, &three, CV_32F);
+    for (int r = 0; r < 3; r++)
+        sc32.at<float>(r) = static_cast<float>(r + 1);
+    Mat scale;
+    sc32.convertTo(scale, c.scaleType);
+
+    LayerParams lp;
+    lp.set("axis", 0);
+    lp.set("output_onnx_dtype", 23);
+    if (c.outputDtype >= 0)
+        lp.set("output_dtype", c.outputDtype);
+
+    std::vector<Mat> inputs{x, scale};
+    if (c.zpType >= 0) {
+        Mat zp(1, &three, c.zpType, Scalar(0));
+        inputs.push_back(zp);
+    }
+
+    Mat out = runQuantizeLinear(lp, inputs);
+    const int expectedOutType = c.outputDtype >= 0 ? c.outputDtype : c.zpType;
+    ASSERT_EQ(expectedOutType, out.type());
+    Mat out32;
+    out.convertTo(out32, CV_32F);
+    for (int i = 0; i < 12; i++) {
+        const float got = out32.ptr<float>()[i];
+        EXPECT_FLOAT_EQ(expected[i], got) << "i=" << i;
+        if (i == 11) {
+            EXPECT_TRUE(std::signbit(got));
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_QuantizeLinear_Fp4, testing::Values(
+    QuantizeLinearFp4Case{"f32_f32_zp16", CV_32F, CV_32F, CV_16F, -1},
+    QuantizeLinearFp4Case{"f32_f32_zp32", CV_32F, CV_32F, CV_32F, -1},
+    QuantizeLinearFp4Case{"f32_f16_zp16", CV_32F, CV_16F, CV_16F, -1},
+    QuantizeLinearFp4Case{"f16_f32_zp32", CV_16F, CV_32F, CV_32F, -1},
+    QuantizeLinearFp4Case{"f16_f16_zp16", CV_16F, CV_16F, CV_16F, -1},
+    QuantizeLinearFp4Case{"f32_f32_attr16_no_zp", CV_32F, CV_32F, -1, CV_16F},
+    QuantizeLinearFp4Case{"f32_f32_attr16_zp32_widened", CV_32F, CV_32F, CV_32F, CV_16F}
+));
+
+TEST(Layer_Test_QuantizeLinear, float4e2m1_blocked_and_edge_cases)
+{
+    // Blocked mode along axis=0 with slice_size > 1 and partial trailing block (sz_a=3, block_size=2).
+    {
+        Mat x(3, 2, CV_32F);
+        x.at<float>(0, 0) = 2.5f; x.at<float>(0, 1) = 4.6f;
+        x.at<float>(1, 0) = 1.4f; x.at<float>(1, 1) = 7.0f;
+        x.at<float>(2, 0) = 9.0f; x.at<float>(2, 1) = -1.75f;
+        Mat sc(2, 2, CV_32F);
+        sc.at<float>(0, 0) = 2.0f; sc.at<float>(0, 1) = 1.0f;
+        sc.at<float>(1, 0) = 3.0f; sc.at<float>(1, 1) = 1.0f;
+        Mat zp(2, 2, CV_16F, Scalar(0));
+        LayerParams lp;
+        lp.set("axis", 0);
+        lp.set("block_size", 2);
+        lp.set("output_onnx_dtype", 23);
+        std::vector<Mat> inputs{x, sc, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_16F, out.type());
+        Mat out32;
+        out.convertTo(out32, CV_32F);
+        const float expected[6] = {1.f, 4.f, 0.5f, 6.f, 3.f, -2.f};
+        for (int i = 0; i < 6; i++)
+            EXPECT_FLOAT_EQ(expected[i], out32.ptr<float>()[i]) << "i=" << i;
+    }
+    // Non-last-axis blocked integer path uses the same shared walker.
+    {
+        Mat x(3, 2, CV_32F);
+        x.at<float>(0, 0) = 4.f; x.at<float>(0, 1) = -2.f;
+        x.at<float>(1, 0) = 6.f; x.at<float>(1, 1) = 2.f;
+        x.at<float>(2, 0) = 9.f; x.at<float>(2, 1) = -6.f;
+        Mat sc(2, 2, CV_32F);
+        sc.at<float>(0, 0) = 2.f; sc.at<float>(0, 1) = 1.f;
+        sc.at<float>(1, 0) = 3.f; sc.at<float>(1, 1) = 2.f;
+        Mat zp(2, 2, CV_8S);
+        zp.at<schar>(0, 0) = 1; zp.at<schar>(0, 1) = -1;
+        zp.at<schar>(1, 0) = 0; zp.at<schar>(1, 1) = 2;
+        LayerParams lp;
+        lp.set("axis", 0);
+        lp.set("block_size", 2);
+        std::vector<Mat> inputs{x, sc, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_8S, out.type());
+        const int expected[6] = {3, -3, 4, 1, 3, -1};
+        for (int i = 0; i < 6; i++)
+            EXPECT_EQ(expected[i], static_cast<int>(out.ptr<schar>()[i])) << "i=" << i;
+    }
+    // Blocked mode along last axis (slice_size == 1) with negative axis and non-zero zp.
+    {
+        Mat x(2, 3, CV_32F);
+        x.at<float>(0, 0) = 1.f; x.at<float>(0, 1) = 3.f; x.at<float>(0, 2) = 4.f;
+        x.at<float>(1, 0) = 2.f; x.at<float>(1, 1) = 5.f; x.at<float>(1, 2) = 8.f;
+        Mat sc(2, 2, CV_32F, Scalar(2.f));
+        Mat zp(2, 2, CV_32F, Scalar(0.5f));
+        LayerParams lp;
+        lp.set("axis", -1);
+        lp.set("block_size", 2);
+        lp.set("output_onnx_dtype", 23);
+        std::vector<Mat> inputs{x, sc, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_32F, out.type());
+        const float expected[6] = {1.f, 2.f, 2.f, 1.5f, 3.f, 4.f};
+        for (int i = 0; i < 6; i++)
+            EXPECT_FLOAT_EQ(expected[i], out.ptr<float>()[i]) << "i=" << i;
+    }
+    // Per-axis unblocked mode along last axis (block_size == 0, slice_size == 1).
+    {
+        Mat x(2, 3, CV_32F);
+        x.at<float>(0, 0) = 1.f; x.at<float>(0, 1) = 2.f; x.at<float>(0, 2) = 4.f;
+        x.at<float>(1, 0) = 2.f; x.at<float>(1, 1) = 4.f; x.at<float>(1, 2) = 10.f;
+        Mat sc32(std::vector<int>{3}, CV_32F);
+        sc32.at<float>(0) = 1.f; sc32.at<float>(1) = 2.f; sc32.at<float>(2) = 4.f;
+        Mat sc;
+        sc32.convertTo(sc, CV_16F);
+        Mat zp32(std::vector<int>{3}, CV_32F);
+        zp32.at<float>(0) = 0.f; zp32.at<float>(1) = 0.5f; zp32.at<float>(2) = 0.f;
+        Mat zp;
+        zp32.convertTo(zp, CV_16F);
+        LayerParams lp;
+        lp.set("axis", 1);
+        lp.set("output_onnx_dtype", 23);
+        std::vector<Mat> inputs{x, sc, zp};
+        Mat out = runQuantizeLinear(lp, inputs);
+        ASSERT_EQ(CV_16F, out.type());
+        Mat out32;
+        out.convertTo(out32, CV_32F);
+        const float expected[6] = {1.f, 1.5f, 1.f, 2.f, 2.f, 2.f};
+        for (int i = 0; i < 6; i++)
+            EXPECT_FLOAT_EQ(expected[i], out32.ptr<float>()[i]) << "i=" << i;
+    }
+    // UMat output path and empty tensor graceful exit.
+    {
+        LayerParams lp;
+        lp.set("axis", 0);
+        lp.set("output_onnx_dtype", 23);
+        lp.set("output_dtype", CV_16F);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("QuantizeLinear", lp);
+        Mat x(2, 3, CV_32F, Scalar(2.5f));
+        Mat sc(std::vector<int>{1}, CV_32F, Scalar(2.f));
+        std::vector<Mat> inMats{x, sc};
+        std::vector<UMat> outUmats{UMat(2, 3, CV_16F)}, dummy;
+        layer->finalize(inMats, outUmats);
+        layer->forward(inMats, outUmats, dummy);
+        Mat outCpu = outUmats[0].getMat(ACCESS_READ);
+        Mat out32;
+        outCpu.convertTo(out32, CV_32F);
+        for (int i = 0; i < 6; i++)
+            EXPECT_FLOAT_EQ(1.f, out32.ptr<float>()[i]);
+
+        Mat emptyX(std::vector<int>{0, 3}, CV_32F);
+        std::vector<Mat> emptyIn{emptyX, sc};
+        Mat emptyOut = runQuantizeLinear(lp, emptyIn);
+        EXPECT_EQ(CV_16F, emptyOut.type());
+        EXPECT_EQ(shape(0, 3), shape(emptyOut));
+    }
+}
+
+TEST(Layer_Test_QuantizeLinear, float4e2m1_rejects_invalid_types)
+{
+    Mat sc(std::vector<int>{1}, CV_32F, Scalar(1.f));
+    {
+        LayerParams lp;
+        lp.set("output_onnx_dtype", 23);
+        lp.set("output_dtype", CV_16F);
+        Mat badX(1, 4, CV_32S, Scalar(1));
+        std::vector<Mat> inputs{badX, sc};
+        EXPECT_ANY_THROW(runQuantizeLinear(lp, inputs));
+    }
+    {
+        LayerParams lp;
+        lp.set("output_onnx_dtype", 23);
+        Mat x(1, 4, CV_32F, Scalar(1.f));
+        Mat badZp(std::vector<int>{1}, CV_8U, Scalar(0));
+        std::vector<Mat> inputs{x, sc, badZp};
+        EXPECT_ANY_THROW(runQuantizeLinear(lp, inputs));
+    }
+    {
+        LayerParams lp;
+        lp.set("output_onnx_dtype", 23);
+        Mat x(1, 4, CV_32F, Scalar(1.f));
+        std::vector<Mat> inputs{x, sc};
+        EXPECT_ANY_THROW(runQuantizeLinear(lp, inputs));
+    }
+    {
+        LayerParams lp;
+        Mat x(1, 4, CV_32F, Scalar(1.f));
+        Mat zp(std::vector<int>{1}, CV_16F, Scalar(0));
+        std::vector<Mat> inputs{x, sc, zp};
+        EXPECT_ANY_THROW(runQuantizeLinear(lp, inputs));
+    }
+}
+
 // GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
 // positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
 // zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and
