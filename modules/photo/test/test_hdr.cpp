@@ -139,6 +139,19 @@ TEST(Photo_Tonemap, reinhard_preserves_intensity)
     checkEqual(img, original, 0, "Reinhard input preservation");
 }
 
+TEST(Photo_Tonemap, gamma_no_nan_at_minimum)
+{
+    // the darkest pixel is mapped to 0 and must stay 0 (not NaN) after the gamma correction
+    RNG rng(20261211);
+    Ptr<Tonemap> tonemap = createTonemap(2.2f);
+    for (int iter = 0; iter < 100; iter++) {
+        Mat img(8, 8, CV_32FC3), result;
+        rng.fill(img, RNG::UNIFORM, 0.01f, 10.f);
+        tonemap->process(img, result);
+        EXPECT_TRUE(checkRange(result, true, NULL, 0.0, 1.0 + 1e-5)) << "iter=" << iter;
+    }
+}
+
 TEST(Photo_AlignMTB, regression)
 {
     const int TESTS_COUNT = 100;
