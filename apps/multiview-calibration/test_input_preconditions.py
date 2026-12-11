@@ -1,7 +1,5 @@
 import unittest
 
-import cv2 as cv
-
 from tests_common import NewOpenCVTests
 
 try:
@@ -16,7 +14,7 @@ class MultiviewCalibrationPreconditionsTest(NewOpenCVTests):
 
     def test_calibration_rejects_invalid_input_shape(self):
         cases = (
-            ((3, 3), [cv.CALIB_MODEL_PINHOLE], "one camera model"),
+            ((3, 3), [object()], "one camera model"),
             ((3,), [], "width and height"),
         )
         for grid_size, models, message in cases:
