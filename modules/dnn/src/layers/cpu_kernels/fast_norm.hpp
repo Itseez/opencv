@@ -16,7 +16,8 @@ void fastNorm(const Mat &input, Mat &output, float epsilon, size_t normalized_ax
 void fastNormMeanInvStdDev(const Mat& input, Mat& mean, Mat& invStdDev, float epsilon, size_t normalized_axis = 0);
 
 // Normalization speedup by multi-threading with absent bias. Mainly for LayerNormalization.
-void fastNorm(const Mat &input, const Mat &scale, Mat &output, float epsilon, size_t normalized_axis = 0, bool recenter=true);
+void fastNorm(const Mat &input, const Mat &scale, Mat &output, float epsilon, size_t normalized_axis = 0,
+              bool recenter = true, bool perRowScale = false);
 
 // Normalization speedup by multi-threading with scale and bias. Mainly for LayerNormalization.
 void fastNorm(const Mat &input, const Mat &scale, const Mat &bias, Mat &output, float epsilon, size_t normalized_axis = 0);

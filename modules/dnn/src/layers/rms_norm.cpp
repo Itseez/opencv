@@ -40,20 +40,14 @@ public:
         const int n_inputs = inputs.size();
         CV_Check(n_inputs, n_inputs == 2, "RMSNorm: require two (x, scale) inputs");
 
-        auto x_shape = inputs[0];
-        auto scale_shape = inputs[1];
-        const int normalized_axis = normalize_axis(axis, static_cast<int>(x_shape.size()));
-        const int x_ndims = static_cast<int>(x_shape.size());
-
-        CV_CheckTrue(scale_shape.size() == x_ndims - normalized_axis,
-            "RMSNorm: scale shape should match normalized shape");
-
-        for (int i = 0; i + normalized_axis < x_ndims; ++i)
-        {
-            CV_CheckTrue(
-                x_shape[i + normalized_axis] == scale_shape[i],
-                "RMSNorm: scale shape should match normalized shape");
-        }
+        const MatShape& x = inputs[0];
+        const MatShape& scale = inputs[1];
+        normalize_axis(axis, static_cast<int>(x.size()));
+        CV_CheckLE(scale.size(), x.size(), "RMSNorm: scale rank exceeds input rank");
+        const size_t offset = x.size() - scale.size();
+        for (size_t i = 0; i < scale.size(); ++i)
+            CV_Check(scale[i], scale[i] == 1 || scale[i] == x[offset + i],
+                     "RMSNorm: scale must broadcast to input");
 
         outputs.assign(1, inputs[0]);
         return true;
@@ -78,8 +72,25 @@ public:
         const auto &scale = inputs[1];
         auto &output = outputs[0];
 
-        axis = normalize_axis(axis, input.dims);
-        fastNorm(input, scale, output, epsilon, static_cast<size_t>(axis), false);
+        const int normalizedAxis = normalize_axis(axis, input.dims);
+        const MatShape xShape = shape(input);
+        const MatShape scaleShape = shape(scale);
+        const size_t offset = xShape.size() - scaleShape.size();
+        const int prefixDims = std::max(0, normalizedAxis - (int)offset);
+        const bool perGroup = total(scaleShape, 0, prefixDims) > 1;
+        const MatShape target(xShape.begin() + (perGroup ? 0 : normalizedAxis), xShape.end());
+        Mat weights = scale;
+        if (weights.total() != total(target))
+        {
+            // Strip leading singleton axes before broadcasting to the normalized suffix.
+            Mat compact = scale;
+            if (!perGroup && prefixDims > 0)
+                compact = scale.reshape(1, (int)scaleShape.size() - prefixDims, scaleShape.data() + prefixDims);
+            Mat expanded;
+            cv::broadcast(compact, target, expanded);
+            weights = expanded;
+        }
+        fastNorm(input, weights, output, epsilon, static_cast<size_t>(normalizedAxis), false, perGroup);
     }
 private:
     int axis;

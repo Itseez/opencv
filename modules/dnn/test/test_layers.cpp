@@ -64,6 +64,55 @@ static String _tf(TString filename)
     return (basetestdir + "dnn/layers/") + filename;
 }
 
+TEST(Layer_RMSNormalization, broadcastScale)
+{
+    Mat x(MatShape({2, 3, 4}), CV_32F);
+    randu(x, -3.f, 3.f);
+    const float epsilon = 0.01f;
+    for (int axis : {1, 2})
+    {
+        SCOPED_TRACE(axis);
+        LayerParams params;
+        params.set("axis", axis);
+        params.set("epsilon", epsilon);
+        Ptr<Layer> layer = LayerFactory::createLayerInstance("RMSNormalization", params);
+        ASSERT_TRUE(layer);
+
+        Mat normalized(x.shape(), CV_32F);
+        const size_t rowSize = x.total(axis);
+        for (size_t start = 0; start < x.total(); start += rowSize)
+        {
+            const float* row = x.ptr<float>() + start;
+            double sumSq = 0;
+            for (size_t j = 0; j < rowSize; ++j)
+                sumSq += static_cast<double>(row[j]) * row[j];
+            const double rms = std::sqrt(sumSq / rowSize + epsilon);
+            for (size_t j = 0; j < rowSize; ++j)
+                normalized.ptr<float>()[start + j] = static_cast<float>(row[j] / rms);
+        }
+
+        for (const MatShape& dims : {MatShape::scalar(), MatShape({4}), MatShape({1, 4}),
+                                     MatShape({1, 1, 4}), MatShape({3, 1}),
+                                     MatShape({2, 1, 1}), MatShape({2, 1, 4}), MatShape({3, 4})})
+        {
+            Mat scale(dims, CV_32F);
+            for (size_t i = 0; i < scale.total(); ++i)
+                scale.ptr<float>()[i] = static_cast<float>(i + 1);
+            Mat expected;
+            cv::broadcast(scale, x.shape(), expected);
+            cv::multiply(normalized, expected, expected);
+
+            std::vector<Mat> inputs{x, scale}, outputs;
+            runLayer(layer, inputs, outputs);
+            ASSERT_EQ(outputs.size(), (size_t)1);
+            EXPECT_LE(cvtest::norm(outputs[0], expected, NORM_INF), 1e-5);
+        }
+        std::vector<MatShape> outputs, internals;
+        EXPECT_THROW(layer->getMemoryShapes({x.shape(), MatShape({2, 4})}, 1, outputs, internals),
+                     cv::Exception);
+    }
+}
+
 #if GTEST_HAS_DEATH_TEST
 class NonZeroGroupingBackend CV_FINAL : public cv::parallel::ParallelForAPI
 {
