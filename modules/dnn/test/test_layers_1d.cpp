@@ -1953,4 +1953,64 @@ TEST(Layer_Det, EmptyMatrices)
     normAssert(expected, outputs[0]);
 }
 
+TEST(Layer_Tile2, Int64BoundsAndOverflowGuards)
+{
+    LayerParams lp;
+    lp.type = "Tile2";
+    lp.name = "tile2";
+    Ptr<Layer> layer = Tile2Layer::create(lp);
+
+    auto expectTileError = [&](const std::vector<Mat>& inputs, const char* expectedMsg) {
+        std::vector<Mat> outputs(1), internals;
+        try {
+            layer->forward(inputs, outputs, internals);
+            FAIL() << "Expected cv::Exception containing: " << expectedMsg;
+        } catch (const cv::Exception& e) {
+            EXPECT_NE(std::string(e.what()).find(expectedMsg), std::string::npos) << e.what();
+        }
+    };
+
+    Mat inp(MatShape{2, 3}, CV_32F, Scalar(1.0f));
+
+    // Truncated int64 repeat (1LL << 32) + 2 would previously narrow to 2
+    {
+        Mat repeats(MatShape{2}, CV_64S);
+        repeats.at<int64_t>(0) = (int64_t{1} << 32) + 2;
+        repeats.at<int64_t>(1) = 1;
+        expectTileError({inp, repeats}, "repeat count exceeds INT_MAX");
+    }
+    // Negative repeat
+    {
+        Mat repeats(MatShape{2}, CV_64S);
+        repeats.at<int64_t>(0) = -1;
+        repeats.at<int64_t>(1) = 1;
+        expectTileError({inp, repeats}, "repeat count must be non-negative");
+    }
+    // Truncated int64 axis (1LL << 32) would previously narrow to axis 0
+    {
+        Mat repeats(MatShape{1}, CV_64S);
+        repeats.at<int64_t>(0) = 2;
+        Mat axes(MatShape{1}, CV_64S);
+        axes.at<int64_t>(0) = int64_t{1} << 32;
+        expectTileError({inp, repeats, axes}, "axis is out of range");
+    }
+    // Output dimension multiplication overflow (2 * (INT_MAX / 2 + 1))
+    {
+        Mat repeats(MatShape{2}, CV_64S);
+        repeats.at<int64_t>(0) = std::numeric_limits<int>::max() / 2 + 1;
+        repeats.at<int64_t>(1) = 1;
+        expectTileError({inp, repeats}, "output dimension exceeds INT_MAX");
+    }
+    // Valid repeat along negative axis -1 still works
+    {
+        Mat repeats(MatShape{1}, CV_64S);
+        repeats.at<int64_t>(0) = 2;
+        Mat axes(MatShape{1}, CV_64S);
+        axes.at<int64_t>(0) = -1;
+        std::vector<Mat> inputs{inp, repeats, axes}, outputs(1), internals;
+        layer->forward(inputs, outputs, internals);
+        EXPECT_EQ(shape(outputs[0]), MatShape({2, 6}));
+    }
+}
+
 }}
