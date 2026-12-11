@@ -632,4 +632,6 @@ CV_EXPORTS_W bool findCirclesGrid( InputArray image, Size patternSize,
 #include "opencv2/objdetect/charuco_detector.hpp"
 #include "opencv2/objdetect/barcode.hpp"
 
+#include "opencv2/objdetect/fractal_detector.hpp"
+
 #endif
