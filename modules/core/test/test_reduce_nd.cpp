@@ -335,4 +335,103 @@ TEST(Core_ReduceND, special_cases)
     EXPECT_ANY_THROW(cv::reduce(m, d, {42, {0}}));
 }
 
+
+// Checked against values computed here rather than against the n-dimensional path, so that
+// agreement between the two implementations cannot hide a result wrong in both. CV_32S and
+// CV_32F keep their 2D kernels either way and serve as controls.
+typedef testing::TestWithParam< tuple<int, int, int> > Core_ReduceMinMax_Depths;
+
+namespace {
+
+// CV_Bool is addressed as uchar, to stay off the question of whether cv::DataType is
+// specialised for bool.
+template<typename T> static void fillPattern(Mat& m, const std::vector<T>& vals, int dim)
+{
+    for (int i = 0; i < m.rows; i++)
+        for (int j = 0; j < m.cols; j++)
+            m.at<T>(i, j) = vals[(size_t)(dim == 0 ? i : j) % vals.size()];
+}
+
+template<typename T> static Mat expectedOf(Size sz, int type, const std::vector<T>& vals, int op)
+{
+    const T v = op == REDUCE_MAX ? *std::max_element(vals.begin(), vals.end())
+                                 : *std::min_element(vals.begin(), vals.end());
+    Mat e(sz, type);
+    for (int i = 0; i < e.rows; i++)
+        for (int j = 0; j < e.cols; j++)
+            e.at<T>(i, j) = v;
+    return e;
+}
+
+template<typename T> static void runCase(int depth, const std::vector<T>& vals, int op, int dim)
+{
+    const int rows = 4, cols = 5;
+    Mat src(rows, cols, CV_MAKETYPE(depth, 1));
+    fillPattern<T>(src, vals, dim);
+
+    const Size osz(dim == 0 ? cols : 1, dim == 0 ? 1 : rows);
+    const Mat expected = expectedOf<T>(osz, CV_MAKETYPE(depth, 1), vals, op);
+
+    Mat dst;
+    ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, -1));
+    ASSERT_EQ(expected.size(), dst.size());
+    ASSERT_EQ(expected.type(), dst.type());
+    ASSERT_TRUE(dst.isContinuous() && expected.isContinuous());
+    // Raw bytes, not cv::norm/cv::compare: the 64-bit cases must not be laundered through a double.
+    EXPECT_EQ(0, std::memcmp(expected.data, dst.data, expected.total() * expected.elemSize()));
+}
+
+} // namespace
+
+TEST_P(Core_ReduceMinMax_Depths, matches_expected)
+{
+    const int depth = get<0>(GetParam());
+    const int op    = get<1>(GetParam());
+    const int dim   = get<2>(GetParam());
+    SCOPED_TRACE(cv::format("depth=%d op=%d dim=%d", depth, op, dim));
+
+    switch (depth)
+    {
+    // bf16 patterns for 1, 2, 3, 4: all positive, so raw-ushort order matches value order.
+    case CV_16BF: runCase<ushort>(depth, {0x3F80u, 0x4000u, 0x4040u, 0x4080u}, op, dim); break;
+    case CV_Bool: runCase<uchar>(depth, {0, 0, 0, 1}, op, dim); break;
+    case CV_64U:  runCase<uint64_t>(depth, {1, 2, 3, UINT64_MAX}, op, dim); break;
+    case CV_64S:  runCase<int64_t>(depth, {INT64_MIN, -1, 1, INT64_MAX}, op, dim); break;
+    case CV_32U:  runCase<unsigned>(depth, {1u, 2u, 3u, UINT32_MAX}, op, dim); break;
+    case CV_32S:  runCase<int>(depth, {INT_MIN, -1, 1, INT_MAX}, op, dim); break;
+    case CV_32F:  runCase<float>(depth, {-2.5f, 0.f, 1.f, 4.f}, op, dim); break;
+    default: FAIL() << "unhandled depth " << depth;
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Core_ReduceMinMax_Depths, testing::Combine(
+    testing::Values(CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U, CV_32S, CV_32F),
+    testing::Values((int)REDUCE_MAX, (int)REDUCE_MIN),
+    testing::Values(0, 1)));
+
+
+// A CV_Bool Mat that wraps an external buffer never passes through saturate_cast<bool>, so its
+// bytes can hold any value. The reduction runs on the raw bytes with a CV_8U accumulator, but the
+// output depth is forced to CV_Bool, so the final conversion canonicalises the result to 0/1.
+// Pins that: a raw max of 255 must still read back as 1.
+TEST(Core_ReduceMinMax, bool_result_is_canonical)
+{
+    uchar raw[8] = {0, 2, 255, 1, 7, 0, 128, 3};
+    Mat src(2, 4, CV_MAKETYPE(CV_Bool, 1), raw);
+
+    for (int op : {(int)REDUCE_MAX, (int)REDUCE_MIN})
+        for (int dim = 0; dim < 2; dim++)
+        {
+            Mat dst;
+            ASSERT_NO_THROW(cv::reduce(src, dst, dim, op, -1));
+            ASSERT_EQ(CV_Bool, dst.depth());
+            for (size_t i = 0; i < dst.total(); i++)
+            {
+                const uchar v = dst.ptr<uchar>()[i];
+                EXPECT_TRUE(v == 0 || v == 1)
+                    << "op=" << op << " dim=" << dim << " element " << i << " = " << (int)v;
+            }
+        }
+}
+
 }} // namespace
