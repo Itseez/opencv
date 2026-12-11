@@ -29,5 +29,8 @@ std::shared_ptr<JitCache> createJitCache(int device);
 }}}}
 
 #include "core/src/common.hpp"
+#if defined(HAVE_OPENCV_IMGPROC) && defined(CV_ACCEL_GPU_HIP)   // imgproc has HIP kernels only
+#include "imgproc/src/common.hpp"
+#endif
 
 #endif // OPENCV_NON_CPU_HAL_GPU_COMMON_HPP

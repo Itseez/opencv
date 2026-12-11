@@ -18,6 +18,7 @@
 #  define CV_GPU_ATTR_MAX_THREADS_PER_CU hipDeviceAttributeMaxThreadsPerMultiProcessor
 #  define CV_GPU_ATTR_MAX_REGISTERS_PER_CU hipDeviceAttributeMaxRegistersPerMultiprocessor
 #  define CV_GPU_ATTR_MAX_SHARED_PER_CU hipDeviceAttributeMaxSharedMemoryPerMultiprocessor
+#  define CV_GPU_ATTR_MAX_SHARED_PER_BLOCK hipDeviceAttributeMaxSharedMemoryPerBlock
 #  define CV_GPU_ATTR_L2_CACHE_SIZE hipDeviceAttributeL2CacheSize
 #  define CV_GPU_ATTR_MEMORY_CLOCK hipDeviceAttributeMemoryClockRate
 #  define CV_GPU_ATTR_MEMORY_BUS_WIDTH hipDeviceAttributeMemoryBusWidth
