@@ -127,33 +127,54 @@ paths can be generated with
 in the opencv_extra repository.
 
 ## Define a custom layer in Python
-The following example shows how to customize OpenCV's layers in Python.
+The following example shows how to define a custom layer in Python. The layer computes
+`y = scale * x + bias`. It is used in a tiny ONNX model with one node of type `ScaleBias`.
+ONNX has no such operation, so OpenCV takes it from the layers registered by the user.
+The sample builds this model in memory, so it does not need any model files.
 
-Let's consider the [Holistically-Nested Edge Detection](https://arxiv.org/abs/1504.06375)
-model. Its `Crop` layers receive two input blobs and crop the first one to match the
-spatial dimensions of the second. OpenCV's built-in `Crop` layer trims from the
-top-left corner, whereas this model expects cropping from the center, so using the
-built-in behaviour directly would produce shifted results with filled borders.
+- Create a class with a constructor and a `forward` method
 
-Next we're going to replace OpenCV's `Crop` layer that makes top-left cropping by
-a centric one.
+@snippet dnn/custom_layer.py ScaleBiasLayer
 
-- Create a class with `getMemoryShapes` and `forward` methods
+A Python layer is not derived from cv::dnn::Layer. Its methods only look similar to
+the C++ ones, so they have their own arguments and return values:
 
-@snippet dnn/custom_layer.py CropLayer
+- Constructor `__init__(self, params, blobs)`
 
-@note Both methods should return lists.
+Called once for every layer of this type when OpenCV creates it. `params` is a `dict`
+with the layer's hyper-parameters from cv::dnn::LayerParams. For an ONNX model these are
+the attributes of the node. Keys are strings and values are `int`, `float` or `str`
+(a tuple of them if a parameter has several values). `blobs` is a sequence of numpy arrays
+with the layer's trained weights. On 5.x, a tensor stored as an attribute of an ONNX node
+is passed in `blobs`, but weights stored as graph initializers are not, so `blobs` is
+often empty even when the layer has weights.
+
+- Run a layer `forward(self, inputs)`
+
+`inputs` is a sequence of numpy arrays, one per input blob. Return a list of numpy arrays,
+one per output blob. Every output must have the same shape and data type as the output
+blob allocated by OpenCV (usually `numpy.float32`). By default, OpenCV allocates the
+output with the shape of the first input.
+
+@note On 5.x the `getMemoryShapes` method of a Python class is not called, so the output
+shape cannot be changed from Python. A Python layer with more inputs than outputs, for
+example a layer with two inputs and one output, fails when OpenCV allocates the outputs,
+before `forward` is called.
 
 - Register a new layer.
 
 @snippet dnn/custom_layer.py Register
 
-That's it! We have replaced an implemented OpenCV's layer to a custom one.
-You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/edge_detection.py).
+`cv.dnn_registerLayer(type, class)` takes the layer type as it is written in the model
+file and the class that creates the layer. Register the layer before reading the model.
 
-<table border="0">
-<tr>
-<td>![](js_tutorials/js_assets/lena.jpg)</td>
-<td>![](images/lena_hed.jpg)</td>
-</tr>
-</table>
+- Import the model and run it.
+
+@snippet dnn/custom_layer.py Run
+
+Call `cv.dnn_unregisterLayer(type)` to remove your layer when you do not need it anymore.
+
+@snippet dnn/custom_layer.py Unregister
+
+That's it! We have created a custom layer in Python and used it to run a network.
+You may find a full script in the [source code](https://github.com/opencv/opencv/tree/5.x/samples/dnn/custom_layer.py).
