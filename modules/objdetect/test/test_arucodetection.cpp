@@ -1538,4 +1538,94 @@ INSTANTIATE_TEST_CASE_P(
             aruco::CORNER_REFINE_APRILTAG
         ));
 
+TEST(CV_ArucoDetectMarkers, apriltag_pixel_center_convention)
+{
+    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_APRILTAG_36h11);
+    const int cells = 8; // 6x6 data + 1-bit black border
+    Mat marker;
+    aruco::generateImageMarker(dict, 0, cells, marker, 1);
+
+    const int width = 200, height = 200;
+    const int sub = 8;
+    const double side = 64.0;
+    const double angle = 0.25;
+    const Point2d centre(100.3, 100.7);
+    const double c = std::cos(angle), s = std::sin(angle);
+
+    Mat img(height, width, CV_8UC1);
+    for (int v = 0; v < height; ++v)
+    {
+        uchar* row = img.ptr<uchar>(v);
+        for (int u = 0; u < width; ++u)
+        {
+            double sum = 0.0;
+            for (int sy = 0; sy < sub; ++sy)
+            {
+                const double py = v + (sy + 0.5) / sub - 0.5;
+                const double dy = py - centre.y;
+                for (int sx = 0; sx < sub; ++sx)
+                {
+                    const double px = u + (sx + 0.5) / sub - 0.5;
+                    const double dx = px - centre.x;
+                    const double mx = (c * dx + s * dy) / side + 0.5;
+                    const double my = (-s * dx + c * dy) / side + 0.5;
+                    if (mx >= 0.0 && mx < 1.0 && my >= 0.0 && my < 1.0)
+                    {
+                        const int ci = std::min(cells - 1, std::max(0, static_cast<int>(mx * cells)));
+                        const int ri = std::min(cells - 1, std::max(0, static_cast<int>(my * cells)));
+                        sum += marker.at<uchar>(ri, ci);
+                    }
+                    else
+                    {
+                        sum += 255.0;
+                    }
+                }
+            }
+            row[u] = cv::saturate_cast<uchar>(cvRound(sum / (sub * sub)));
+        }
+    }
+
+    const double unitCorners[4][2] = {{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}};
+    Point2f gt[4];
+    for (int j = 0; j < 4; ++j)
+    {
+        const double ux = unitCorners[j][0] - 0.5;
+        const double uy = unitCorners[j][1] - 0.5;
+        gt[j] = Point2f(
+            static_cast<float>(centre.x + side * (c * ux - s * uy)),
+            static_cast<float>(centre.y + side * (s * ux + c * uy))
+        );
+    }
+
+    const float decimates[] = {0.0f, 2.0f};
+    for (size_t d = 0; d < 2; ++d)
+    {
+        SCOPED_TRACE(cv::format("aprilTagQuadDecimate=%.1f", decimates[d]));
+        aruco::DetectorParameters params;
+        params.cornerRefinementMethod = aruco::CORNER_REFINE_APRILTAG;
+        params.aprilTagQuadDecimate = decimates[d];
+
+        vector<vector<Point2f> > corners;
+        vector<int> ids;
+        aruco::ArucoDetector(dict, params).detectMarkers(img, corners, ids);
+
+        ASSERT_EQ(1u, ids.size());
+        ASSERT_EQ(0, ids[0]);
+        ASSERT_EQ(4u, corners[0].size());
+
+        double mean_dx = 0.0, mean_dy = 0.0;
+        for (int j = 0; j < 4; ++j)
+        {
+            const double dx = corners[0][j].x - gt[j].x;
+            const double dy = corners[0][j].y - gt[j].y;
+            mean_dx += dx;
+            mean_dy += dy;
+            EXPECT_NEAR(gt[j].x, corners[0][j].x, 0.25);
+            EXPECT_NEAR(gt[j].y, corners[0][j].y, 0.25);
+        }
+        EXPECT_NEAR(0.0, mean_dx / 4.0, 0.15);
+        EXPECT_NEAR(0.0, mean_dy / 4.0, 0.15);
+    }
+}
+
 }} // namespace
