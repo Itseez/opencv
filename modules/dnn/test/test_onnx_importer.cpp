@@ -1676,6 +1676,20 @@ TEST_P(Test_ONNX_layers, Attention_MaskAndCommutativeFusion)
     EXPECT_EQ(1, attnCount) << "decomposed attention with Add(mask, scores) should fuse into Attention";
 }
 
+// Decomposed attention whose mask an Add computes after the Q, K and V projections: the fused
+// Attention layer has to run after that Add, not in the place of the first projection.
+TEST_P(Test_ONNX_layers, Attention_MaskComputedAfterProjections)
+{
+    const bool fp16 = target == DNN_TARGET_CUDA_FP16 || target == DNN_TARGET_CPU_FP16 ||
+                      target == DNN_TARGET_OPENCL_FP16;
+    const double l1 = fp16 ? 1e-2 : 0, lInf = fp16 ? 5e-2 : 0;
+    testONNXModels("attention_bert_mask_after_qkv", npy, l1, lInf, false, true, 3);
+
+    Net net = readNetFromONNX(_tf("models/attention_bert_mask_after_qkv.onnx"));
+    ASSERT_TRUE(net.getMainGraph());
+    EXPECT_EQ(1, net.getLayersCount("Attention")) << "the decomposed attention should still fuse into Attention";
+}
+
 TEST_P(Test_ONNX_layers, Split)
 {
 #if defined(INF_ENGINE_RELEASE) && INF_ENGINE_VER_MAJOR_LT(2023000000)
