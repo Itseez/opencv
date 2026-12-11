@@ -154,8 +154,7 @@ TEST(Imgproc_PyrDown, border_isolated)
 {
     Mat parent(24, 24, CV_16UC3, Scalar::all(100));
     const Rect roi(2, 3, 14, 14);
-    RNG rng(2026);
-    rng.fill(parent(roi), RNG::UNIFORM, Scalar::all(0), Scalar::all(50));
+    theRNG().fill(parent(roi), RNG::UNIFORM, Scalar::all(0), Scalar::all(50));
 
     Mat isolated_clone = parent(roi).clone();
     const Size dsize(isolated_clone.cols / 2 + 1, isolated_clone.rows / 2 + 1);
