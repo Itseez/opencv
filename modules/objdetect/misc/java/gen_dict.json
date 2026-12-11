@@ -1,4 +1,7 @@
 {
+    "namespaces_dict": {
+        "cv.aruco2": "aruco2"
+    },
     "ManualFuncs" : {
         "QRCodeEncoder" : {
             "QRCodeEncoder" : {

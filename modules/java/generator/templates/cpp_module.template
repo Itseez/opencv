@@ -43,6 +43,8 @@ static void throwJavaException(JNIEnv *env, const std::exception *e, const char 
   (void)method;        // avoid "unused" warning
 }
 
+$converters
+
 extern "C" {
 
 $code
