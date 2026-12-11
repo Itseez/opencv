@@ -104,7 +104,8 @@ struct ModelFusionAttention
     }
 
     bool isScalarBinOp(const vector<Ptr<LayerInfo>>& prog, int idx,
-                       NaryEltwiseLayer::OPERATION op, float* val) const
+                       NaryEltwiseLayer::OPERATION op, float* val,
+                       bool commutative = true) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
@@ -113,12 +114,16 @@ struct ModelFusionAttention
             return false;
         const auto& inputs = prog[idx]->inputs;
         if (inputs.size() != 2) return false;
-        for (int k = 0; k < 2; k++) {
+        const int start_k = commutative ? 0 : 1;
+        for (int k = start_k; k < 2; k++) {
             Arg inp = inputs[k];
-            if (netimpl->isConstArg(inp)) {
+            if (netimpl->isConstArg(inp) && !netimpl->isConstArg(inputs[1 - k])) {
                 Mat t = netimpl->argTensor(inp);
                 if (t.total() == 1 && t.type() == CV_32F) {
-                    *val = t.at<float>(0);
+                    float v = t.at<float>(0);
+                    if (!std::isfinite(v) || v == 0.f)
+                        return false;
+                    *val = v;
                     return true;
                 }
             }
@@ -128,12 +133,14 @@ struct ModelFusionAttention
 
     bool isScalarMul(const vector<Ptr<LayerInfo>>& prog, int idx, float* val) const
     {
-        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::PROD, val);
+        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::PROD, val, true);
     }
 
-    bool isScalarDiv(const vector<Ptr<LayerInfo>>& prog, int idx, float* val) const
+    // Div is not commutative: only match (dividend / const_scalar) with a finite non-zero divisor.
+    bool isScalarDiv(const vector<Ptr<LayerInfo>>& prog, int idx, Arg dividend, float* val) const
     {
-        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::DIV, val);
+        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::DIV, val, false) &&
+               prog[idx]->inputs[0].idx == dividend.idx;
     }
 
     // True if `arg` is produced by the dynamic scale chain Sqrt<-Cast<-Div(1,.)<-Sqrt<-Cast<-Slice<-Shape; visited ops are appended to `chain_ops`.
@@ -633,6 +640,7 @@ struct ModelFusionAttention
         // Attention `scale` is the pre-softmax divisor; Q was multiplied by
         // q_scale, so scale = 1/q_scale.
         const float param_scale = 1.0f / q_scale;
+        if (!std::isfinite(param_scale)) return false;
 
         LayerParams attn_params;
         attn_params.name = prog[qkv_matmul_idx]->name + "_fused_attention";
@@ -778,7 +786,8 @@ struct ModelFusionAttention
                     got_runtime = true;
                 }
             }
-            if (!got_scale || !got_runtime) return -1;
+            if (!got_scale || !got_runtime || !std::isfinite(out_q_scale) || out_q_scale == 0.f)
+                return -1;
             ops_consumed.insert(mul_idx);
             cur = runtime_arg;
         }
@@ -923,6 +932,7 @@ struct ModelFusionAttention
 
         // scale (pre-softmax divisor) = 1/q_scale, since Q was pre-multiplied.
         const float param_scale = 1.f / q_scale;
+        if (!std::isfinite(param_scale)) return false;
 
         LayerParams attn_params;
         attn_params.name = prog[q_mm_idx]->name + "_fused_attention";
@@ -1173,7 +1183,7 @@ struct ModelFusionAttention
 
                     int cur_consumer = singleConsumer(cur_out);
                     if (!vit_style) {
-                        if (!isScalarDiv(prog, cur_consumer, &post_scale_val)) continue;
+                        if (!isScalarDiv(prog, cur_consumer, cur_out, &post_scale_val)) continue;
                         qk_div_idx = cur_consumer;
                         cur_out = prog[qk_div_idx]->outputs[0];
                         cur_consumer = singleConsumer(cur_out);
@@ -1248,10 +1258,14 @@ struct ModelFusionAttention
                         int head_dim = q_hidden / num_heads[0];
                         if (head_dim <= 0) continue;
                         param_scale = std::sqrt((float)head_dim);
+                    } else if (vit_style) {
+                        const float denom = q_scale_val * k_scale_val;
+                        if (denom == 0.f || !std::isfinite(denom)) continue;
+                        param_scale = 1.f / denom;
                     } else {
-                        param_scale = vit_style ? (1.f / (q_scale_val * k_scale_val))
-                                                : post_scale_val;
+                        param_scale = post_scale_val;
                     }
+                    if (param_scale == 0.f || !std::isfinite(param_scale)) continue;
 
                     LayerParams attn_params;
                     attn_params.name = prog[indices[q_slot]]->name + "_fused_attention";
