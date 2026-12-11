@@ -744,8 +744,7 @@ void FilterEngine__apply(FilterEngine& this_, const Mat& src, Mat& dst, const Si
 
     // Tiled Fast Path for stateless parallel filters on large images.
     int nthreads = cv::getNumThreads();
-    if (this_.isStateless() && nthreads > 1 &&
-        (size_t)src.total() >= std::max((size_t)1024 * 1024, (size_t)nthreads * 64 * 1024) &&
+    if (isTiledFilterArea(src.total(), nthreads) && this_.isStateless() &&
         this_.rowBorderType == this_.columnBorderType)
     {
         // Robust cloning for in-place/overlapping operations with ROI support.

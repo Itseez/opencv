@@ -46,6 +46,11 @@ the use of this software, even if advised of the possibility of such damage.
 namespace cv
 {
 
+inline bool isTiledFilterArea(size_t area, int nthreads)
+{
+    return nthreads > 1 && area >= std::max((size_t)1024 * 1024, (size_t)nthreads * 64 * 1024);
+}
+
 //! type of the kernel
 enum
 {

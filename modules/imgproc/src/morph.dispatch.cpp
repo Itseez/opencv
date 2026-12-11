@@ -44,6 +44,7 @@
 #include <limits.h>
 #include "opencl_kernels_imgproc.hpp"
 #include <iostream>
+#include <functional>
 #include "hal_replacement.hpp"
 #include "opencv2/core/hal/intrin.hpp"
 #include <opencv2/core/utils/configuration.private.hpp>
@@ -1240,13 +1241,22 @@ void morphologyEx( InputArray _src, OutputArray _dst, int op,
         dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
         break;
     case MORPH_OPEN:
-        erode( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        dilate( dst, dst, kernel, anchor, iterations, borderType, borderValue );
-        break;
     case MORPH_CLOSE:
-        dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
-        erode( dst, dst, kernel, anchor, iterations, borderType, borderValue );
+    {
+        // An in-place tiled operation otherwise copies the image for each pass.
+        // Keep the destination as the intermediate for a non-isolated ROI.
+        const bool isolated = (borderType & BORDER_ISOLATED) != 0;
+        const std::less<const uchar*> less;
+        Mat& intermediate = src.data == dst.data && iterations > 0 && kernel.total() > 1 &&
+            (!dst.isSubmatrix() || isolated) && isTiledFilterArea(src.total(), getNumThreads()) &&
+            !(less(kernel.data, dst.dataend) && less(dst.data, kernel.dataend)) ? temp : dst;
+
+        const int first = (op == MORPH_OPEN) ? MORPH_ERODE : MORPH_DILATE;
+        const int second = (op == MORPH_OPEN) ? MORPH_DILATE : MORPH_ERODE;
+        morphOp(first, src, intermediate, kernel, anchor, iterations, borderType, borderValue);
+        morphOp(second, intermediate, dst, kernel, anchor, iterations, borderType, borderValue);
         break;
+    }
     case MORPH_GRADIENT:
         erode( src, temp, kernel, anchor, iterations, borderType, borderValue );
         dilate( src, dst, kernel, anchor, iterations, borderType, borderValue );
