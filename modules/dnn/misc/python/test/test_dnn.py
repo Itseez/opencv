@@ -451,6 +451,22 @@ class dnn_test(NewOpenCVTests):
         out = net.forward()
         self.assertEqual(out.shape, (1, 2, 3, 4))
 
+    def test_resize_1d_scales(self):
+        # ONNX Resize of a rank-3 (N, C, W) tensor with constant scales [1, 1, 2],
+        # as exported by PyTorch for nn.Upsample(scale_factor=2, mode='linear') on 1-D data
+        model = self.find_dnn_file('dnn/onnx/models/resize_1d_scales.onnx', required=False)
+        net = cv.dnn.readNet(model)
+
+        inp = np.arange(10, dtype=np.float32).reshape(1, 2, 5)
+        net.setInput(inp)
+        out = net.forward()
+
+        # half_pixel linear interpolation: x_in = (x_out + 0.5) / 2 - 0.5, clamped at the borders
+        x_in = np.clip((np.arange(10) + 0.5) / 2 - 0.5, 0, 4)
+        ref = np.stack([np.interp(x_in, np.arange(5), row) for row in inp[0]])[np.newaxis].astype(np.float32)
+        self.assertEqual(out.shape, (1, 2, 10))
+        normAssert(self, out, ref)
+
     def test_bool_operator(self):
         n = self.find_dnn_file('dnn/onnx/models/and_op.onnx')
 
