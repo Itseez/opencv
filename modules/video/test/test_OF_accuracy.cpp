@@ -428,16 +428,29 @@ static void expectSameFlow(const Mat& expected, const Mat& actual, const std::st
         ASSERT_EQ(0, memcmp(expected.ptr(y), actual.ptr(y), rowBytes)) << what << ", row " << y;
 }
 
-TEST(DenseOpticalFlow_Farneback, Accuracy)
+typedef TestWithParam<tuple<int, int> > DenseOpticalFlow_Farneback_Accuracy;
+
+TEST_P(DenseOpticalFlow_Farneback_Accuracy, Accuracy)
 {
-    const std::vector<Mat> frames = makeFarnebackSequence(Size(320, 240), 4);
+    const int polyN = get<0>(GetParam());
+    const int flags = get<1>(GetParam());
+    // Odd dimensions exercise vector tails; validity is checked before cropping.
+    const Size size(321, 241);
+    const std::vector<Mat> frames = makeFarnebackSequence(size, 4);
     Ptr<FarnebackOpticalFlow> algo = FarnebackOpticalFlow::create();
-    algo->setFlags(OPTFLOW_FARNEBACK_REUSE_EXPANSION);
+    algo->setPolyN(polyN);
+    algo->setPolySigma(polyN == 5 ? 1.1 : 1.5);
+    // Gaussian weighting needs a larger window for comparable robustness.
+    algo->setWinSize(flags & OPTFLOW_FARNEBACK_GAUSSIAN ? 21 : 13);
+    algo->setFlags(flags);
 
     for( size_t i = 0; i + 1 < frames.size(); i++ )
     {
         Mat flow;
         algo->calc(frames[i], frames[i + 1], flow);
+        ASSERT_EQ(size, flow.size()) << "pair " << i;
+        ASSERT_EQ(CV_32FC2, flow.type()) << "pair " << i;
+        ASSERT_TRUE(checkRange(flow)) << "pair " << i;
         std::vector<Mat> xy;
         split(flow(Rect(16, 16, flow.cols - 32, flow.rows - 32)), xy);
         for( int c = 0; c < 2; c++ )
@@ -449,6 +462,9 @@ TEST(DenseOpticalFlow_Farneback, Accuracy)
         }
     }
 }
+
+INSTANTIATE_TEST_CASE_P(/**/, DenseOpticalFlow_Farneback_Accuracy,
+    Combine(Values(5, 7), Values(0, (int)OPTFLOW_FARNEBACK_GAUSSIAN)));
 
 TEST(DenseOpticalFlow_Farneback, ReuseMatchesNoReuseOnSequence)
 {
