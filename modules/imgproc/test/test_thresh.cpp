@@ -750,15 +750,23 @@ TEST(Imgproc_Threshold, accuracyTriangle)
         THRESH_TOZERO_INV
     };
 
-    // Peak on the left (right-skewed tail) -> flipped branch (isflipped == true)
+    // Peak at 40 with tail extending to 220 -> flipped branch (isflipped == true)
     Mat rightSkewed(48, 64, CV_8UC1);
-    rng.fill(rightSkewed, RNG::NORMAL, Scalar(40), Scalar(18));
-    rightSkewed.colRange(48, 64).setTo(Scalar(220));
+    {
+        uchar* p = rightSkewed.ptr<uchar>();
+        const int total = rightSkewed.rows * rightSkewed.cols;
+        for (int idx = 0; idx < total; ++idx)
+            p[idx] = (idx < 1000) ? static_cast<uchar>(40) : static_cast<uchar>(20 + ((idx - 1000) % 201));
+    }
 
-    // Peak on the right (left-skewed tail) -> normal branch (isflipped == false)
+    // Peak at 215 with tail extending to 35 -> normal branch (isflipped == false)
     Mat leftSkewed(48, 64, CV_8UC1);
-    rng.fill(leftSkewed, RNG::NORMAL, Scalar(215), Scalar(18));
-    leftSkewed.colRange(0, 16).setTo(Scalar(35));
+    {
+        uchar* p = leftSkewed.ptr<uchar>();
+        const int total = leftSkewed.rows * leftSkewed.cols;
+        for (int idx = 0; idx < total; ++idx)
+            p[idx] = (idx < 1000) ? static_cast<uchar>(215) : static_cast<uchar>(35 + ((idx - 1000) % 201));
+    }
 
     Mat uniform(32, 40, CV_8UC1);
     rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
