@@ -866,4 +866,43 @@ TEST_P(Test_Caffe_nets, RFCN)
 
 INSTANTIATE_TEST_CASE_P(/**/, Test_Caffe_nets, dnnBackendsAndTargets());
 
+TEST(Test_Caffe, custom_params_and_unknown_field_types)
+{
+#ifdef OPENCV_DNN_EXTERNAL_PROTOBUF
+    throw SkipTestException("Requires patched protobuf");
+#else
+    // Positive control: custom scalar parameter inside pooling_param does not force unset
+    // optional kernel_h/stride_h fields or empty repeated submessages to be read.
+    const std::string validPoolProto = findDataFile("dnn/layers/caffe_custom_param_pooling.prototxt");
+    Net poolNet;
+    ASSERT_NO_THROW(poolNet = readNetFromCaffe(validPoolProto));
+    ASSERT_FALSE(poolNet.empty());
+    poolNet.setPreferableBackend(DNN_BACKEND_OPENCV);
+    int poolShape[] = {1, 1, 2, 2};
+    poolNet.setInput(Mat(4, poolShape, CV_32F, Scalar(2.0f)));
+    Mat poolOut;
+    ASSERT_NO_THROW(poolOut = poolNet.forward());
+    EXPECT_EQ(poolOut.total(), (size_t)1);
+    EXPECT_NEAR(poolOut.at<float>(0), 2.0f, 1e-5f);
+
+    // Negative case: unknown field whose value entry is a nested group rather than
+    // a length-delimited token must be rejected before calling length_delimited().
+    const std::string nonStringUnknownGroupProto = findDataFile("dnn/layers/caffe_custom_param_group_value.prototxt");
+    EXPECT_THROW(readNetFromCaffe(nonStringUnknownGroupProto), cv::Exception);
+
+    // Regression case: unknown field on a message with an empty repeated submessage
+    // (InputParameter.shape) must not index element 0 of the empty RepeatedPtrField.
+    const std::string emptyRepeatedSubmessageProto = findDataFile("dnn/layers/caffe_custom_param_empty_repeated_submessage.prototxt");
+    Net reluNet;
+    ASSERT_NO_THROW(reluNet = readNetFromCaffe(emptyRepeatedSubmessageProto));
+    ASSERT_FALSE(reluNet.empty());
+#endif
+}
+
+TEST(Test_Caffe, batchnorm_training_mode_blob_count_validation)
+{
+    const std::string bnTrainingProto = findDataFile("dnn/layers/layer_batch_norm_local_stats.prototxt");
+    EXPECT_THROW(readNetFromCaffe(bnTrainingProto), cv::Exception);
+}
+
 }} // namespace
