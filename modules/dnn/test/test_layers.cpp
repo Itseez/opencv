@@ -297,6 +297,52 @@ TEST(Layer_Test_QuantizeLinear, int4_per_tensor_saturates)
     }
 }
 
+// Huge inputs saturate with per-tensor and per-channel scales.
+TEST(Layer_Test_QuantizeLinear, huge_values_saturate)
+{
+    const int C = 3, n = 37;
+    const float vals[7] = {1e30f, -1e30f, 3.1f, -2.3f, 0.f, 70.f, -70.f};
+    const float scales[C] = {0.5f, 0.25f, 2.f};
+    const int xshape[3] = {1, C, n};
+    Mat x(3, xshape, CV_32F);
+    for (int i = 0; i < C * n; i++)
+        x.ptr<float>()[i] = vals[i % 7];
+
+    for (int depth : {CV_8U, CV_8S})
+    {
+        const int lo = depth == CV_8U ? 0 : -128, hi = depth == CV_8U ? 255 : 127;
+        const int zps[C] = {depth == CV_8U ? 128 : -3, depth == CV_8U ? 0 : 100, depth == CV_8U ? 255 : -128};
+        for (bool perChannel : {false, true})
+        {
+            SCOPED_TRACE(cv::format("%s, %s", depth == CV_8U ? "uint8" : "int8",
+                                    perChannel ? "per-channel" : "per-tensor"));
+            const int nq = perChannel ? C : 1;
+            Mat scale(1, &nq, CV_32F), zp(1, &nq, depth);
+            for (int c = 0; c < nq; c++)
+            {
+                scale.ptr<float>()[c] = scales[c];
+                if (depth == CV_8U)
+                    zp.ptr<uchar>()[c] = (uchar)zps[c];
+                else
+                    zp.ptr<schar>()[c] = (schar)zps[c];
+            }
+            LayerParams lp;
+            lp.set("axis", 1);
+            std::vector<Mat> inputs{x, scale, zp};
+            Mat out = runQuantizeLinear(lp, inputs);
+            ASSERT_EQ(depth, out.depth());
+            for (int i = 0; i < C * n; i++)
+            {
+                const int c = perChannel ? i / n : 0;
+                const double v = std::nearbyint((double)vals[i % 7] / scales[c]) + zps[c];
+                const int expected = (int)std::min(std::max(v, (double)lo), (double)hi);
+                const int got = depth == CV_8U ? (int)out.ptr<uchar>()[i] : (int)out.ptr<schar>()[i];
+                EXPECT_EQ(expected, got) << "i=" << i;
+            }
+        }
+    }
+}
+
 // GatherBlockQuantized's optional zero_points was only shape-checked when its rank was
 // positive, so a rank-0 scalar slipped through getMemoryShapes. forward() then indexes it as
 // zp[x * zpStride + b / components], up to one packed byte per block per quantized row, and
