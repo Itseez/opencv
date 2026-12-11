@@ -1093,4 +1093,11 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Test_two_inputs, Combine(
     dnnBackendsAndTargets()
 ));
 
+TEST(Net, cpu_fp16_target_requires_fp16_arithmetic)
+{
+    const std::vector<Target> targets = getAvailableTargets(DNN_BACKEND_OPENCV);
+    const bool listed = std::find(targets.begin(), targets.end(), DNN_TARGET_CPU_FP16) != targets.end();
+    EXPECT_EQ(checkHardwareSupport(CV_CPU_NEON_FP16), listed);
+}
+
 }} // namespace

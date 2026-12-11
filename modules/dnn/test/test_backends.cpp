@@ -248,8 +248,10 @@ TEST_P(DNNTestNetwork, MobileNet_SSD_Caffe_Different_Width_Height)
         scoreDiff = 0.03;
         iouDiff = 0.08;
     }
+    // One reference score is 0.254, and FP16 rounding can drop it below the model's own threshold of 0.25.
+    const float detectionConfThresh = (target == DNN_TARGET_CPU_FP16) ? 0.26 : 0.2;
     processNet("dnn/MobileNetSSD_deploy_19e3ec3.caffemodel", "dnn/MobileNetSSD_deploy_19e3ec3.prototxt",
-                inp, "detection_out", "", scoreDiff, iouDiff);
+                inp, "detection_out", "", scoreDiff, iouDiff, detectionConfThresh);
     expectNoFallbacksFromIE(net);
 }
 
