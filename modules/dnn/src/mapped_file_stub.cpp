@@ -9,11 +9,33 @@
 
 #if !defined(_WIN32) && !defined(__unix__) && !defined(__APPLE__)
 
+#include "opencv2/core/utils/filesystem.private.hpp"
+
+#if OPENCV_HAVE_FILESYSTEM_SUPPORT
+#include <stdlib.h>  // realpath()
+#endif
+
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
 
 // No mapping on this platform. Every entry point reports that, and the ONNX importer reads
-// external data through its ordinary copy path instead.
+// external data through its ordinary copy path instead. That path still needs a canonical name
+// wherever the platform has a filesystem at all, so this one is not a stub.
+
+bool canonicalPath(const std::string& path, std::string& result)
+{
+#if OPENCV_HAVE_FILESYSTEM_SUPPORT
+    char* real = realpath(path.c_str(), NULL);
+    if (real == NULL)
+        return false;
+    result = real;
+    free(real);
+    return true;
+#else
+    CV_UNUSED(path); CV_UNUSED(result);
+    return false;
+#endif
+}
 
 size_t mappingGranularity()
 {

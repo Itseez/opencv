@@ -1893,16 +1893,127 @@ static std::string getExternalDataValue(const opencv_onnx::TensorProto& tensor_p
     return std::string();
 }
 
+// "location" is relative to the directory that holds the model. A rooted path, a drive prefix
+// or a ".." component would name a file outside it, so only a plain relative path is accepted.
+static bool isRelativeLocation(const std::string& location)
+{
+    if (location[0] == '/' || location[0] == '\\')
+        return false;
+#ifdef _WIN32
+    if (location.size() >= 2 && location[1] == ':')
+        return false;
+#endif
+    size_t start = 0;
+    while (start <= location.size())
+    {
+        size_t end = location.find_first_of("/\\", start);
+        if (end == std::string::npos)
+            end = location.size();
+        if (end - start == 2 && location.compare(start, 2, "..") == 0)
+            return false;
+        start = end + 1;
+    }
+    return true;
+}
+
+// True when 'path' names 'dir' itself or an entry below it. Whole components are compared, so
+// "/w/models2/x" is not taken for a child of "/w/models".
+static bool isPathInsideDir(const std::string& dir, const std::string& path)
+{
+    size_t len = dir.size();
+    while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\'))
+        len--;
+    if (len == 0 || path.size() <= len || path.compare(0, len, dir, 0, len) != 0)
+        return false;
+    // A filesystem root already ends in a separator; anything else needs one next.
+    return path[len] == '/' || path[len] == '\\' || dir[len - 1] == '/' || dir[len - 1] == '\\';
+}
+
+// The file an external tensor's "location" names, or an exception when that file would sit
+// outside the model's own directory. The returned path is canonical, so the name the copy path
+// and the mmap path each open has every symlink already resolved and cannot be redirected out
+// of the model directory by a symlinked component, final or intermediate. 'cache' carries the
+// model's already resolved paths, when the caller keeps one.
+static std::string resolveExternalDataPath(const std::string& base_path,
+                                           const std::string& location,
+                                           const std::string& tensor_name,
+                                           ExternalDataCache* cache)
+{
+    if (base_path.empty())
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be resolved "
+                        "without the directory of the model that declares it",
+                        location.c_str(), tensor_name.c_str()));
+    if (!isRelativeLocation(location))
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' must be a relative "
+                        "path inside the model directory", location.c_str(), tensor_name.c_str()));
+
+#if OPENCV_HAVE_FILESYSTEM_SUPPORT
+    ResolvedExternalPaths own;
+    ResolvedExternalPaths& resolved = cache ? cache->paths : own;
+    std::map<std::string, std::string>::const_iterator known = resolved.locations.find(location);
+    if (known != resolved.locations.end())
+        return known->second;
+
+    if (resolved.baseState == ResolvedExternalPaths::BASE_UNRESOLVED)
+        resolved.baseState = canonicalPath(base_path, resolved.base)
+                           ? ResolvedExternalPaths::BASE_OK : ResolvedExternalPaths::BASE_FAILED;
+    if (resolved.baseState == ResolvedExternalPaths::BASE_FAILED)
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: the directory '%s' of the model that declares tensor '%s' "
+                        "cannot be resolved to a canonical path",
+                        base_path.c_str(), tensor_name.c_str()));
+
+    // A name that cannot be canonicalized, a missing file among them, is rejected rather than
+    // compared as it is: the check would then run on a path whose links were never resolved.
+    std::string real_path;
+    if (!canonicalPath(utils::fs::join(base_path, location), real_path))
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' cannot be "
+                        "resolved to a canonical path", location.c_str(), tensor_name.c_str()));
+    if (!isPathInsideDir(resolved.base, real_path))
+        CV_Error(Error::StsBadArg,
+                 format("DNN/ONNX: external data location '%s' of tensor '%s' resolves to '%s', "
+                        "outside the model directory", location.c_str(), tensor_name.c_str(),
+                        real_path.c_str()));
+    resolved.locations[location] = real_path;
+    return real_path;
+#else
+    CV_UNUSED(cache);
+    return utils::fs::join(base_path, location);
+#endif
+}
+
+// The directory an external "location" resolves against: the one that holds the model file.
+// A bare filename sits in the current directory, which is then that directory.
+std::string getExternalDataBasePath(const std::string& model_path)
+{
+    const size_t sep = model_path.find_last_of("/\\");
+    if (sep == std::string::npos)
+        return std::string(".");
+    // A root directory is the separator itself, so it has to be kept: dropping it leaves "" for
+    // a model at "/", and the drive-relative "C:" for one at a Windows drive root, each of which
+    // names the process directory rather than the root the model actually sits in.
+    if (sep == 0)
+        return model_path.substr(0, 1);
+#ifdef _WIN32
+    if (sep == 2 && model_path[1] == ':')
+        return model_path.substr(0, 3);
+#endif
+    return model_path.substr(0, sep);
+}
+
 // Resolves an external tensor's file path, byte offset and declared length. `length` is
 // size_t(-1) when unspecified, i.e. the payload runs to the end of the file; 0 is a real length.
 static bool resolveExternalData(const opencv_onnx::TensorProto& tensor_proto,
-                                const std::string& base_path,
+                                const std::string& base_path, ExternalDataCache* cache,
                                 std::string& full_path, size_t& offset, size_t& length)
 {
     std::string location_path = getExternalDataValue(tensor_proto, "location");
     if (location_path.empty())
         return false;
-    full_path = base_path.empty() ? location_path : utils::fs::join(base_path, location_path);
+    full_path = resolveExternalDataPath(base_path, location_path, tensor_proto.name(), cache);
     offset = 0;
     std::string offset_str = getExternalDataValue(tensor_proto, "offset");
     if (!offset_str.empty())
@@ -1916,7 +2027,8 @@ static bool resolveExternalData(const opencv_onnx::TensorProto& tensor_proto,
 
 static char* getTensorRAWData(const opencv_onnx::TensorProto& tensor_proto,
                               std::vector<int64_t>& tensor_data, size_t& raw_data_size,
-                              const std::string& base_path = "")
+                              const std::string& base_path = "",
+                              ExternalDataCache* cache = nullptr)
 {
     raw_data_size = 0;
     if (tensor_proto.has_data_location() && tensor_proto.data_location() == opencv_onnx::TensorProto::EXTERNAL) {
@@ -1924,7 +2036,7 @@ static char* getTensorRAWData(const opencv_onnx::TensorProto& tensor_proto,
         CV_Assert(tensor_proto.has_data_location() && tensor_proto.data_location() == opencv_onnx::TensorProto::EXTERNAL);
         std::string full_path;
         size_t offset = 0, declared_length = 0;
-        CV_CheckTrue(resolveExternalData(tensor_proto, base_path, full_path,
+        CV_CheckTrue(resolveExternalData(tensor_proto, base_path, cache, full_path,
                                          offset, declared_length),
                      "External tensor data location is not specified");
 
@@ -1992,7 +2104,7 @@ static bool mapExternalTensor(const opencv_onnx::TensorProto& tensor_proto, bool
 
     std::string full_path;
     size_t offset = 0, length = 0;
-    if (!resolveExternalData(tensor_proto, base_path, full_path, offset, length))
+    if (!resolveExternalData(tensor_proto, base_path, &cache, full_path, offset, length))
         return false;
 
     const size_t size_max = std::numeric_limits<size_t>::max();
@@ -2114,7 +2226,8 @@ Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToI
     // read binary data, should be just empty in case it is set in <DTYPE>_data field
     std::vector<int64_t> external_tensor_data;
     size_t raw_data_size = 0;
-    char* rawdata = getTensorRAWData(tensor_proto, external_tensor_data, raw_data_size, base_path);
+    char* rawdata = getTensorRAWData(tensor_proto, external_tensor_data, raw_data_size,
+                                     base_path, cache);
 
     int datatype = tensor_proto.data_type();
     Mat blob;

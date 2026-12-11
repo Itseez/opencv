@@ -1229,6 +1229,9 @@ CV__DNN_INLINE_NS_BEGIN
      *  @param onnxFile path to the .onnx file with text description of the network architecture.
      *  @param engine select DNN engine to be used. ENGINE_AUTO (the default) resolves to ENGINE_OPENCV; ENGINE_ORT selects the ONNX Runtime wrapper (ONNX models only, requires WITH_ONNXRUNTIME=ON).
      *  Please pay attention that the new DNN does not support non-CPU back-ends for now.
+     *  @note Initializers held in external data files are read from the directory of @p onnxFile.
+     *  A location that leaves that directory, through "..", an absolute path or a symlink, is
+     *  rejected with an exception, as is one that does not name an existing file.
      *  @returns Network object that ready to do forward, throw an exception in failure cases.
      */
     CV_EXPORTS_W Net readNetFromONNX(CV_WRAP_FILE_PATH const String &onnxFile, int engine=ENGINE_AUTO);
@@ -1247,7 +1250,8 @@ CV__DNN_INLINE_NS_BEGIN
      *  a file the platform refuses to map. Where OpenCV is built without filesystem support, such
      *  as Emscripten or WinRT, external data is not supported at all, with or without this flag.
      *  OPENCV_DNN_ONNX_MMAP_EXTERNAL_DATA, an environment variable read once when the first model
-     *  is loaded, forces reading for every model when set to 0.
+     *  is loaded, forces reading for every model when set to 0. External data locations are
+     *  checked against the model directory as in the overload above, mapped or read.
      *  @returns Network object that ready to do forward, throw an exception in failure cases.
      */
     CV_EXPORTS_W Net readNetFromONNX(CV_WRAP_FILE_PATH const String &onnxFile, int engine,
@@ -1258,6 +1262,8 @@ CV__DNN_INLINE_NS_BEGIN
      *  @param buffer memory address of the first byte of the buffer.
      *  @param sizeBuffer size of the buffer.
      *  @param engine select DNN engine to be used. ENGINE_AUTO (the default) resolves to ENGINE_OPENCV; ENGINE_ORT selects the ONNX Runtime wrapper (ONNX models only, requires WITH_ONNXRUNTIME=ON).
+     *  @note An in-memory model has no directory to resolve external data locations against, so a
+     *  model whose initializers live in external data files is rejected; load it from its file.
      *  @returns Network object that ready to do forward, throw an exception
      *        in failure cases.
      */
@@ -1268,6 +1274,8 @@ CV__DNN_INLINE_NS_BEGIN
      *  @param buffer in-memory buffer that stores the ONNX model bytes.
      *  @param engine select DNN engine to be used. ENGINE_AUTO (the default) resolves to ENGINE_OPENCV; ENGINE_ORT selects the ONNX Runtime wrapper (ONNX models only, requires WITH_ONNXRUNTIME=ON).
      *  Please pay attention that the new DNN does not support non-CPU back-ends for now.
+     *  @note An in-memory model has no directory to resolve external data locations against, so a
+     *  model whose initializers live in external data files is rejected; load it from its file.
      *  @returns Network object that ready to do forward, throw an exception
      *        in failure cases.
      */
@@ -1275,6 +1283,8 @@ CV__DNN_INLINE_NS_BEGIN
 
     /** @brief Creates blob from .pb file.
      *  @param path to the .pb file with input tensor.
+     *  @note A tensor held in an external data file is read from the directory of @p path; a
+     *  location outside that directory is rejected, as in readNetFromONNX.
      *  @returns Mat.
      */
     CV_EXPORTS_W Mat readTensorFromONNX(CV_WRAP_FILE_PATH const String& path);

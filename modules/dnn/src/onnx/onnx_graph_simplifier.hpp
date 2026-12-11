@@ -36,6 +36,19 @@ void convertInt64ToInt32(const T1& src, T2& dst, int size)
     }
 }
 
+// Canonical paths already resolved for one model: its own directory, and every external
+// "location" that passed the containment check. A model has a single base path, so the weights
+// file most of its tensors share is canonicalized once, and the mmap path falling back to the
+// copy path does not canonicalize it a second time.
+struct ResolvedExternalPaths
+{
+    enum BaseState { BASE_UNRESOLVED = 0, BASE_OK, BASE_FAILED };
+
+    BaseState baseState = BASE_UNRESOLVED;
+    std::string base;
+    std::map<std::string, std::string> locations;
+};
+
 // Per-model state for mapping external initializers.
 struct ExternalDataCache
 {
@@ -45,6 +58,7 @@ struct ExternalDataCache
     bool mappingEnabled = true;
 
     std::map<std::string, Ptr<MappedSource> > files;
+    ResolvedExternalPaths paths;
 };
 
 /** @brief converts tensor to Mat, preserving the tensor data type
@@ -55,6 +69,11 @@ struct ExternalDataCache
 */
 Mat getMatFromTensor(const opencv_onnx::TensorProto& tensor_proto, bool uint8ToInt8=true,
                      const std::string base_path = "", ExternalDataCache* cache = nullptr);
+
+// The directory an external initializer's "location" resolves against, for a model or a single
+// tensor read from 'model_path'. An in-memory model has no such directory, so it has no base
+// path either and external data is rejected for it.
+std::string getExternalDataBasePath(const std::string& model_path);
 
 // Maps an ONNX declared data_type to its OpenCV type (e.g. FLOAT16 becomes CV_16F),
 // or returns -1 when the data_type has no OpenCV equivalent.

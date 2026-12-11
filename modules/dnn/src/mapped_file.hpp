@@ -15,6 +15,11 @@ CV__DNN_INLINE_NS_BEGIN
 // Alignment a view must start at; 0 where the platform supplies no mapping.
 size_t mappingGranularity();
 
+// The path with every link in it resolved, i.e. the name an open of it lands on, in the same
+// encoding as 'path'. False when that name cannot be established: a missing file, a path the
+// platform's file APIs cannot reach, or a platform with no filesystem at all.
+bool canonicalPath(const std::string& path, std::string& result);
+
 // Where a weight file is and how far it extends, so each constant can be mapped on its own.
 class MappedSource
 {

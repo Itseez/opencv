@@ -13,9 +13,22 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdlib.h>  // realpath()
 
 namespace cv { namespace dnn {
 CV__DNN_INLINE_NS_BEGIN
+
+// utils::fs::canonical() hands the path back as given when realpath() fails, which cannot be told
+// from a path that was canonical already, so realpath() is asked directly.
+bool canonicalPath(const std::string& path, std::string& result)
+{
+    char* real = realpath(path.c_str(), NULL);
+    if (real == NULL)
+        return false;
+    result = real;
+    free(real);
+    return true;
+}
 
 size_t mappingGranularity()
 {

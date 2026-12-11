@@ -10,7 +10,12 @@
 #include "npy_blob.hpp"
 #include "../src/mapped_file.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
+#include <opencv2/core/utils/filesystem.hpp>
+#include <functional>
 #include <numeric>
+#ifndef _WIN32
+#include <unistd.h>  // symlink()
+#endif
 namespace opencv_test { namespace {
 
 void yoloPostProcessing(
@@ -4463,4 +4468,188 @@ TEST(Test_ONNX_importer, read_bool_tensor_int32_graph)
     EXPECT_EQ(out.ptr<bool>()[1], true);
     EXPECT_EQ(out.ptr<bool>()[2], false);
 }
+
+// Just enough protobuf encoding to describe a one-initializer ONNX model inline.
+static std::string pbVarint(uint64_t v)
+{
+    std::string out;
+    for (; v >= 0x80; v >>= 7)
+        out += (char)((v & 0x7f) | 0x80);
+    return out + (char)v;
+}
+
+static std::string pbInt(int field, uint64_t v)
+{
+    return pbVarint((uint64_t)field << 3) + pbVarint(v);
+}
+
+static std::string pbBytes(int field, const std::string& data)
+{
+    return pbVarint(((uint64_t)field << 3) | 2) + pbVarint(data.size()) + data;
+}
+
+// uint8[n] tensor "W" whose payload is the external file at 'location'.
+static std::string externalTensorProto(const std::string& location, size_t n)
+{
+    return pbInt(1, n) + pbInt(2, 2 /*UINT8*/) + pbBytes(8, "W") +
+           pbBytes(13, pbBytes(1, "location") + pbBytes(2, location)) +
+           pbInt(14, 1 /*EXTERNAL*/);
+}
+
+// Model that returns its external initializer: out = Identity(W).
+static std::string externalDataModel(const std::string& location, size_t n)
+{
+    const std::string node = pbBytes(1, "W") + pbBytes(2, "out") + pbBytes(4, "Identity");
+    const std::string type = pbBytes(1, pbInt(1, 2) + pbBytes(2, pbBytes(1, pbInt(1, n))));
+    const std::string graph = pbBytes(1, node) + pbBytes(2, "g") +
+                              pbBytes(5, externalTensorProto(location, n)) +
+                              pbBytes(12, pbBytes(1, "out") + pbBytes(2, type));
+    return pbInt(1, 8) + pbBytes(8, pbInt(2, 17)) + pbBytes(7, graph);
+}
+
+static void writeTestFile(const std::string& path, const std::string& data)
+{
+    std::ofstream f(path.c_str(), std::ios::binary);
+    f.write(data.data(), (std::streamsize)data.size());
+    ASSERT_TRUE(f.good()) << path;
+}
+
+// The rejection has to come from the location check itself: a file that merely does not exist
+// throws as well, with another code and message.
+static void expectExternalDataRejected(const std::function<void()>& load, const std::string& message)
+{
+    try
+    {
+        load();
+        ADD_FAILURE() << "external data was loaded";
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_EQ(Error::StsBadArg, e.code) << e.err;
+        EXPECT_NE(std::string::npos, e.err.find(message)) << e.err;
+    }
+}
+
+// An external tensor's "location" is relative to the model directory. It was joined onto
+// that directory as given, so "../x" or a symlinked component read files outside it, and an
+// in-memory model or a single tensor file read against the process directory, which Identity
+// then returned from forward().
+class Test_ONNX_external_data : public ::testing::Test
+{
+protected:
+    // A model directory holding its weights in "data/w.bin", with a file one level above it
+    // that no location is allowed to reach.
+    virtual void SetUp() CV_OVERRIDE
+    {
+        if (ortEngineForced())
+            applyTestTag(CV_TEST_TAG_DNN_SKIP_PARSER);
+
+        root = cv::tempfile("onnx_external_data");
+        modelDir = utils::fs::join(root, "model");
+        ASSERT_TRUE(utils::fs::createDirectories(utils::fs::join(modelDir, "data")));
+        secretPath = utils::fs::join(root, "secret.bin");
+        escapePath = utils::fs::join(modelDir, "escape.onnx");
+        escapeTensorPath = utils::fs::join(modelDir, "escape.pb");
+        writeTestFile(secretPath, secret);
+        writeTestFile(utils::fs::join(modelDir, "data/w.bin"), weights);
+    }
+
+    // Runs even when an assertion left SetUp() or a test body early, so no temporary tree and
+    // no link out of it survives the run.
+    virtual void TearDown() CV_OVERRIDE
+    {
+        if (root.empty())
+            return;
+#ifndef _WIN32
+        // remove_all() would follow a link that leaves the model directory, so unlink first.
+        remove(utils::fs::join(modelDir, "w.bin").c_str());
+        remove(utils::fs::join(modelDir, "up").c_str());
+#endif
+        utils::fs::remove_all(root);
+    }
+
+    const std::string secret = "not part of the model";
+    const std::string weights = "weights";
+    std::string root, modelDir, secretPath, escapePath, escapeTensorPath;
+};
+
+// A location below the model directory still loads.
+TEST_F(Test_ONNX_external_data, sibling_location_loads)
+{
+    const std::string okPath = utils::fs::join(modelDir, "ok.onnx");
+    writeTestFile(okPath, externalDataModel("data/w.bin", weights.size()));
+    Net net = readNetFromONNX(okPath);
+    ASSERT_FALSE(net.empty());
+    Mat out = net.forward();
+    EXPECT_EQ(weights, std::string(out.ptr<char>(), out.total()));
+}
+
+// A single tensor file resolves its location against its own directory, not the process one.
+TEST_F(Test_ONNX_external_data, tensor_file_sibling_location_loads)
+{
+    const std::string okTensorPath = utils::fs::join(modelDir, "ok.pb");
+    writeTestFile(okTensorPath, externalTensorProto("data/w.bin", weights.size()));
+    const Mat w = readTensorFromONNX(okTensorPath);
+    EXPECT_EQ(weights, std::string(w.ptr<char>(), w.total()));
+}
+
+// A rooted location, or one that climbs out with "..", names a file outside the model directory.
+TEST_F(Test_ONNX_external_data, escaping_location_rejected)
+{
+    const std::string escapes[] = { "../secret.bin", "data/../../secret.bin", secretPath };
+    for (const std::string& location : escapes)
+    {
+        SCOPED_TRACE(location);
+        writeTestFile(escapePath, externalDataModel(location, secret.size()));
+        for (bool mapExternalData : { true, false })
+            expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
+                                       "must be a relative path inside the model directory");
+        writeTestFile(escapeTensorPath, externalTensorProto(location, secret.size()));
+        expectExternalDataRejected([&] { readTensorFromONNX(escapeTensorPath); },
+                                   "must be a relative path inside the model directory");
+    }
+}
+
+// A location that does not exist cannot be checked for containment, so it is rejected at the
+// check rather than left to fail at the open.
+TEST_F(Test_ONNX_external_data, missing_location_rejected)
+{
+    writeTestFile(escapePath, externalDataModel("missing.bin", secret.size()));
+    expectExternalDataRejected([&] { readNetFromONNX(escapePath); },
+                               "cannot be resolved to a canonical path");
+}
+
+// An in-memory model has no directory to be relative to, so it carries no external data:
+// a plain relative location would otherwise be read from the process directory.
+TEST_F(Test_ONNX_external_data, buffer_location_rejected)
+{
+    const std::string relatives[] = { "secret.bin", "data/w.bin", secretPath };
+    for (const std::string& location : relatives)
+    {
+        SCOPED_TRACE(location);
+        const std::string buffer = externalDataModel(location, secret.size());
+        expectExternalDataRejected([&] { readNetFromONNX(buffer.data(), buffer.size()); },
+                                   "cannot be resolved without the directory of the model");
+    }
+}
+
+#ifndef _WIN32
+// A symlink leaves the model directory with no ".." in the location at all: once as the final
+// component of the path, once as a parent of it. TearDown() drops both links.
+TEST_F(Test_ONNX_external_data, symlinked_location_rejected)
+{
+    ASSERT_EQ(0, symlink("../secret.bin", utils::fs::join(modelDir, "w.bin").c_str()));
+    ASSERT_EQ(0, symlink("..", utils::fs::join(modelDir, "up").c_str()));
+    const std::string symlinked[] = { "w.bin", "up/secret.bin" };
+    for (const std::string& location : symlinked)
+    {
+        SCOPED_TRACE(location);
+        writeTestFile(escapePath, externalDataModel(location, secret.size()));
+        for (bool mapExternalData : { true, false })
+            expectExternalDataRejected([&] { readNetFromONNX(escapePath, ENGINE_AUTO, mapExternalData); },
+                                       "outside the model directory");
+    }
+}
+#endif
+
 }} // namespace

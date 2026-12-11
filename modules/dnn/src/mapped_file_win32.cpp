@@ -16,19 +16,85 @@ CV__DNN_INLINE_NS_BEGIN
 
 namespace {
 
+// The code page the narrow file APIs decode a path with, i.e. the one a std::ifstream over an
+// external weight file opens through on the copy path. Every path in this file is converted
+// through it, so the name canonicalPath() resolves and the containment check accepts is the
+// name the mapping then opens.
+UINT fileApiCodePage()
+{
+    return AreFileApisANSI() ? GetACP() : GetOEMCP();
+}
+
 // CreateFileW rather than CreateFileA, so a model under a non-ASCII path still maps.
 bool widenPath(const std::string& path, std::wstring& wide)
 {
-    const int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+    const UINT codepage = fileApiCodePage();
+    const int len = MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS,
                                         path.c_str(), (int)path.size(), NULL, 0);
     if (len <= 0)
         return false;
     wide.assign((size_t)len, L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+    MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS,
                         path.c_str(), (int)path.size(), &wide[0], len);
     return true;
 }
 
+// Back to the encoding the file APIs use, and only when widening the result reproduces what came
+// in: a character the code page cannot hold is otherwise replaced by a best fit or a default,
+// and the path handed back would then name a different file than the one that was resolved.
+bool narrowPath(const std::wstring& wide, std::string& path)
+{
+    const UINT codepage = fileApiCodePage();
+    const int len = WideCharToMultiByte(codepage, 0, wide.c_str(), (int)wide.size(),
+                                        NULL, 0, NULL, NULL);
+    if (len <= 0)
+        return false;
+    path.assign((size_t)len, '\0');
+    WideCharToMultiByte(codepage, 0, wide.c_str(), (int)wide.size(), &path[0], len, NULL, NULL);
+    std::wstring back;
+    return widenPath(path, back) && back == wide;
+}
+
+}
+
+// utils::fs::canonical() is _fullpath() here, which normalizes a path lexically and leaves every
+// reparse point in it alone, so a junction or a directory symlink in a path would survive a
+// containment check made on its result. The final name of an opened handle is the path the open
+// landed on, which is what realpath() reports on POSIX.
+bool canonicalPath(const std::string& path, std::string& result)
+{
+    std::wstring wide;
+    if (!widenPath(path, wide))
+        return false;
+
+    // No access requested: the handle is only asked for its name. FILE_FLAG_BACKUP_SEMANTICS so
+    // that a directory opens as well as a file.
+    HANDLE h = CreateFileW(wide.c_str(), 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    // Short of room, the call reports the size it wants, counting the terminator.
+    std::wstring real((size_t)MAX_PATH, L'\0');
+    DWORD len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
+                                          FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (len >= real.size())
+    {
+        real.assign((size_t)len, L'\0');
+        len = GetFinalPathNameByHandleW(h, &real[0], (DWORD)real.size(),
+                                        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    }
+    CloseHandle(h);
+    if (len == 0 || len >= real.size())
+        return false;
+    real.resize((size_t)len);
+
+    // The name comes back in "\\?\" form, which not every consumer of a path accepts.
+    if (real.compare(0, 8, L"\\\\?\\UNC\\") == 0)
+        real = L"\\\\" + real.substr(8);
+    else if (real.compare(0, 4, L"\\\\?\\") == 0)
+        real = real.substr(4);
+    return narrowPath(real, result);
 }
 
 // Windows wants the allocation granularity, not its page size: a view must start on a
