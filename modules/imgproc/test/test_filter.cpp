@@ -3178,6 +3178,49 @@ TEST_F(FastFilterEngineTest, FullImage) {
     }
 }
 
+TEST(Imgproc_Integral, f32_sum_bitexact)
+{
+    const Size sizes[] = { Size(1, 1), Size(3, 5), Size(4, 4), Size(17, 7), Size(64, 33), Size(641, 483) };
+    RNG& rng = theRNG();
+    for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++)
+    {
+        for (int roi = 0; roi < 2; roi++)
+        {
+            const Size sz = sizes[si];
+            Mat big(sz.height + 3, sz.width + 5, CV_32FC1);
+            rng.fill(big, RNG::UNIFORM, -100.f, 100.f);
+            Mat src = roi ? big(Rect(Point(3, 2), sz)) : big(Rect(Point(0, 0), sz)).clone();
+
+            Mat ref = Mat::zeros(sz.height + 1, sz.width + 1, CV_32FC1);
+            Mat sqref = Mat::zeros(sz.height + 1, sz.width + 1, CV_64FC1);
+            for (int y = 0; y < sz.height; y++)
+            {
+                float s = 0.f;
+                double sq = 0.;
+                for (int x = 0; x < sz.width; x++)
+                {
+                    const float it = src.at<float>(y, x);
+                    s += it;
+                    sq += (double)it * it;
+                    ref.at<float>(y + 1, x + 1) = ref.at<float>(y, x + 1) + s;
+                    sqref.at<double>(y + 1, x + 1) = sqref.at<double>(y, x + 1) + sq;
+                }
+            }
+
+            Mat sum;
+            integral(src, sum, CV_32F);
+            EXPECT_EQ(0, cvtest::norm(sum, ref, NORM_INF)) << sz << " roi=" << roi;
+
+            Mat sum2, sqsum;
+            integral(src, sum2, sqsum, CV_32F, CV_32F);
+            EXPECT_EQ(0, cvtest::norm(sum2, ref, NORM_INF)) << sz << " roi=" << roi;
+            Mat sqsum64;
+            sqsum.convertTo(sqsum64, CV_64F);
+            EXPECT_LE(cvtest::norm(sqsum64, sqref, NORM_INF), 1e-5 * cvtest::norm(sqref, NORM_INF) + 1e-3)
+                << sz << " roi=" << roi;
+        }
+    }
+}
 
 TEST(Imgproc_BoxFilter, small_roi_parent_border)
 {
