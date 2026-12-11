@@ -262,6 +262,30 @@ INSTANTIATE_TEST_CASE_P(Imgcodecs, Imgcodecs_WebP_Mode_Priority,
     }
 );
 
+TEST(Imgcodecs_WebP, decode_small_lossless_webp)
+{
+    // Valid 28-byte 4x4 single-color lossless VP8L WebP (BGR = (1, 0, 1)):
+    // 12-byte RIFF header + 8-byte VP8L chunk header + 5-byte VP8L frame header + 3-byte bitstream.
+    const std::vector<uchar> webp_28b = {
+        'R', 'I', 'F', 'F', 0x14, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P',
+        'V', 'P', '8', 'L', 0x08, 0x00, 0x00, 0x00,
+        0x2f, 0x03, 0xc0, 0x00, 0x00, 0x88, 0xcc, 0x08
+    };
+    ASSERT_EQ(28u, webp_28b.size());
+
+    const cv::Mat expected(4, 4, CV_8UC3, cv::Scalar(1, 0, 1));
+
+    cv::Mat decoded = cv::imdecode(webp_28b, IMREAD_COLOR);
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(expected.size(), decoded.size());
+    EXPECT_EQ(expected.type(), decoded.type());
+    EXPECT_EQ(0.0, cvtest::norm(expected, decoded, NORM_INF));
+
+    // Truncated buffer shorter than the 25-byte minimum WebP header must be rejected.
+    const std::vector<uchar> webp_24b(webp_28b.begin(), webp_28b.begin() + 24);
+    EXPECT_TRUE(cv::imdecode(webp_24b, IMREAD_COLOR).empty());
+}
+
 #endif // HAVE_WEBP
 
 }} // namespace
