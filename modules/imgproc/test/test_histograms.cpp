@@ -462,5 +462,273 @@ TEST(Imgproc_CLAHE, regression_invalid_tile_grid)
     }
 }
 
+/////////////////////////////////// calcHist() accuracy test ////////////////////////////////////
+// Recreated in C++ from the legacy C-API accuracy test removed in 5.x (see #24957).
+// The test compares calcHist() against a straightforward per-pixel reference implementation
+// on randomly generated images, histogram sizes and bin ranges.
+
+struct HistAccuracyParams
+{
+    int dims;
+    bool uniform;
+    std::vector<int> histSize;
+    std::vector<std::vector<float> > edges; // uniform: {low, high}; non-uniform: histSize[i] + 1 bin boundaries
+    std::vector<const float*> ranges;
+};
+
+static void histAccuracyValueRange(int depth, double& lo, double& hi)
+{
+    if (depth == CV_8U)       { lo = 0;     hi = 256; }
+    else if (depth == CV_16U) { lo = 0;     hi = 65536; }
+    else                      { lo = -1000; hi = 1000; }
+}
+
+static void generateHistAccuracyParams(RNG& rng, int depth, int dims, bool uniform, HistAccuracyParams& p)
+{
+    static const int maxBins[] = { 0, 300, 40, 12, 6 };
+    double vlo, vhi;
+    histAccuracyValueRange(depth, vlo, vhi);
+
+    p.dims = dims;
+    p.uniform = uniform;
+    p.histSize.resize(dims);
+    p.edges.resize(dims);
+    p.ranges.resize(dims);
+
+    for (int i = 0; i < dims; i++)
+    {
+        int n = rng.uniform(1, maxBins[dims] + 1);
+        p.histSize[i] = n;
+        std::vector<float>& e = p.edges[i];
+        if (p.uniform)
+        {
+            // Power-of-two bin widths and integer lower bounds keep the bin index of every value exactly
+            // representable, so the reference does not depend on floating-point rounding at bin boundaries.
+            // The range is allowed to stick out of the value range to get out-of-range pixels on both sides.
+            int minLog = depth == CV_32F ? -2 : 0;
+            int maxLog = cvCeil(std::log((vhi - vlo) / n) / std::log(2.0)) + 1;
+            double w = std::ldexp(1.0, rng.uniform(minLog, std::max(minLog, maxLog) + 1));
+            double span = w * n;
+            int low = cvFloor(rng.uniform(vlo - span * 0.25, std::max(vlo - span * 0.25, vhi - span * 0.75) + 1));
+            e.resize(2);
+            e[0] = (float)low;
+            e[1] = (float)(low + span);
+        }
+        else
+        {
+            // n + 1 strictly increasing boundaries, some of them outside of the value range.
+            // Integer images get integer boundaries, so that pixel values can hit them exactly.
+            double margin = (vhi - vlo) * 0.1;
+            e.resize(n + 1);
+            for (int j = 0; j <= n; j++)
+            {
+                double v = rng.uniform(vlo - margin, vhi + margin);
+                e[j] = (float)(depth == CV_32F ? v : cvRound(v));
+            }
+            std::sort(e.begin(), e.end());
+            for (int j = 1; j <= n; j++)
+                if (e[j] <= e[j - 1])
+                    e[j] = depth == CV_32F ? std::nextafter(e[j - 1], FLT_MAX) : e[j - 1] + 1;
+        }
+        p.ranges[i] = &e[0];
+    }
+}
+
+static Mat generateHistAccuracyImage(int depth, int cn, Size sz, bool roi)
+{
+    double vlo, vhi;
+    histAccuracyValueRange(depth, vlo, vhi);
+    if (depth == CV_32F)
+    {
+        vlo -= 100;
+        vhi += 100;
+    }
+
+    Mat img;
+    if (roi)
+    {
+        // non-continuous ROI
+        Mat big(sz.height + 2, sz.width + 3, CV_MAKETYPE(depth, cn));
+        img = big(Rect(1, 1, sz.width, sz.height));
+    }
+    else
+        img.create(sz, CV_MAKETYPE(depth, cn));
+    randu(img, Scalar::all(vlo), Scalar::all(vhi));
+    return img;
+}
+
+// Sets some pixel values exactly to bin boundaries (including the lower and the upper range bound)
+// to check that every bin includes its lower boundary and excludes its upper boundary.
+static void injectHistBoundaryValues(RNG& rng, Mat& img, const std::vector<int>& channels, const HistAccuracyParams& p)
+{
+    double vlo, vhi;
+    histAccuracyValueRange(img.depth(), vlo, vhi);
+    const int cn = img.channels();
+    Mat img32f;
+    img.convertTo(img32f, CV_32F);
+    for (int y = 0; y < img.rows; y++)
+    {
+        float* row = img32f.ptr<float>(y);
+        for (int x = 0; x < img.cols; x++)
+        {
+            if (rng.uniform(0, 10) != 0)
+                continue;
+            for (int i = 0; i < p.dims; i++)
+            {
+                if (rng.uniform(0, 2) == 0)
+                    continue;
+                const std::vector<float>& e = p.edges[i];
+                int n = p.histSize[i], k = rng.uniform(0, n + 1);
+                double v = p.uniform ? e[0] + ((double)e[1] - e[0]) * k / n : e[k];
+                if (img.depth() != CV_32F && (v < vlo || v >= vhi))
+                    continue; // not representable
+                row[x * cn + channels[i]] = (float)v;
+            }
+        }
+    }
+    img32f.convertTo(img, img.depth()); // in place, keeps the ROI; injected values are exact integers for 8U/16U
+}
+
+// Returns the index of the bin that contains v, or -1 if v is out of the histogram range.
+// Bins are closed on the left and open on the right: [low, high) for uniform histograms,
+// [edges[j], edges[j+1]) for non-uniform ones.
+static int refHistBinIndex(const HistAccuracyParams& p, int i, float v)
+{
+    const std::vector<float>& e = p.edges[i];
+    int n = p.histSize[i];
+    if (p.uniform)
+    {
+        if (v < e[0] || v >= e[1])
+            return -1;
+        double w = ((double)e[1] - e[0]) / n;
+        return std::min(cvFloor(((double)v - e[0]) / w), n - 1);
+    }
+    if (v < e[0] || v >= e[n])
+        return -1;
+    return (int)(std::upper_bound(e.begin(), e.end(), v) - e.begin()) - 1;
+}
+
+// Linear (row-major) offset of the bin that contains the pixel, or -1 if the pixel is out of range
+static int refHistBinOffset(const HistAccuracyParams& p, const float* pixel, const std::vector<int>& channels)
+{
+    int ofs = 0;
+    for (int i = 0; i < p.dims; i++)
+    {
+        int idx = refHistBinIndex(p, i, pixel[channels[i]]);
+        if (idx < 0)
+            return -1;
+        ofs = ofs * p.histSize[i] + idx;
+    }
+    return ofs;
+}
+
+static Mat refCalcHist(const Mat& img, const std::vector<int>& channels, const Mat& mask, const HistAccuracyParams& p)
+{
+    Mat hist(p.dims, &p.histSize[0], CV_32F, Scalar(0));
+    float* h = hist.ptr<float>();
+    Mat img32f; // 8U and 16U values are exactly representable as float
+    img.convertTo(img32f, CV_32F);
+    const int cn = img.channels();
+    for (int y = 0; y < img.rows; y++)
+    {
+        const float* row = img32f.ptr<float>(y);
+        for (int x = 0; x < img.cols; x++)
+        {
+            if (!mask.empty() && !mask.at<uchar>(y, x))
+                continue;
+            int ofs = refHistBinOffset(p, row + x * cn, channels);
+            if (ofs >= 0)
+                h[ofs]++;
+        }
+    }
+    return hist;
+}
+
+static std::vector<int> randomHistChannels(RNG& rng, int cn, int dims)
+{
+    std::vector<int> channels(cn);
+    for (int i = 0; i < cn; i++)
+        channels[i] = i;
+    randShuffle(channels, 1., &rng);
+    channels.resize(dims);
+    return channels;
+}
+
+// Parameters: depth, number of histogram dimensions, uniform bins, mask
+typedef testing::TestWithParam< testing::tuple<perf::MatDepth, int, bool, bool> > Imgproc_Hist_Calc_Accuracy;
+
+TEST_P(Imgproc_Hist_Calc_Accuracy, accuracy)
+{
+    const int depth = testing::get<0>(GetParam());
+    const int dims = testing::get<1>(GetParam());
+    const bool uniform = testing::get<2>(GetParam());
+    const bool useMask = testing::get<3>(GetParam());
+    RNG& rng = cvtest::TS::ptr()->get_rng();
+
+    // The image layouts are not random, so that every run covers the same code paths,
+    // e.g. the SIMD path of 1D uniform histograms for single-channel 16U images without mask:
+    // even iterations use dims channels, odd iterations one extra channel; iterations 2, 3 use a
+    // non-continuous ROI. Iterations 0-3 are wide enough for any SIMD width, 4-5 can be tiny.
+    for (int iter = 0; iter < 6; iter++)
+    {
+        const int cn = std::min(dims + (iter & 1), 4);
+        const bool roi = iter == 2 || iter == 3;
+        const int minSize = iter < 4 ? 64 : 1;
+        const Size sz(rng.uniform(minSize, 200), rng.uniform(minSize, 200));
+
+        HistAccuracyParams p;
+        generateHistAccuracyParams(rng, depth, dims, uniform, p);
+        Mat img = generateHistAccuracyImage(depth, cn, sz, roi);
+        std::vector<int> channels = randomHistChannels(rng, cn, dims);
+        injectHistBoundaryValues(rng, img, channels, p);
+        Mat mask;
+        if (useMask)
+        {
+            mask.create(img.size(), CV_8U);
+            randu(mask, Scalar::all(0), Scalar::all(2)); // ~50% of pixels are masked out
+        }
+        SCOPED_TRACE(cv::format("iter=%d cn=%d size=%dx%d roi=%d", iter, cn, img.cols, img.rows, (int)roi));
+
+        Mat ref = refCalcHist(img, channels, mask, p);
+
+        Mat hist;
+        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "dense";
+
+        // accumulate=true adds to the existing histogram
+        calcHist(&img, 1, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, true);
+        EXPECT_EQ(0., cvtest::norm(ref * 2, hist, NORM_INF)) << "dense, accumulated";
+
+        SparseMat shist;
+        calcHist(&img, 1, &channels[0], mask, shist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        ASSERT_EQ(dims, shist.dims());
+        Mat shistDense;
+        shist.convertTo(shistDense, CV_32F);
+        EXPECT_EQ(0., cvtest::norm(ref, shistDense, NORM_INF)) << "sparse";
+
+        // The same pixels passed as several single-channel images: with explicit channels, the channel
+        // indices count through all the images; with channels == NULL, image i provides dimension i.
+        std::vector<Mat> planes;
+        split(img, planes);
+        calcHist(&planes[0], cn, &channels[0], mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "multiple images";
+
+        std::vector<Mat> selected(dims);
+        for (int i = 0; i < dims; i++)
+            selected[i] = planes[channels[i]];
+        calcHist(&selected[0], dims, NULL, mask, hist, dims, &p.histSize[0], &p.ranges[0], uniform, false);
+        EXPECT_EQ(0., cvtest::norm(ref, hist, NORM_INF)) << "multiple images, channels == NULL";
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Hist_Calc_Accuracy,
+    testing::Combine(
+        testing::Values(CV_8U, CV_16U, CV_32F),
+        testing::Values(1, 2, 3, 4),
+        testing::Bool(),  // uniform
+        testing::Bool()   // mask
+    )
+);
+
 }} // namespace
 /* End Of File */
