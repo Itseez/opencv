@@ -947,12 +947,16 @@ TEST_P(Core_DXT_empty, dft_dct)
 
     ASSERT_NO_THROW(dft(Mat(srcSize, CV_MAKETYPE(depth, 1)), dst, DFT_COMPLEX_OUTPUT));
     EXPECT_TRUE(dst.empty());
+    dst.create(2, 2, CV_32FC1);
     ASSERT_NO_THROW(dft(Mat(srcSize, CV_MAKETYPE(depth, 1)), dst, DFT_INVERSE | DFT_ROWS));
     EXPECT_TRUE(dst.empty());
+    dst.create(2, 2, CV_32FC1);
     ASSERT_NO_THROW(idft(Mat(srcSize, CV_MAKETYPE(depth, 2)), dst, DFT_REAL_OUTPUT));
     EXPECT_TRUE(dst.empty());
+    dst.create(2, 2, CV_32FC1);
     ASSERT_NO_THROW(dct(Mat(srcSize, CV_MAKETYPE(depth, 1)), dst));
     EXPECT_TRUE(dst.empty());
+    dst.create(2, 2, CV_32FC1);
     ASSERT_NO_THROW(idct(Mat(srcSize, CV_MAKETYPE(depth, 1)), dst));
     EXPECT_TRUE(dst.empty());
 }
