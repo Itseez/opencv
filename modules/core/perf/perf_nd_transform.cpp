@@ -46,7 +46,10 @@ INSTANTIATE_TEST_CASE_P(/**/, TransposeNDPerf, testing::Values(
     make_tuple(std::vector<int>{2, 16, 8, 16, 32}, std::vector<int>{0, 4, 2, 1, 3}, perf::MatType(CV_32FC1)),
     // multi-channel input
     make_tuple(std::vector<int>{480, 640}, std::vector<int>{1, 0}, perf::MatType(CV_8UC3)),
-    make_tuple(std::vector<int>{4, 240, 320}, std::vector<int>{2, 0, 1}, perf::MatType(CV_8UC3))
+    make_tuple(std::vector<int>{4, 240, 320}, std::vector<int>{2, 0, 1}, perf::MatType(CV_8UC3)),
+    // element sizes without a dedicated 2D transpose kernel (generic fallback)
+    make_tuple(std::vector<int>{1080, 1920}, std::vector<int>{1, 0}, perf::MatType(CV_8UC(5))),
+    make_tuple(std::vector<int>{1080, 1920}, std::vector<int>{1, 0}, perf::MatType(CV_32FC(5)))
 ));
 
 typedef tuple<std::vector<int>, int, int> ConcatNDParams;
