@@ -61,12 +61,32 @@ public:
     }
 #endif
 
+    // Like ONNX Runtime, inputs with no elements are skipped once some input has elements,
+    // so an empty list started by SequenceEmpty can take elements of any rank.
+    static bool skipInput(const std::vector<MatShape>& inpShapes, size_t i)
+    {
+        if (inpShapes[i].total() != 0)
+            return false;
+        for (const MatShape& s : inpShapes)
+            if (s.total() != 0)
+                return true;
+        return false;
+    }
+
+    static size_t firstInput(const std::vector<MatShape>& inpShapes)
+    {
+        size_t i = 0;
+        while (i + 1 < inpShapes.size() && skipInput(inpShapes, i))
+            i++;
+        return i;
+    }
+
     MatShape getOutShape(const std::vector<MatShape>& inpShapes) const
     {
         size_t ninputs = inpShapes.size();
         CV_Assert(ninputs == inputs.size());
 
-        const MatShape& inpShape0 = inpShapes[0];
+        const MatShape& inpShape0 = inpShapes[firstInput(inpShapes)];
         int inpDims = inpShape0.dims;
         int axis_ = normalize_axis(axis, inpDims);
         CV_Assert(0 <= axis_ && axis_ < inpDims);
@@ -74,6 +94,8 @@ public:
         outShape[axis_] = 0;
 
         for (size_t i = 0; i < ninputs; i++) {
+            if (skipInput(inpShapes, i))
+                continue;
             const MatShape& inpShape_i = inpShapes[i];
             CV_Assert(inpShape_i.dims == inpDims);
             for (int j = 0; j < inpDims; j++) {
@@ -177,22 +199,24 @@ public:
 
         MatShape outShape = getOutShape(inpShapes);
         int outKind = outputs_arr.kind();
-        int axis_ = normalize_axis(axis, inpShapes[0].dims);
+        int axis_ = normalize_axis(axis, outShape.dims);
 
         CV_Assert(outKind == _InputArray::STD_VECTOR_MAT ||
                   outKind == _InputArray::STD_VECTOR_UMAT);
 
+        std::vector<Mat> inps;
+        inputs_arr.getMatVector(inps);
+        for (int i = ninputs - 1; i >= 0; i--)
+            if (skipInput(inpShapes, i))
+                inps.erase(inps.begin() + i);
+
         if (outKind == _InputArray::STD_VECTOR_MAT) {
-            std::vector<Mat> inps;
-            inputs_arr.getMatVector(inps);
             std::vector<Mat>& outs = outputs_arr.getMatVecRef();
             outs.resize(1);
             outs[0].fit(outShape, inpType);
             runOp(inps, outs[0], axis_);
         } else {
             // [TODO] more efficient OpenCL implementation
-            std::vector<Mat> inps;
-            inputs_arr.getMatVector(inps);
             std::vector<UMat>& outs = outputs_arr.getUMatVecRef();
             outs.resize(1);
             outs[0].fit(outShape, inpType);

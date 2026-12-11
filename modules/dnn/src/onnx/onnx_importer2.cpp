@@ -40,6 +40,7 @@
 #endif
 
 #include "onnx_graph_simplifier.hpp"
+#include "../layers/layers_common.hpp"
 #endif
 
 namespace cv {
@@ -103,7 +104,8 @@ protected:
     opencv_onnx::ModelProto model_proto;
 
     Net parseModel();
-    Ptr<Graph> parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph);
+    Ptr<Graph> parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph,
+                          const std::string& scope = std::string());
     void parseNode(const opencv_onnx::NodeProto& node_proto);
     bool parseValueInfo(const opencv_onnx::ValueInfoProto& valueInfoProto, ArgData& data);
     int findGraphTensorOnnxType(const std::string& name) const;
@@ -308,6 +310,31 @@ protected:
     void parseRotaryEmbedding      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseRandomNormalLike     (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
     void parseRoiAlign             (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSplitToSequence      (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSequenceAt           (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSequenceEmpty        (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseSequenceInsert       (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+    void parseConcatFromSequence   (LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto);
+
+    // Sequence ops are lowered to tensor ops here; no sequence value exists at runtime.
+    // A split sequence keeps its parts (static split) or the bounds of each part along 'axis'.
+    struct SplitSequence {
+        Arg data, starts, ends;
+        std::vector<Arg> parts;
+        int axis = 0;
+        bool squeeze = false;
+    };
+    std::unordered_map<int, SplitSequence> split_sequences;  // by Arg index of the sequence
+    // A list (SequenceEmpty, SequenceInsert, Loop-carried) is a tensor concatenated as it grows;
+    // {graph scope, raw value name} -> {axis, new_axis} of the ConcatFromSequence that reads it.
+    std::map<std::pair<std::string, std::string>, std::pair<int, int> > sequence_lists;
+    std::string curr_graph_scope;  // "" for the main graph, see subgraphScope()
+    void findSequenceLists(const opencv_onnx::GraphProto& graph_proto, const std::string& scope);
+    void markSequenceList(const opencv_onnx::GraphProto& graph_proto, const std::string& scope,
+                          std::string name, std::pair<int, int> concat);
+    void unsupportedSequenceUse(const opencv_onnx::NodeProto& node_proto, const std::string& reason);
+    void addLoweredLayer(const std::string& type, LayerParams lp,
+                         const std::vector<Arg>& inputs, const std::vector<Arg>& outputs);
 
     // Domain: com.microsoft
     // URL: https://github.com/microsoft/onnxruntime/blob/master/docs/ContribOperators.md
@@ -789,6 +816,7 @@ Net ONNXImporter2::parseModel()
             );
 
     parseOperatorSet();
+    findSequenceLists(*graph_proto, std::string());
     Ptr<Graph> mainGraph = parseGraph(graph_proto, true);
     netimpl->mainGraph = mainGraph;
     // Capture declared output dtypes before prepareForInference() replaces them with computed ones.
@@ -992,7 +1020,8 @@ static void dropRepeatedInitializers(opencv_onnx::GraphProto& g)
     inits->DeleteSubrange(kept, n - kept);
 }
 
-Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph_)
+Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool mainGraph_,
+                                     const std::string& scope)
 {
     CV_LOG_DEBUG(NULL, "DNN/ONNX: parsing graph '" << graph_proto->name() << "' of " << graph_proto->node_size() << " nodes");
     dropRepeatedInitializers(*graph_proto);
@@ -1009,8 +1038,10 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
     opencv_onnx::GraphProto* saved_graph_proto = curr_graph_proto;
     Ptr<Graph> saved_graph = curr_graph;
     std::vector<Ptr<LayerInfo> > saved_prog;
+    const std::string saved_graph_scope = curr_graph_scope;
 
     curr_graph_proto = graph_proto;
+    curr_graph_scope = scope;
     if (mainGraph_)
         main_graph_proto = graph_proto;
     std::vector<Arg> inputs, outputs;
@@ -1031,6 +1062,14 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
         else
             netimpl->newConstArg(name, t);
         releaseONNXTensor(*const_i);
+    }
+
+    // Sequence values are lowered to tensors inside the model, so they cannot cross its boundary.
+    if (mainGraph_) {
+        for (const auto* io : {&graph_proto->input(), &graph_proto->output()})
+            for (const opencv_onnx::ValueInfoProto& vi : *io)
+                if (vi.has_type() && vi.type().has_sequence_type())
+                    rememberMissingOp("sequence as a model input or output ('" + vi.name() + "')");
     }
 
     // parse graph inputs
@@ -1118,6 +1157,7 @@ Ptr<Graph> ONNXImporter2::parseGraph(opencv_onnx::GraphProto* graph_proto, bool 
     Ptr<Graph> just_constructed = curr_graph;
     curr_graph_proto = saved_graph_proto;
     curr_graph = saved_graph;
+    curr_graph_scope = saved_graph_scope;
 
     popRenames(local_renames);
     return just_constructed;
@@ -2105,6 +2145,13 @@ void ONNXImporter2::parseConcat(LayerParams& layerParams, const opencv_onnx::Nod
     addLayer(layerParams, node_proto);
 }
 
+// Value names are local to a graph, so a subgraph is identified by the node that owns it.
+static std::string subgraphScope(const std::string& parent, const opencv_onnx::NodeProto& node,
+                                 const std::string& attr_name)
+{
+    return parent + "/" + (node.output_size() > 0 ? node.output(0) : node.name()) + "." + attr_name;
+}
+
 void ONNXImporter2::parseLoop(LayerParams& layerParams,
                               const opencv_onnx::NodeProto& node_proto)
 {
@@ -2122,7 +2169,7 @@ void ONNXImporter2::parseLoop(LayerParams& layerParams,
         if (attr.name() == "body")
         {
             opencv_onnx::GraphProto body = attr.g();
-            Ptr<Graph> graph = parseGraph(&body, false);
+            Ptr<Graph> graph = parseGraph(&body, false, subgraphScope(curr_graph_scope, node_proto, attr.name()));
             subgraphs[0] = graph;
         }
     }
@@ -2147,7 +2194,7 @@ void ONNXImporter2::parseScan(LayerParams& layerParams,
         if (attr.name() == "body")
         {
             opencv_onnx::GraphProto body = attr.g();
-            subgraphs[0] = parseGraph(&body, false);
+            subgraphs[0] = parseGraph(&body, false, subgraphScope(curr_graph_scope, node_proto, attr.name()));
         }
     }
     CV_Assert(!subgraphs[0].empty());
@@ -2187,7 +2234,7 @@ void ONNXImporter2::parseIf(LayerParams& layerParams,
         const auto& attr = node_proto.attribute(i);
         if (attr.name() == "then_branch" || attr.name() == "else_branch") {
             opencv_onnx::GraphProto branch = attr.g();
-            Ptr<Graph> graph = parseGraph(&branch, false);
+            Ptr<Graph> graph = parseGraph(&branch, false, subgraphScope(curr_graph_scope, node_proto, attr.name()));
             thenelse[(int)(attr.name() == "else_branch")] = graph;
         }
     }
@@ -2196,6 +2243,330 @@ void ONNXImporter2::parseIf(LayerParams& layerParams,
 
     Ptr<LayerInfo>& ifLayer = curr_prog.back();
     *ifLayer->subgraphs() = thenelse;
+}
+
+static const opencv_onnx::NodeProto* findProducer(const opencv_onnx::GraphProto& graph_proto, const std::string& name)
+{
+    for (const auto& node : graph_proto.node())
+        for (const auto& out : node.output())
+            if (out == name)
+                return &node;
+    return nullptr;
+}
+
+static const opencv_onnx::GraphProto* findSubgraph(const opencv_onnx::NodeProto& node_proto, const std::string& attr_name)
+{
+    for (const auto& attr : node_proto.attribute())
+        if (attr.name() == attr_name && attr.has_g())
+            return &attr.g();
+    return nullptr;
+}
+
+static int intAttr(const opencv_onnx::NodeProto& node_proto, const std::string& attr_name, int default_value)
+{
+    for (const auto& attr : node_proto.attribute())
+        if (attr.name() == attr_name && attr.has_i())
+            return (int)attr.i();
+    return default_value;
+}
+
+// Nodes reading 'name' in this graph, and whether any subgraph reads it as well.
+static void findUses(const opencv_onnx::GraphProto& graph_proto, const std::string& name,
+                     std::vector<const opencv_onnx::NodeProto*>& uses, bool& used_in_subgraph, bool nested = false)
+{
+    for (const auto& node : graph_proto.node()) {
+        if (std::find(node.input().begin(), node.input().end(), name) != node.input().end()) {
+            if (nested)
+                used_in_subgraph = true;
+            else
+                uses.push_back(&node);
+        }
+        for (const auto& attr : node.attribute()) {
+            if (attr.has_g())
+                findUses(attr.g(), name, uses, used_in_subgraph, true);
+            for (const auto& g : attr.graphs())
+                findUses(g, name, uses, used_in_subgraph, true);
+        }
+    }
+}
+
+// Static shape from value_info, -1 for an unknown dimension.
+static bool findValueInfoShape(const opencv_onnx::GraphProto& graph_proto, const std::string& name,
+                               std::vector<int64_t>& shape)
+{
+    for (const auto& vi : graph_proto.value_info()) {
+        if (vi.name() != name || !vi.type().has_tensor_type() || !vi.type().tensor_type().has_shape())
+            continue;
+        shape.clear();
+        for (const auto& d : vi.type().tensor_type().shape().dim())
+            shape.push_back(d.has_dim_value() ? d.dim_value() : -1);
+        return true;
+    }
+    return false;
+}
+
+static Mat int64Tensor(std::initializer_list<int64_t> values, bool scalar = false)
+{
+    int n = (int)values.size();
+    CV_Assert(!scalar || n == 1);
+    Mat m(scalar ? 0 : 1, &n, CV_64S);
+    std::copy(values.begin(), values.end(), m.ptr<int64_t>());
+    return m;
+}
+
+void ONNXImporter2::findSequenceLists(const opencv_onnx::GraphProto& graph_proto, const std::string& scope)
+{
+    for (const auto& node : graph_proto.node()) {
+        for (const auto& attr : node.attribute()) {
+            if (attr.has_g())
+                findSequenceLists(attr.g(), subgraphScope(scope, node, attr.name()));
+            for (int i = 0; i < attr.graphs_size(); i++)
+                findSequenceLists(attr.graphs(i), subgraphScope(scope, node, attr.name() + format("[%d]", i)));
+        }
+        if (node.op_type() == "ConcatFromSequence" && node.input_size() == 1)
+            markSequenceList(graph_proto, scope, node.input(0),
+                             {intAttr(node, "axis", INT_MIN), intAttr(node, "new_axis", 0)});
+    }
+}
+
+// Walks back from a ConcatFromSequence and gives each list value on the way the axis it is concatenated on.
+void ONNXImporter2::markSequenceList(const opencv_onnx::GraphProto& graph_proto, const std::string& scope,
+                                     std::string name, std::pair<int, int> concat)
+{
+    while (!name.empty()) {
+        auto it = sequence_lists.emplace(std::make_pair(scope, name), concat).first;
+        if (it->second != concat) {
+            it->second.first = INT_MIN;  // read on two different axes
+            return;
+        }
+        const opencv_onnx::NodeProto* node = findProducer(graph_proto, name);
+        if (!node)
+            return;
+        if (node->op_type() == "SequenceInsert") {
+            name = node->input(0);
+        } else if (node->op_type() == "Loop") {
+            // a carried list: the body output builds it from the initial value
+            int k = (int)(std::find(node->output().begin(), node->output().end(), name) - node->output().begin());
+            const opencv_onnx::GraphProto* body = findSubgraph(*node, "body");
+            if (!body || k >= node->input_size() - 2 || k + 1 >= body->output_size())
+                return;
+            markSequenceList(*body, subgraphScope(scope, *node, "body"), body->output(k + 1).name(), concat);
+            name = node->input(k + 2);
+        } else {
+            return;
+        }
+    }
+}
+
+void ONNXImporter2::unsupportedSequenceUse(const opencv_onnx::NodeProto& node_proto, const std::string& reason)
+{
+    rememberMissingOp(node_proto.op_type() + " (" + reason + ")");
+}
+
+void ONNXImporter2::addLoweredLayer(const std::string& type, LayerParams lp,
+                                    const std::vector<Arg>& inputs, const std::vector<Arg>& outputs)
+{
+    lp.type = type;
+    if (lp.name.empty())
+        lp.name = netimpl->argName(outputs[0]);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(type, lp);
+    if (!layer) {
+        rememberMissingOp(type);
+        return;
+    }
+    layer->inputs = inputs;
+    layer->outputs = outputs;
+    layer->netimpl = netimpl;
+    curr_prog.push_back(layer);
+}
+
+// No layer of its own: Split2 when every part is read at a constant index and the number of parts
+// is known, otherwise the bounds of each part, which SequenceAt turns into a Slice2.
+void ONNXImporter2::parseSplitToSequence(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    const std::string& seq_name = node_proto.output(0);
+    const std::string base = remap(seq_name);
+    const bool have_split = node_proto.input_size() > 1 && !node_proto.input(1).empty();
+    SplitSequence seq;
+    seq.data = node_inputs[0];
+    seq.axis = layerParams.get<int>("axis", 0);
+
+    // a runtime split of unknown rank is taken as 1-D; CumSum fails at run time if it is not
+    int split_rank = 1, nparts = -1;
+    Arg split = have_split ? node_inputs[1] : Arg();
+    if (have_split && net.isConstArg(split)) {
+        Mat t = net.argTensor(split);
+        split_rank = t.dims;
+        nparts = (int)t.total();
+    } else if (have_split) {
+        std::vector<int64_t> shape;
+        if (findValueInfoShape(*curr_graph_proto, node_proto.input(1), shape)) {
+            split_rank = (int)shape.size();
+            nparts = split_rank == 1 ? (int)shape[0] : -1;
+        }
+    }
+    CV_CheckLE(split_rank, 1, "SplitToSequence: 'split' must be a scalar or a 1-D tensor");
+
+    std::vector<const opencv_onnx::NodeProto*> uses;
+    bool used_in_subgraph = false;
+    findUses(*curr_graph_proto, seq_name, uses, used_in_subgraph);
+    bool is_static = have_split && split_rank == 1 && nparts > 0 && !used_in_subgraph && !uses.empty();
+    for (const auto* use : uses) {
+        if (!is_static)
+            break;
+        const std::string idx_name = use->input_size() > 1 ? use->input(1) : std::string();
+        const opencv_onnx::NodeProto* idx_producer = findProducer(*curr_graph_proto, idx_name);
+        is_static = use->op_type() == "SequenceAt" && use->input(0) == seq_name &&
+            ((net.haveArg(remap(idx_name)) && net.isConstArg(net.getArg(remap(idx_name)))) ||
+             (idx_producer && idx_producer->op_type() == "Constant"));
+    }
+
+    if (is_static) {
+        // write a part straight into the first SequenceAt that reads it, to save a copy
+        seq.parts.resize(nparts);
+        for (const auto* use : uses) {
+            const std::string idx_name = remap(use->input(1)), out_name = remap(use->output(0));
+            if (net.haveArg(out_name))
+                continue;
+            Mat idx;
+            if (net.haveArg(idx_name))
+                idx = net.argTensor(net.getArg(idx_name));
+            else if (const opencv_onnx::NodeProto* p = findProducer(*curr_graph_proto, use->input(1)))
+                for (const auto& attr : p->attribute())  // a Constant that comes later in the graph
+                    if (attr.name() == "value")
+                        idx = parseTensor(attr.t());
+            if (idx.total() != 1)
+                continue;
+            int64_t k = tensorToScalar<int64_t>(idx);
+            k = k < 0 ? k + nparts : k;
+            if (0 <= k && k < nparts && seq.parts[k].idx <= 0)
+                seq.parts[k] = net.getArg(out_name);
+        }
+        for (int k = 0; k < nparts; k++)
+            if (seq.parts[k].idx <= 0)
+                seq.parts[k] = netimpl->newArg(base + format("/part%d", k), DNN_ARG_TEMP);
+        LayerParams lp;
+        lp.set("axis", seq.axis);
+        addLoweredLayer("Split2", lp, {seq.data, split}, seq.parts);
+    } else if (have_split && split_rank == 1) {
+        // part k is [starts[k], ends[k]) along the axis
+        seq.starts = netimpl->newArg(base + "/starts", DNN_ARG_TEMP);
+        seq.ends = netimpl->newArg(base + "/ends", DNN_ARG_TEMP);
+        LayerParams lp;
+        lp.set("axis", 0);
+        addLoweredLayer("CumSum", lp, {split}, {seq.ends});
+        lp.set("exclusive", 1);
+        addLoweredLayer("CumSum", lp, {split}, {seq.starts});
+    } else {
+        // parts of 'split' elements (1 if absent), the last one may be shorter
+        Arg step;
+        if (!have_split) {
+            step = netimpl->newConstArg(base + "/step", int64Tensor({1}, true));
+            seq.squeeze = layerParams.get<int>("keepdims", 1) == 0;
+        } else {
+            step = netimpl->newArg(base + "/step", DNN_ARG_TEMP);
+            LayerParams lp;
+            lp.set("to", (int)opencv_onnx::TensorProto_DataType_INT64);
+            addLoweredLayer("Cast2", lp, {split}, {step});
+        }
+        Arg zero = netimpl->newConstArg(base + "/zero", int64Tensor({0}, true));
+        Arg dim = netimpl->newArg(base + "/dim", DNN_ARG_TEMP);
+        Arg next = netimpl->newArg(base + "/next", DNN_ARG_TEMP);
+        seq.starts = netimpl->newArg(base + "/starts", DNN_ARG_TEMP);
+        seq.ends = netimpl->newArg(base + "/ends", DNN_ARG_TEMP);
+        LayerParams shape_lp, add_lp, min_lp, range_lp;
+        shape_lp.set("start", seq.axis);
+        shape_lp.set("end", seq.axis == -1 ? INT_MAX : seq.axis + 1);
+        add_lp.set("operation", "add");
+        min_lp.set("operation", "min");
+        addLoweredLayer("Shape", shape_lp, {seq.data}, {dim});
+        addLoweredLayer("Range", range_lp, {zero, dim, step}, {seq.starts});
+        addLoweredLayer("NaryEltwise", add_lp, {seq.starts, step}, {next});
+        addLoweredLayer("NaryEltwise", min_lp, {next, dim}, {seq.ends});
+    }
+    split_sequences[node_outputs[0].idx] = seq;
+}
+
+void ONNXImporter2::parseSequenceAt(LayerParams&, const opencv_onnx::NodeProto& node_proto)
+{
+    auto it = split_sequences.find(node_inputs[0].idx);
+    if (it == split_sequences.end())
+        return unsupportedSequenceUse(node_proto, "only sequences made by SplitToSequence can be read");
+    const SplitSequence& seq = it->second;
+    Arg index = node_inputs[1], out = node_outputs[0];
+    const std::string base = remap(node_proto.output(0));
+
+    if (!seq.parts.empty()) {
+        if (!net.isConstArg(index))
+            return unsupportedSequenceUse(node_proto, "runtime index into a split read elsewhere at constant indices");
+        const int nparts = (int)seq.parts.size();
+        int64_t k = tensorToScalar<int64_t>(net.argTensor(index));
+        CV_CheckTrue(-nparts <= k && k < nparts, "SequenceAt: index is out of range");
+        Arg part = seq.parts[k < 0 ? k + nparts : k];
+        if (part.idx != out.idx)
+            addLoweredLayer("Identity", LayerParams(), {part}, {out});
+        return;
+    }
+
+    // out = data[starts[index] : ends[index]] along the axis
+    Arg index1 = netimpl->newArg(base + "/index", DNN_ARG_TEMP);
+    Arg start = netimpl->newArg(base + "/start", DNN_ARG_TEMP);
+    Arg end = netimpl->newArg(base + "/end", DNN_ARG_TEMP);
+    Arg axes = netimpl->newConstArg(base + "/axes", int64Tensor({seq.axis}));
+    Arg sliced = seq.squeeze ? netimpl->newArg(base + "/part", DNN_ARG_TEMP) : out;
+    LayerParams lp;
+    addLoweredLayer("Reshape2", lp, {index, netimpl->newConstArg(base + "/shape", int64Tensor({1}))}, {index1});
+    lp.set("axis", 0);
+    addLoweredLayer("Gather2", lp, {seq.starts, index1}, {start});
+    addLoweredLayer("Gather2", lp, {seq.ends, index1}, {end});
+    addLoweredLayer("Slice2", LayerParams(), {seq.data, start, end, axes}, {sliced});
+    if (seq.squeeze)
+        addLoweredLayer("Squeeze", LayerParams(), {sliced, axes}, {out});
+}
+
+// An empty list is an empty 1-D tensor; Concat2 skips it once a real element is appended.
+void ONNXImporter2::parseSequenceEmpty(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
+{
+    int type = dataType2cv(layerParams.get<int>("dtype", opencv_onnx::TensorProto_DataType_FLOAT));
+    CV_Assert(type >= 0);
+    layerParams.blobs.assign(1, Mat(std::vector<int>{0}, type));
+    parseConstant(layerParams, node_proto);
+}
+
+// Appending to a list concatenates right away, on the axis of the ConcatFromSequence that reads it.
+// A list grown over n Loop iterations is copied n times, O(n^2) elements in total; fine for short loops.
+void ONNXImporter2::parseSequenceInsert(LayerParams&, const opencv_onnx::NodeProto& node_proto)
+{
+    if (node_proto.input_size() > 2 && !node_proto.input(2).empty())
+        return unsupportedSequenceUse(node_proto, "insert at a position");
+    auto out_it = sequence_lists.find(std::make_pair(curr_graph_scope, node_proto.output(0)));
+    auto in_it = sequence_lists.find(std::make_pair(curr_graph_scope, node_proto.input(0)));
+    if (out_it == sequence_lists.end() || out_it->second.first == INT_MIN ||
+        in_it == sequence_lists.end() || in_it->second != out_it->second ||
+        split_sequences.count(node_inputs[0].idx))
+        return unsupportedSequenceUse(node_proto, "the list must end in one ConcatFromSequence");
+    const int axis = out_it->second.first;
+    Arg elem = node_inputs[1];
+    if (out_it->second.second) {
+        Arg unsqueezed = netimpl->newArg(remap(node_proto.output(0)) + "/elem", DNN_ARG_TEMP);
+        Arg axes = netimpl->newConstArg(remap(node_proto.output(0)) + "/axes", int64Tensor({axis}));
+        addLoweredLayer("Unsqueeze", LayerParams(), {elem, axes}, {unsqueezed});
+        elem = unsqueezed;
+    }
+    LayerParams lp;
+    lp.set("axis", axis);
+    addLoweredLayer("Concat2", lp, {node_inputs[0], elem}, {node_outputs[0]});
+}
+
+// The list is already the concatenated tensor.
+void ONNXImporter2::parseConcatFromSequence(LayerParams&, const opencv_onnx::NodeProto& node_proto)
+{
+    auto it = sequence_lists.find(std::make_pair(curr_graph_scope, node_proto.input(0)));
+    std::pair<int, int> concat(intAttr(node_proto, "axis", INT_MIN), intAttr(node_proto, "new_axis", 0));
+    if (it == sequence_lists.end() || it->second != concat || concat.first == INT_MIN ||
+        split_sequences.count(node_inputs[0].idx))
+        return unsupportedSequenceUse(node_proto, "only lists built by SequenceInsert can be concatenated");
+    addLoweredLayer("Identity", LayerParams(), {node_inputs[0]}, {node_outputs[0]});
 }
 
 // https://github.com/onnx/onnx/blob/master/docs/Operators.md#Resize
@@ -3727,27 +4098,18 @@ void ONNXImporter2::addComputedLayer(const std::string& type, LayerParams& lp,
                                      const std::vector<std::string>& inNames,
                                      const std::vector<std::string>& outNames)
 {
-    lp.type = type;
-    Ptr<Layer> layer = LayerFactory::createLayerInstance(type, lp);
-    if (!layer) {
-        rememberMissingOp(type);
-        raiseError();
-        return;
-    }
-    layer->inputs.clear();
+    std::vector<Arg> inputs, outputs;
     for (const std::string& n : inNames) {
         if (!net.haveArg(n)) {
             CV_LOG_ERROR(NULL, "DNN/ONNX: unknown input '" << n << "' of computed layer '" << lp.name << "'");
             raiseError();
             return;
         }
-        layer->inputs.push_back(net.getArg(n));
+        inputs.push_back(net.getArg(n));
     }
-    layer->outputs.clear();
     for (const std::string& n : outNames)
-        layer->outputs.push_back(net.getArg(n));
-    layer->netimpl = netimpl;
-    curr_prog.push_back(layer);
+        outputs.push_back(net.getArg(n));
+    addLoweredLayer(type, lp, inputs, outputs);
 }
 
 std::string ONNXImporter2::inlineSubgraph(const opencv_onnx::GraphProto& g,
@@ -3849,6 +4211,11 @@ void ONNXImporter2::buildDispatchMap_ONNX_AI()
     dispatch["GatherElements"] = &ONNXImporter2::parseGatherElements;
     dispatch["Concat"] = &ONNXImporter2::parseConcat;
     dispatch["Loop"] = &ONNXImporter2::parseLoop;
+    dispatch["SplitToSequence"] = &ONNXImporter2::parseSplitToSequence;
+    dispatch["SequenceAt"] = &ONNXImporter2::parseSequenceAt;
+    dispatch["SequenceEmpty"] = &ONNXImporter2::parseSequenceEmpty;
+    dispatch["SequenceInsert"] = &ONNXImporter2::parseSequenceInsert;
+    dispatch["ConcatFromSequence"] = &ONNXImporter2::parseConcatFromSequence;
     dispatch["Scan"] = &ONNXImporter2::parseScan;
     dispatch["If"] = &ONNXImporter2::parseIf;
     dispatch["Resize"] = &ONNXImporter2::parseResize2;
