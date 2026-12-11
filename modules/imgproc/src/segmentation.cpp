@@ -41,7 +41,9 @@
 //M*/
 
 #include "precomp.hpp"
+#include "opencv2/core/softfloat.hpp"
 
+#include <cstring>
 #include <queue>
 #include <set>
 
@@ -386,6 +388,28 @@ template<typename Height> struct WatershedNDEntry
     }
 };
 
+bool watershedNDIsFinite(const uchar*)
+{
+    return true;
+}
+
+// Inspect the stored bits so this check is valid in fast-math builds as well.
+bool watershedNDIsFinite(const float* value)
+{
+    uint32_t bits;
+    std::memcpy(&bits, value, sizeof(bits));
+    const cv::softfloat height = cv::softfloat::fromRaw(bits);
+    return !height.isNaN() && !height.isInf();
+}
+
+bool watershedNDIsFinite(const double* value)
+{
+    uint64_t bits;
+    std::memcpy(&bits, value, sizeof(bits));
+    const cv::softdouble height = cv::softdouble::fromRaw(bits);
+    return !height.isNaN() && !height.isInf();
+}
+
 template<typename Height>
 void watershedNDFlood(const cv::Mat& image, const cv::Mat& markers, const cv::Mat& mask,
                       const std::vector<WatershedNDNeighbor>& neighbors, cv::Mat& labels)
@@ -401,7 +425,7 @@ void watershedNDFlood(const cv::Mat& image, const cv::Mat& markers, const cv::Ma
     {
         if (!domain[index])
             continue;
-        CV_Assert(seeds[index] >= 0 && std::isfinite(heights[index]));
+        CV_Assert(seeds[index] >= 0 && watershedNDIsFinite(heights + index));
         if (seeds[index] > 0)
         {
             output[index] = seeds[index];
@@ -470,6 +494,8 @@ void cv::watershedND(InputArray _topography, InputArray _markers, InputArray _ma
     CV_Assert(markers.size == topography.size && markers.type() == CV_32SC1);
     CV_Assert(mask.size == topography.size && (mask.type() == CV_BoolC1 || mask.type() == CV_8UC1));
     CV_Assert(!_labels.fixedType() || _labels.type() == CV_32SC1);
+    CV_Assert(!_labels.fixedSize() || _labels.shape() == topography.size);
+    CV_Assert(_labels.kind() != _InputArray::STD_VECTOR || topography.dims == 1);
     const auto neighbors = watershedNDNeighbors(_connectivity.getMat(), topography.dims);
 
     if (!topography.isContinuous())
@@ -492,10 +518,23 @@ void cv::watershedND(InputArray _topography, InputArray _markers, InputArray _ma
         watershedNDFlood<double>(topography, markers, mask, neighbors, labels);
         break;
     }
+    // An aliased UMat can be reallocated as labels, so drop input mappings first.
+    topography.release();
+    markers.release();
+    mask.release();
+
     // copyTo may treat 1D arrays and 2D vector-shaped outputs as interchangeable.
     if ((_labels.isMat() || _labels.isUMat()) && !_labels.empty() && _labels.dims() != labels.dims)
         _labels.release();
-    labels.copyTo(_labels);
+    if (_labels.isUMat())
+    {
+        // Copy through the host view so UMat aliases and strided n-D ROIs work.
+        _labels.create(labels.size, labels.type());
+        Mat destination = _labels.getUMatRef().getMat(ACCESS_WRITE);
+        labels.copyTo(destination);
+    }
+    else
+        labels.copyTo(_labels);
 }
 
 

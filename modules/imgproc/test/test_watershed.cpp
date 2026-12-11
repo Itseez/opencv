@@ -177,6 +177,14 @@ TEST(Imgproc_WatershedND, flat_four_dimensional_roi)
     const int expected[] = {123, 9, 9, 2, 123, 123, 9, 9, 2, 123};
     for (size_t i = 0; i < output.total(); ++i)
         EXPECT_EQ(expected[i], output.ptr<int>()[i]) << i;
+
+    UMat umatOutput(4, sizes, CV_32S);
+    umatOutput.getMat(ACCESS_WRITE).setTo(123);
+    UMat umatOutputRoi = umatOutput(ranges);
+    watershedND(topography(ranges), markers(ranges), mask(ranges), offsets, umatOutputRoi);
+    const Mat mapped = umatOutput.getMat(ACCESS_READ);
+    for (size_t i = 0; i < mapped.total(); ++i)
+        EXPECT_EQ(expected[i], mapped.ptr<int>()[i]) << i;
 }
 
 TEST(Imgproc_WatershedND, invalid_inputs)
@@ -191,8 +199,13 @@ TEST(Imgproc_WatershedND, invalid_inputs)
     EXPECT_THROW(watershedND(topography, markers, mask, offsets.row(0), result), cv::Exception);
     EXPECT_THROW(watershedND(topography, markers, Mat::ones(2, 4, CV_8U), offsets, result),
                  cv::Exception);
-    topography.at<float>(0, 0, 0) = std::numeric_limits<float>::quiet_NaN();
-    EXPECT_THROW(watershedND(topography, markers, mask, offsets, result), cv::Exception);
+    for (float value : {std::numeric_limits<float>::quiet_NaN(),
+                        std::numeric_limits<float>::infinity(),
+                       -std::numeric_limits<float>::infinity()})
+    {
+        topography.at<float>(0, 0, 0) = value;
+        EXPECT_THROW(watershedND(topography, markers, mask, offsets, result), cv::Exception);
+    }
     topography.at<float>(0, 0, 0) = 0;
     markers.at<int>(0, 0, 0) = -1;
     EXPECT_THROW(watershedND(topography, markers, mask, offsets, result), cv::Exception);
@@ -226,6 +239,49 @@ TEST(Imgproc_WatershedND, one_dimensional_path_priority_and_output_shape)
     const int expected[] = {11, 11, 11, 22, 22, 22};
     for (int i = 0; i < 6; ++i)
         EXPECT_EQ(expected[i], labels.ptr<int>()[i]) << i;
+}
+
+
+TEST(Imgproc_WatershedND, rejects_output_with_wrong_shape)
+{
+    const Mat topography(6, 1, CV_8U, Scalar::all(0));
+    const Mat markers = Mat_<int>({6, 1}, {7, 0, 0, 0, 0, 0});
+    const Mat mask(6, 1, CV_8U, Scalar::all(255));
+    const Mat offsets = Mat_<int>({2, 2}, {-1, 0, 1, 0});
+
+    Matx<int, 1, 6> transposed;
+    EXPECT_THROW(watershedND(topography, markers, mask, offsets, transposed), cv::Exception);
+    std::vector<int> vector;
+    EXPECT_THROW(watershedND(topography, markers, mask, offsets, vector), cv::Exception);
+
+    Matx<int, 6, 1> sameShape;
+    watershedND(topography, markers, mask, offsets, sameShape);
+    for (int i = 0; i < 6; ++i)
+        EXPECT_EQ(7, sameShape(i, 0));
+
+    const Mat offsets1D = Mat_<int>({2, 1}, {-1, 1});
+    watershedND(topography.reshape(1, {6}), markers.reshape(1, {6}),
+                mask.reshape(1, {6}), offsets1D, vector);
+    EXPECT_EQ(std::vector<int>(6, 7), vector);
+}
+
+TEST(Imgproc_WatershedND, umat_inputs_can_be_output)
+{
+    const Mat topography(2, 3, CV_8U, Scalar::all(0));
+    const Mat mask(2, 3, CV_8U, Scalar::all(255));
+    const Mat offsets = Mat_<int>({4, 2}, {-1, 0, 0, -1, 0, 1, 1, 0});
+    const Mat seeds = Mat_<int>({2, 3}, {1000, 0, 0, 0, 0, 0});
+    UMat markers;
+    seeds.copyTo(markers);
+
+    watershedND(topography, markers, mask, offsets, markers);
+    EXPECT_EQ(0, countNonZero(markers.getMat(ACCESS_READ) != 1000));
+
+    UMat aliasedTopography;
+    topography.copyTo(aliasedTopography);
+    watershedND(aliasedTopography, seeds, mask, offsets, aliasedTopography);
+    ASSERT_EQ(CV_32S, aliasedTopography.type());
+    EXPECT_EQ(0, countNonZero(aliasedTopography.getMat(ACCESS_READ) != 1000));
 }
 
 }} // namespace
