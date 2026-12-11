@@ -39,6 +39,8 @@ __kernel void sepFilter3x3_8UC1_cols16_rows2(__global const uint* src, int src_s
 #elif defined (BORDER_REPLICATE) || defined(BORDER_REFLECT)
     line[0] = (y == 0) ? line[1] : vload4(0, src + src_index);
     line[3] = (y == (rows - 2)) ? line[2] : vload4(0, src + src_index + 3 * (src_step / 4));
+#else
+#error No extrapolation method
 #endif
 
     __global uchar *src_p = (__global uchar *)src;
