@@ -1826,21 +1826,8 @@ string Net::Impl::dump(bool forceAllocation) const
         }
     }
     std::vector<string> colors = { "#ffffb3", "#fccde5", "#8dd3c7", "#bebada", "#80b1d3", "#fdb462", "#ff4848", "#b35151", "#b266ff", "#b266ff", "#3cb371", "#ffcab3"};
-    string backend;
-    switch (prefBackend)
-    {
-    case DNN_BACKEND_DEFAULT: backend = "DEFAULT/"; break;
-    case DNN_BACKEND_INFERENCE_ENGINE:  // fallthru
-    case DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019:  // fallthru
-    case DNN_BACKEND_INFERENCE_ENGINE_NGRAPH: backend = "OpenVINO/"; break;
-    case DNN_BACKEND_OPENCV: backend = "OCV/"; break;
-    case DNN_BACKEND_VKCOM: backend = "VULKAN/"; break;
-    case DNN_BACKEND_CUDA: backend = "CUDA/"; break;
-    case DNN_BACKEND_WEBNN: backend = "WEBNN/"; break;
-    case DNN_BACKEND_TIMVX: backend = "TIMVX/"; break;
-    case DNN_BACKEND_CANN: backend = "CANN/"; break;
-        // don't use default:
-    }
+    const string backend = getBackendName(prefBackend) + "/";
+    const string opencvBackend = getBackendName(DNN_BACKEND_OPENCV) + "/";
     out << "digraph G {\n";
     // Add nodes
     for (std::map<int, LayerData>::const_iterator it = map.begin(); it != map.end(); ++it)
@@ -1980,55 +1967,45 @@ string Net::Impl::dump(bool forceAllocation) const
         std::map<int, Ptr<BackendNode>>::const_iterator ibn = ld.backendNodes.find(prefBackend);
         if (ibn != ld.backendNodes.end())
             layerBackend = ibn->second;
-        out << (!layerBackend.empty() ? backend : "OCV/");
+        out << (!layerBackend.empty() ? backend : opencvBackend);
         int colorId = 0;
         const Target target = ld.layerInstance.empty()
                 ? DNN_TARGET_CPU
                 : (Target)(ld.layerInstance->preferableTarget);  // TODO fix preferableTarget type
+        out << getTargetName(target);
         switch (target)
         {
         case DNN_TARGET_CPU:
-            out << "CPU";
             colorId = layerBackend.empty() ? 0 : 5;
             break;
         case DNN_TARGET_OPENCL:
-            out << "OCL";
             colorId = 1;
             break;
         case DNN_TARGET_OPENCL_FP16:
-            out << "OCL_FP16";
             colorId = 2;
             break;
         case DNN_TARGET_MYRIAD:
-            out << "MYRIAD";
             colorId = 3;
             break;
         case DNN_TARGET_HDDL:
-            out << "HDDL";
             colorId = 8;
             break;
         case DNN_TARGET_VULKAN:
-            out << "VULKAN";
             colorId = 7;
             break;
         case DNN_TARGET_FPGA:
-            out << "FPGA";
             colorId = 4;
             break;
         case DNN_TARGET_CUDA:
-            out << "CUDA";
             colorId = 5;
             break;
         case DNN_TARGET_CUDA_FP16:
-            out << "CUDA_FP16";
             colorId = 6;
             break;
         case DNN_TARGET_NPU:
-            out << "NPU";
             colorId = 9;
             break;
         case DNN_TARGET_CPU_FP16:
-            out << "CPU_FP16";
             colorId = 10;
             break;
             // don't use default:
@@ -2232,43 +2209,6 @@ string Net::Impl::dumpToPbtxt(bool forceAllocation) const {
     Backend prefBackend = (Backend)preferableBackend;
     Target prefTarget = (Target)preferableTarget;
 
-    auto GetBackendName = [] (int backendId) {
-        std::string backend = "Unknown";
-        switch (backendId) {
-            case DNN_BACKEND_DEFAULT:   backend = "DEFAULT"; break;
-            #if CV_VERSION_MAJOR <= 4
-            case DNN_BACKEND_HALIDE:    backend = "HALIDE"; break;
-            #endif
-            case DNN_BACKEND_INFERENCE_ENGINE:  // fallthru
-            case DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019:  // fallthru
-            case DNN_BACKEND_INFERENCE_ENGINE_NGRAPH: backend = "OpenVINO"; break;
-            case DNN_BACKEND_OPENCV:    backend = "OCV"; break;
-            case DNN_BACKEND_VKCOM:     backend = "VULKAN"; break;
-            case DNN_BACKEND_CUDA:      backend = "CUDA"; break;
-            case DNN_BACKEND_WEBNN:     backend = "WEBNN"; break;
-            case DNN_BACKEND_TIMVX:     backend = "TIMVX"; break;
-            case DNN_BACKEND_CANN:      backend = "CANN"; break;
-        }
-        return backend;
-    };
-    auto GetTargetName = [] (int targetId) {
-        std::string target = "Unknown";
-        switch (targetId) {
-            case DNN_TARGET_CPU:         target = "CPU"; break;
-            case DNN_TARGET_OPENCL:      target = "OCL"; break;
-            case DNN_TARGET_OPENCL_FP16: target = "OCL_FP16"; break;
-            case DNN_TARGET_MYRIAD:      target = "MYRIAD"; break;
-            case DNN_TARGET_VULKAN:      target = "VULKAN"; break;
-            case DNN_TARGET_FPGA:        target = "FPGA"; break;
-            case DNN_TARGET_CUDA:        target = "CUDA"; break;
-            case DNN_TARGET_CUDA_FP16:   target = "CUDA_FP16"; break;
-            case DNN_TARGET_HDDL:        target = "HDDL"; break;
-            case DNN_TARGET_NPU:         target = "NPU"; break;
-            case DNN_TARGET_CPU_FP16:    target = "CPU_FP16"; break;
-        }
-        return target;
-    };
-
     const int num_indent_spaces = 2;
     std::string indent_spaces(num_indent_spaces, ' ');
     out << "producer_name: \"opencv dnn\"\n"
@@ -2331,9 +2271,9 @@ string Net::Impl::dumpToPbtxt(bool forceAllocation) const {
             const auto &params = ld.params;
             // Collect backend and target
             const Backend backend = ld.backendNodes.find(prefBackend) == ld.backendNodes.end() ? DNN_BACKEND_OPENCV : prefBackend;
-            const std::string backend_name = GetBackendName(backend);
+            const std::string backend_name = getBackendName(backend);
             const Target target = ld.layerInstance.empty() ? DNN_TARGET_CPU : (Target)(ld.layerInstance->preferableTarget);
-            const std::string target_name = GetTargetName(target);
+            const std::string target_name = getTargetName(target);
             dumpLayerToString(out, inputs, outputs, name, op_type, params, backend_name, target_name, num_indent_spaces + 2);
             out << indent_spaces << "}\n"; // node{}
         }
@@ -2350,11 +2290,11 @@ string Net::Impl::dumpToPbtxt(bool forceAllocation) const {
     // Add preferable backend and target as metadata
     out << "metadata_props {\n";
     out << indent_spaces << format("  key: \"%s\"", "Preferable Backend")
-        << indent_spaces << format("  value: \"%s\"", GetBackendName(prefBackend).c_str());
+        << indent_spaces << format("  value: \"%s\"", getBackendName(prefBackend).c_str());
     out << "}\n"; // metadata_props{}
     out << "metadata_props {\n";
     out << indent_spaces << format("  key: \"%s\"", "Preferable Target")
-        << indent_spaces << format("  value: \"%s\"", GetTargetName(prefTarget).c_str());
+        << indent_spaces << format("  value: \"%s\"", getTargetName(prefTarget).c_str());
     out << "}\n"; // metadata_props{}
 
     return out.str();

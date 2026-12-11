@@ -76,7 +76,7 @@ const string target_keys = format(
     "cuda: CUDA, "
     "cuda_fp16: CUDA fp16 (half-float preprocess) }");
 
-string keys = param_keys + backend_keys + target_keys;
+string keys = param_keys + backend_keys + target_keys + engine_keys;
 bool drawing = false;
 Mat maskGray;
 int brush_size = 15;
@@ -129,11 +129,14 @@ int main(int argc, char **argv)
 
     cout<<"Model loading..."<<endl;
 
-    EngineType engine = ENGINE_OPENCV;
+    int engineId = getEngineID(parser.get<String>("engine"));
+    int backendId = getBackendID(backend);
+    int targetId = getTargetID(target);
 
-    Net net = readNetFromONNX(modelPath, engine);
-    net.setPreferableBackend(getBackendID(backend));
-    net.setPreferableTarget(getTargetID(target));
+    Net net = readNetFromONNX(modelPath, engineId);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    printBackendInfo(net, backendId, targetId);
 
     FontFace fontFace("sans");
 

@@ -49,6 +49,11 @@ def get_args_parser(func_args):
                          "vulkan: Vulkan, "
                          "cuda: CUDA, "
                          "cuda_fp16: CUDA fp16 (half-float preprocess)")
+    parser.add_argument('--engine', default="auto", type=str, choices=engines,
+                    help="Choose one of DNN engines: "
+                         "auto: automatically (by default), "
+                         "opencv: OpenCV DNN engine, "
+                         "ort: ONNX Runtime")
 
 
     args, _ = parser.parse_known_args()
@@ -83,12 +88,15 @@ def main(func_args=None):
             labels = f.read().rstrip('\n').split('\n')
 
     # Load a network
-    engine = cv.dnn.ENGINE_OPENCV
+    engine = get_engine_id(args.engine)
+    backend = get_backend_id(args.backend)
+    target = get_target_id(args.target)
     net = cv.dnn.readNetFromONNX(args.model, engine)
-    net.setPreferableBackend(get_backend_id(args.backend))
-    net.setPreferableTarget(get_target_id(args.target))
+    net.setPreferableBackend(backend)
+    net.setPreferableTarget(target)
     if hasattr(cv.dnn, 'DNN_PROFILE_SUMMARY'):
         net.setProfilingMode(cv.dnn.DNN_PROFILE_SUMMARY)
+    print_backend_info(net, backend, target)
 
     winName = 'Deep learning image classification in OpenCV'
     cv.namedWindow(winName, cv.WINDOW_NORMAL)

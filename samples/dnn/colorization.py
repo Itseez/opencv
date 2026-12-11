@@ -5,6 +5,7 @@ import numpy as np
 import argparse
 import cv2 as cv
 import numpy as np
+from common import print_backend_info
 
 def parse_args():
     backends = (cv.dnn.DNN_BACKEND_DEFAULT, cv.dnn.DNN_BACKEND_INFERENCE_ENGINE,
@@ -32,6 +33,12 @@ def parse_args():
                              '%d: Vulkan, '
                              '%d: CUDA, '
                              '%d: CUDA fp16 (half-float preprocess)'% targets)
+    engines = (cv.dnn.ENGINE_AUTO, cv.dnn.ENGINE_OPENCV, cv.dnn.ENGINE_ORT)
+    parser.add_argument('--engine', choices=engines, default=cv.dnn.ENGINE_AUTO, type=int,
+                        help="Choose one of DNN engines: "
+                             "%d: auto (by default), "
+                             "%d: OpenCV DNN engine, "
+                             "%d: ONNX Runtime" % engines)
     args = parser.parse_args()
     return args
 
@@ -44,10 +51,11 @@ if __name__ == '__main__':
     img_gray_rs *= (100.0 / 255.0)      # Scale L channel to 0-100 range
 
     onnx_model_path = args.onnx_model_path  # Update this path to your ONNX model's path
-    engine = cv.dnn.ENGINE_OPENCV
+    engine = args.engine
     session = cv.dnn.readNetFromONNX(onnx_model_path, engine)
     session.setPreferableBackend(args.backend)
     session.setPreferableTarget(args.target)
+    print_backend_info(session, args.backend, args.target)
 
     # Process each image in the batch (assuming batch processing is needed)
     blob = cv.dnn.blobFromImage(img_gray_rs, swapRB=False)  # Adjust swapRB according to your model's training

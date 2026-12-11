@@ -64,7 +64,7 @@ const string target_keys = format(
                     "cuda: CUDA, "
                     "cuda_fp16: CUDA fp16 (half-float preprocess) }");
 
-string keys = param_keys + backend_keys + target_keys;
+string keys = param_keys + backend_keys + target_keys + engine_keys;
 
 float confThreshold, nmsThreshold, scale, paddingValue;
 vector<string> labels;
@@ -220,13 +220,15 @@ int main(int argc, char** argv)
         }
     }
     //![read_net]
-    EngineType engine = ENGINE_OPENCV;
-    Net net = readNet(modelPath, configPath, "", engine);
+    int engine = getEngineID(parser.get<String>("engine"));
     int backend = getBackendID(parser.get<String>("backend"));
+    int target = getTargetID(parser.get<String>("target"));
+    Net net = readNet(modelPath, configPath, "", engine);
     net.setPreferableBackend(backend);
-    net.setPreferableTarget(getTargetID(parser.get<String>("target")));
+    net.setPreferableTarget(target);
     net.setProfilingMode(DNN_PROFILE_SUMMARY);
     //![read_net]
+    printBackendInfo(net, backend, target);
 
     // Create a window
     static const string kWinName = "Deep learning object detection in OpenCV";

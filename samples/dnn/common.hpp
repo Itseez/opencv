@@ -1,4 +1,5 @@
 #include <opencv2/core/utils/filesystem.hpp>
+#include <opencv2/dnn.hpp>
 #include<iostream>
 using namespace cv;
 
@@ -45,6 +46,33 @@ inline int getTargetID(const String& target) {
     }else {
         throw std::invalid_argument("Invalid target name: " + target);
     }
+}
+
+inline int getEngineID(const String& engine) {
+    std::map<String, int> engineIDs = {
+        {"auto", cv::dnn::ENGINE_AUTO},
+        {"opencv", cv::dnn::ENGINE_OPENCV},
+        {"ort", cv::dnn::ENGINE_ORT}
+    };
+    if(engineIDs.find(engine) != engineIDs.end()){
+        return engineIDs[engine];
+    }else {
+        throw std::invalid_argument("Invalid engine name: " + engine);
+    }
+}
+
+const std::string engine_keys =
+    "{ engine | auto | Choose one of DNN engines: "
+                    "auto: automatically (by default), "
+                    "opencv: OpenCV DNN engine, "
+                    "ort: ONNX Runtime }";
+
+/** @brief Prints the engine the network runs on, plus the requested backend and target. */
+inline void printBackendInfo(const cv::dnn::Net& net, int backend, int target)
+{
+    std::cout << "DNN engine: " << cv::dnn::getEngineName(net.getEngine())
+              << " (requested backend: " << cv::dnn::getBackendName(backend)
+              << ", target: " << cv::dnn::getTargetName(target) << ")" << std::endl;
 }
 
 std::string genArgument(const std::string& argName, const std::string& help,
