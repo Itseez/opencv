@@ -336,4 +336,108 @@ TEST(Photo_InpaintTelea, tiny_2x2_rounding)
     EXPECT_EQ(62, (int)dst.at<uchar>(1, 1));
 }
 
+typedef testing::TestWithParam<tuple<perf::MatType, InpaintAlgo>> Photo_Inpaint1D;
+
+TEST_P(Photo_Inpaint1D, bounds_and_canary_isolation)
+{
+    const int type = get<0>(GetParam());
+    const int flag = get<1>(GetParam());
+    const int depth = CV_MAT_DEPTH(type);
+    const int cn = CV_MAT_CN(type);
+
+    auto makeRamp = [&](int rows, int cols) {
+        Mat m(rows, cols, type);
+        for (int r = 0; r < rows; ++r)
+        {
+            for (int c = 0; c < cols; ++c)
+            {
+                const int idx = r * cols + c;
+                if (depth == CV_8U && cn == 1)
+                    m.at<uchar>(r, c) = static_cast<uchar>((idx * 37 + 19) % 256);
+                else if (depth == CV_16U)
+                    m.at<ushort>(r, c) = static_cast<ushort>((idx * 7919 + 101) % 65536);
+                else if (depth == CV_32F)
+                    m.at<float>(r, c) = static_cast<float>(idx * 13.5f + 2.25f);
+                else
+                    m.at<Vec3b>(r, c) = Vec3b(
+                        static_cast<uchar>((idx * 37 + 11) % 256),
+                        static_cast<uchar>((idx * 53 + 29) % 256),
+                        static_cast<uchar>((idx * 97 + 43) % 256));
+            }
+        }
+        return m;
+    };
+
+    const Scalar zeroFill = Scalar::all(0);
+    const Scalar highFill = depth == CV_32F ? Scalar::all(1000.0)
+                          : depth == CV_16U ? Scalar::all(65535.0)
+                                            : Scalar::all(255.0);
+
+    const Size shapes[] = { Size(1, 7), Size(7, 1), Size(1, 17), Size(17, 1) };
+    const int maskIndices[] = { 0, 3, 6 };
+
+    for (const Size& sz : shapes)
+    {
+        Mat src = makeRamp(sz.height, sz.width);
+        for (int mIdx : maskIndices)
+        {
+            Mat mask = Mat::zeros(sz, CV_8U);
+            if (sz.width == 1)
+                mask.at<uchar>(mIdx, 0) = 255;
+            else
+                mask.at<uchar>(0, mIdx) = 255;
+
+            // Exact-sized destination so ASan/bounds checks catch any OOB access
+            Mat dstExact(sz, type);
+            inpaint(src, mask, dstExact, 3, flag);
+
+            // Larger backing buffers filled with different sentinel values before/after ROI
+            const int len = std::max(sz.width, sz.height);
+            Mat backing0(len + 16, 1, type, zeroFill);
+            Mat backing1(len + 16, 1, type, highFill);
+            Mat roi0 = backing0.rowRange(4, 4 + len).reshape(cn, sz.height);
+            Mat roi1 = backing1.rowRange(4, 4 + len).reshape(cn, sz.height);
+            inpaint(src, mask, roi0, 3, flag);
+            inpaint(src, mask, roi1, 3, flag);
+
+            EXPECT_EQ(0.0, cv::norm(dstExact.reshape(1), roi0.reshape(1), NORM_INF));
+            EXPECT_EQ(0.0, cv::norm(roi0.reshape(1), roi1.reshape(1), NORM_INF));
+
+            // Strided 2D submatrix view inside a larger matrix
+            const int gridSide = len + 2;
+            Mat grid0(gridSide, gridSide, type, zeroFill);
+            Mat grid1(gridSide, gridSide, type, highFill);
+            Mat sub0 = sz.width == 1 ? grid0(Rect(gridSide / 2, 1, 1, len)) : grid0(Rect(1, gridSide / 2, len, 1));
+            Mat sub1 = sz.width == 1 ? grid1(Rect(gridSide / 2, 1, 1, len)) : grid1(Rect(1, gridSide / 2, len, 1));
+            inpaint(src, mask, sub0, 3, flag);
+            inpaint(src, mask, sub1, 3, flag);
+            EXPECT_EQ(0.0, cv::norm(dstExact.reshape(1), sub0.reshape(1), NORM_INF));
+            EXPECT_EQ(0.0, cv::norm(sub0.reshape(1), sub1.reshape(1), NORM_INF));
+        }
+
+        // Constant image should stay within rounding tolerance when middle pixel is masked
+        Mat constSrc(sz, type, Scalar::all(42));
+        Mat constMask = Mat::zeros(sz, CV_8U);
+        if (sz.width == 1)
+            constMask.at<uchar>(3, 0) = 255;
+        else
+            constMask.at<uchar>(0, 3) = 255;
+        Mat constDst;
+        inpaint(constSrc, constMask, constDst, 3, flag);
+        const double tol = depth == CV_32F ? 1e-4 : 1.0;
+        EXPECT_LE(cv::norm(constSrc.reshape(1), constDst.reshape(1), NORM_INF), tol);
+    }
+
+    // 1x1 edge cases (unmasked and fully masked)
+    Mat src1 = makeRamp(1, 1);
+    Mat dst1;
+    inpaint(src1, Mat::zeros(1, 1, CV_8U), dst1, 3, flag);
+    EXPECT_EQ(0.0, cv::norm(src1.reshape(1), dst1.reshape(1), NORM_INF));
+    inpaint(src1, Mat(1, 1, CV_8U, Scalar::all(255)), dst1, 3, flag);
+    EXPECT_EQ(0.0, cv::norm(src1.reshape(1), dst1.reshape(1), NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Photo_Inpaint1D,
+                        Combine(Values(CV_8UC1, CV_16UC1, CV_32FC1, CV_8UC3), InpaintAlgo::all()));
+
 }} // namespace
