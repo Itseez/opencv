@@ -1706,5 +1706,99 @@ TEST(Imgproc_BoxFilter, small_roi_parent_border)
     }
 }
 
+static Mat calcBoxFilter1DRef(const Mat& parent, const Rect& roi, Size ksize,
+                              Point anchor, int baseBorder, bool isolated)
+{
+    const int cn = parent.channels();
+    if (anchor.x < 0)
+        anchor.x = ksize.width / 2;
+    if (anchor.y < 0)
+        anchor.y = ksize.height / 2;
+
+    const Size wsz = isolated ? roi.size() : parent.size();
+    const Point ofs = isolated ? Point(0, 0) : roi.tl();
+    const Mat src = isolated ? parent(roi) : parent;
+
+    if (baseBorder != BORDER_CONSTANT)
+    {
+        if (wsz.height == 1)
+        {
+            ksize.height = 1;
+            anchor.y = 0;
+        }
+        if (wsz.width == 1)
+        {
+            ksize.width = 1;
+            anchor.x = 0;
+        }
+    }
+
+    Mat src64;
+    src.convertTo(src64, CV_64F);
+    Mat expected(roi.size(), CV_MAKETYPE(CV_64F, cn));
+    const double scale = 1.0 / (ksize.width * ksize.height);
+
+    for (int y = 0; y < roi.height; ++y)
+    for (int x = 0; x < roi.width; ++x)
+    for (int c = 0; c < cn; ++c)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < ksize.height; ++i)
+        {
+            const int py = borderInterpolate(ofs.y + y - anchor.y + i, wsz.height, baseBorder);
+            if (py < 0)
+                continue;
+            const double* row = src64.ptr<double>(py);
+            for (int j = 0; j < ksize.width; ++j)
+            {
+                const int px = borderInterpolate(ofs.x + x - anchor.x + j, wsz.width, baseBorder);
+                if (px >= 0)
+                    sum += row[px * cn + c];
+            }
+        }
+        expected.ptr<double>(y)[x * cn + c] = sum * scale;
+    }
+    return expected;
+}
+
+typedef testing::TestWithParam<tuple<int, int, bool> > Imgproc_BoxFilter_1D_BorderIsolated;
+
+TEST_P(Imgproc_BoxFilter_1D_BorderIsolated, accuracy)
+{
+    const int type = get<0>(GetParam());
+    const int baseBorder = get<1>(GetParam());
+    const bool isolated = get<2>(GetParam());
+    const int border = isolated ? (baseBorder | BORDER_ISOLATED) : baseBorder;
+    const double tol = CV_MAT_DEPTH(type) < CV_32F ? 1.0 : 1e-5;
+    const Size ksize(5, 5);
+    const Point anchors[] = { Point(-1, -1), Point(2, 2) };
+
+    Mat parent(32, 32, type);
+    RNG(42).fill(parent, RNG::UNIFORM, Scalar::all(10), Scalar::all(100));
+
+    const Rect rois[] = {
+        Rect(4, 5, 16, 1), // 1-row ROI: BORDER_CONSTANT|BORDER_ISOLATED must not clamp ksize.height
+        Rect(5, 4, 1, 16), // 1-col ROI: BORDER_CONSTANT|BORDER_ISOLATED must not clamp ksize.width
+    };
+
+    for (const Point& anchor : anchors)
+    for (const Rect& roi : rois)
+    {
+        SCOPED_TRACE(testing::Message() << "roi=" << roi << " anchor=" << anchor << " isolated=" << isolated);
+        Mat dst;
+        ASSERT_NO_THROW(boxFilter(parent(roi), dst, -1, ksize, anchor, true, border));
+
+        Mat dst64;
+        dst.convertTo(dst64, CV_64F);
+        Mat expected = calcBoxFilter1DRef(parent, roi, ksize, anchor, baseBorder, isolated);
+        EXPECT_LE(cvtest::norm(expected, dst64, NORM_INF), tol);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Imgproc, Imgproc_BoxFilter_1D_BorderIsolated, testing::Combine(
+    testing::Values(CV_8UC1, CV_32FC3),
+    testing::Values(BORDER_CONSTANT, BORDER_REPLICATE, BORDER_REFLECT, BORDER_REFLECT_101),
+    testing::Bool()));
+
 
 }} // namespace
