@@ -7,6 +7,7 @@
 #include "rvv_hal.hpp"
 #include "common.hpp"
 #include "opencv2/core/softfloat.hpp"
+#include <cfloat>
 #include <list>
 
 // Coverage matrix (depth x channels x interpolation). Entries not listed fall back to the
@@ -18,12 +19,14 @@
 // LINEAR             |  Y    Y    Y    Y   |  Y     Y     Y     Y    |  Y     Y     Y     Y
 // LINEAR_EXACT       |  Y    Y    Y    Y   |  -     -     -     -    |  n/a (core uses LINEAR)
 // AREA (2x2 fast)    |  Y    Y    Y    Y   |  Y     Y     Y     Y    |  -     -     -     -
-// AREA (generic dn)  |  Y    Y    Y    Y   |  -     -     -     -    |  -     -     -     -
+// AREA (integer dn)  |  Y**  Y**  Y**  Y** |  -     -     -     -    |  -     -     -     -
+// AREA (fractional)  |  Y    Y    Y    Y   |  -     -     -     -    |  -     -     -     -
 // AREA (upscale)     |  -  (falls back: core maps AREA upscale to LINEAR-like path)
 // CUBIC / LANCZOS4   |  -  (not implemented)
 //
 // Y* : NEAREST dispatches on element size in bytes (1..4), so 16UC1/16UC2/32FC1/32SC1 etc.
 //      are covered by the same gather kernels as 8UC2/8UC4.
+// Y**: only when the source size is an exact multiple of the destination size and scale_y <= 257.
 // Additional limits: width guards require cn*src_width (resp. cn*4*src_width for AREA
 // generic) to fit in ushort, since gather indices are 16-bit byte offsets.
 
@@ -1058,6 +1061,56 @@ static inline int resizeLinear(int src_type, const uchar *src_data, size_t src_s
     return CV_HAL_ERROR_NOT_IMPLEMENTED;
 }
 
+// 8U INTER_AREA with integer scales sx x sy: sum the sy rows in 16 bits, then the sx neighbours of each
+// channel in 32 bits, and round sum*(1.f/area) the way the CPU fast path does.
+static inline int resizeAreaInt(int start, int end, const uchar *src_data, size_t src_step, uchar *dst_data, size_t dst_step, int dst_width, int cn, int sx, int sy)
+{
+    const int span = sx * cn, swidth = dst_width * span;
+    const ptrdiff_t stride = span * sizeof(ushort);
+    const float scale = 1.f / (sx * sy);
+    std::vector<ushort> _colsum(swidth);
+    ushort* colsum = _colsum.data();
+
+    for (int i = start; i < end; i++)
+    {
+        const uchar* S = src_data + static_cast<size_t>(i) * sy * src_step;
+        int vl;
+        for (int j = 0; j < swidth; j += vl)
+        {
+            vl = __riscv_vsetvl_e8m2(swidth - j);
+            const uchar* p = S + j;
+            auto s = __riscv_vzext_vf2(__riscv_vle8_v_u8m2(p, vl), vl);
+            for (int k = 1; k < sy; k++)
+            {
+                p += src_step;
+                s = __riscv_vwaddu_wv(s, __riscv_vle8_v_u8m2(p, vl), vl);
+            }
+            __riscv_vse16(colsum + j, s, vl);
+        }
+
+        uchar* D = dst_data + i * dst_step;
+        for (int c = 0; c < cn; c++)
+        {
+            for (int x = 0; x < dst_width; x += vl)
+            {
+                vl = __riscv_vsetvl_e32m4(dst_width - x);
+                const ushort* q = colsum + x * span + c;
+                auto sum = __riscv_vzext_vf2(__riscv_vlse16_v_u16m2(q, stride, vl), vl);
+                for (int k = 1; k < sx; k++)
+                    sum = __riscv_vwaddu_wv(sum, __riscv_vlse16_v_u16m2(q + k * cn, stride, vl), vl);
+                auto r = __riscv_vfcvt_xu(__riscv_vfmul(__riscv_vfcvt_f(sum, vl), scale, vl), vl);
+                auto d = __riscv_vnclipu(__riscv_vnclipu(r, 0, __RISCV_VXRM_RNU, vl), 0, __RISCV_VXRM_RNU, vl);
+                if (cn == 1)
+                    __riscv_vse8(D + x, d, vl);
+                else
+                    __riscv_vsse8(D + x * cn + c, cn, d, vl);
+            }
+        }
+    }
+
+    return CV_HAL_ERROR_OK;
+}
+
 // the algorithm is copied from imgproc/src/resize.cpp,
 // in the function template static void resizeArea_ and template static void resizeAreaFast_
 static inline int resizeArea(int src_type, const uchar *src_data, size_t src_step, int src_width, int src_height, uchar *dst_data, size_t dst_step, int dst_width, int dst_height, double scale_x, double scale_y)
@@ -1093,6 +1146,19 @@ static inline int resizeArea(int src_type, const uchar *src_data, size_t src_ste
     }
     else
     {
+        // Integer scales must round sum*(1/area) like the CPU fast path; the weighted tables below can differ by one.
+        // Cases resizeAreaInt does not cover go to the CPU.
+        if (std::abs(scale_x - std::round(scale_x)) < DBL_EPSILON &&
+            std::abs(scale_y - std::round(scale_y)) < DBL_EPSILON)
+        {
+            const int isx = static_cast<int>(std::round(scale_x)), isy = static_cast<int>(std::round(scale_y));
+            if (CV_MAT_DEPTH(src_type) != CV_8U || isy > 257 ||
+                dst_width * isx != src_width || dst_height * isy != src_height)
+                return CV_HAL_ERROR_NOT_IMPLEMENTED;
+            const int cn = CV_MAT_CN(src_type);
+            return invoke(dst_height, {resizeAreaInt}, src_data, src_step, dst_data, dst_step, dst_width, cn, isx, isy);
+        }
+
         const int cn = CV_ELEM_SIZE(src_type);
         if (cn * sizeof(float) * src_width > std::numeric_limits<ushort>::max())
             return CV_HAL_ERROR_NOT_IMPLEMENTED;

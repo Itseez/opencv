@@ -5286,43 +5286,56 @@ TEST_P(Core_MaskTypeTest, Norm)
     EXPECT_EQ((double)20*cn, cv::norm(a, b, NORM_L1, mask));
 }
 
+// 17 mask entries are 255 and 3 are 1. Pixels under them hold 2 and 4, so a kernel that only
+// accepts one of the two values gets a different mean: the right answer is 2.3, stddev sqrt(0.51).
+static const uchar meanMaskData[9*4] = {
+    255, 255, 255,   0, 1, 255,   0, 255,   0,
+    0, 255,   0,   0, 255, 255, 255, 255,   0,
+    0,   0,   0, 1,   0, 255,   0, 1, 255,
+    0,   0, 255,   0, 255, 255, 255,   0, 255
+};
+
+static Mat makeMeanMaskSrc(int type)
+{
+    Mat src8u(Size(9, 4), CV_8UC1);
+    for (int i = 0; i < 9*4; i++)
+        src8u.data[i] = meanMaskData[i] == 255 ? 2 : meanMaskData[i] == 1 ? 4 : 1;
+    Mat plane, src;
+    src8u.convertTo(plane, CV_MAT_DEPTH(type));
+    std::vector<Mat> planes(CV_MAT_CN(type), plane);
+    merge(planes, src);
+    return src;
+}
+
+// CV_8UC1, CV_8UC4 and CV_32FC1 are the types HALs such as RVV take over for masked mean/meanStdDev
+static const int meanMaskSrcTypes[] = { CV_16UC1, CV_8UC1, CV_8UC4, CV_32FC1 };
+
 TEST_P(Core_MaskTypeTest, Mean)
 {
-    int mask_type = GetParam();
-    Size sz(9, 4);
-    Mat a(sz, CV_16UC1, Scalar::all(1));
-    uchar mask_[9*4] = {
-        255, 255, 255,   0, 1, 255,   0, 255,   0,
-        0, 255,   0,   0, 255, 255, 255, 255,   0,
-        0,   0,   0, 1,   0, 255,   0, 1, 255,
-        0,   0, 255,   0, 255, 255, 255,   0, 255
-    };
-    Mat mask(sz, mask_type, mask_);
-    a.setTo(2, mask);
-
-    Scalar result = cv::mean(a, mask);
-    EXPECT_NEAR(result[0], 2, 1e-6);
+    Mat mask(Size(9, 4), GetParam(), (void*)meanMaskData);
+    for (int type : meanMaskSrcTypes)
+    {
+        SCOPED_TRACE(typeToString(type));
+        Scalar result = cv::mean(makeMeanMaskSrc(type), mask);
+        for (int c = 0; c < CV_MAT_CN(type); c++)
+            EXPECT_NEAR(result[c], 2.3, 1e-6) << "channel " << c;
+    }
 }
 
 TEST_P(Core_MaskTypeTest, MeanStdDev)
 {
-    int mask_type = GetParam();
-    Size sz(9, 4);
-    Mat a(sz, CV_16UC1, Scalar::all(1));
-    uchar mask_[9*4] = {
-        255, 255, 255,   0, 1, 255,   0, 255,   0,
-        0, 255,   0,   0, 255, 255, 255, 255,   0,
-        0,   0,   0, 1,   0, 255,   0, 1, 255,
-        0,   0, 255,   0, 255, 255, 255,   0, 255
-    };
-    Mat mask(sz, mask_type, mask_);
-    a.setTo(2, mask);
-
-    Scalar m, stddev;
-    cv::meanStdDev(a, m, stddev, mask);
-
-    EXPECT_NEAR(m[0], 2, 1e-6);
-    EXPECT_NEAR(stddev[0], 0, 1e-6);
+    Mat mask(Size(9, 4), GetParam(), (void*)meanMaskData);
+    for (int type : meanMaskSrcTypes)
+    {
+        SCOPED_TRACE(typeToString(type));
+        Scalar m, stddev;
+        cv::meanStdDev(makeMeanMaskSrc(type), m, stddev, mask);
+        for (int c = 0; c < CV_MAT_CN(type); c++)
+        {
+            EXPECT_NEAR(m[c], 2.3, 1e-6) << "channel " << c;
+            EXPECT_NEAR(stddev[c], std::sqrt(0.51), 1e-6) << "channel " << c;
+        }
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_MaskTypeTest, MaskType::all());
