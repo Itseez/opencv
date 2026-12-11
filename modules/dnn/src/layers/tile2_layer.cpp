@@ -113,22 +113,39 @@ public:
 
         int nrepeats = (int)repeats_.total();
         for (int i = 0; i < nrepeats; i++) {
-            int a = adata_i32 ? (int)adata_i32[i] : adata_i64 ? (int)adata_i64[i] : i;
-            a = normalize_axis(a, ndims);
+            int64_t a64 = adata_i32 ? static_cast<int64_t>(adata_i32[i])
+                                    : adata_i64 ? adata_i64[i] : static_cast<int64_t>(i);
+            if (a64 < -static_cast<int64_t>(ndims) || a64 >= static_cast<int64_t>(ndims))
+                CV_Error_(Error::StsOutOfRange,
+                          ("Tile2: axis is out of range [-%d, %d), got %lld",
+                           ndims, ndims, (long long)a64));
+            int a = normalize_axis(static_cast<int>(a64), ndims);
             if (axismask[a]) {
                 CV_Error_(Error::StsBadArg, ("duplicate axis %d in Tile", a));
             }
             axismask[a] = true;
-            int r = rdata_i32 ? (int)rdata_i32[i] : rdata_i64 ? (int)rdata_i64[i] : 1;
-            repeats[a] = r;
+            int64_t r64 = rdata_i32 ? static_cast<int64_t>(rdata_i32[i])
+                                    : rdata_i64 ? rdata_i64[i] : int64_t{1};
+            if (r64 < 0)
+                CV_Error_(Error::StsOutOfRange,
+                          ("Tile2: repeat count must be non-negative, got %lld", (long long)r64));
+            if (r64 > static_cast<int64_t>(std::numeric_limits<int>::max()))
+                CV_Error_(Error::StsOutOfRange,
+                          ("Tile2: repeat count exceeds INT_MAX, got %lld", (long long)r64));
+            repeats[a] = static_cast<int>(r64);
         }
     }
 
     MatShape getOutShape(const MatShape& inpshape, const int* repeats) const
     {
         MatShape outshape = inpshape;
-        for (int i = 0; i < outshape.dims; i++)
-            outshape[i] *= repeats[i];
+        for (int i = 0; i < outshape.dims; i++) {
+            const int r = repeats[i];
+            if (r > 0)
+                CV_CheckLE(outshape[i], std::numeric_limits<int>::max() / r,
+                           "Tile2: output dimension exceeds INT_MAX");
+            outshape[i] *= r;
+        }
         return outshape;
     }
 
