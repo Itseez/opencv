@@ -53,6 +53,7 @@ typedef std::vector<std::string> vector_string;
 typedef std::vector<Scalar> vector_Scalar;
 #ifdef HAVE_OPENCV_OBJDETECT
 typedef std::vector<aruco::Dictionary> vector_Dictionary;
+typedef std::vector<aruco::FractalArucoMarker> vector_FractalArucoMarker;
 #endif // HAVE_OPENCV_OBJDETECT
 #ifdef HAVE_OPENCV_GEOMETRY
 typedef std::vector<MSTEdge> vector_MSTEdge;
