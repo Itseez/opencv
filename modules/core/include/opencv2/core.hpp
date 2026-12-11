@@ -703,11 +703,47 @@ and MSE is the mean squared error between the two arrays.
   */
 CV_EXPORTS_W double PSNR(InputArray src1, InputArray src2, double R=255.);
 
-/** @brief naive nearest neighbor finder
+/** @brief Computes distances between two batches of row vectors.
 
-see http://en.wikipedia.org/wiki/Nearest_neighbor_search
-@todo document
-  */
+Each row of `src1` and `src2` is treated as one vector. The inputs must have the same type and
+number of columns; supported input types are `CV_8U` and `CV_32F`.
+
+When `K` is zero, `dist` contains every pairwise distance and has size `src1.rows` by
+`src2.rows`. When `K` is positive, `dist` contains the `min(K, src2.rows)` smallest distances for
+each row of `src1`, in ascending order, and `nidx` contains the corresponding row indices in
+`src2`.
+
+@param src1 first batch of row vectors.
+@param src2 second batch of row vectors. It must have the same type and number of columns as
+            `src1`.
+@param dist output distance matrix. Its type is `dtype`; its size is `src1.rows` by
+            (`K > 0 ? min(K, src2.rows) : src2.rows`).
+@param dtype output type. Pass -1 to select `CV_32S` for Hamming distances and `CV_32F` for
+             other supported norms.
+@param nidx output indices of the selected rows in `src2`, of type `CV_32S` and the same size as
+            `dist`. It must be passed when `K > 0` and must be `noArray()` when `K == 0`.
+@param normType norm used to measure vector distances. Supported combinations:
+                - `CV_8U` input: `NORM_L1` and `NORM_L2SQR` with `CV_32S` or `CV_32F` output,
+                  `NORM_L2` with `CV_32F` output, `NORM_HAMMING` and `NORM_HAMMING2` with
+                  `CV_32S` output.
+                - `CV_32F` input: `NORM_L1`, `NORM_L2SQR` and `NORM_L2` with `CV_32F` output.
+@param K number of nearest vectors to retain for each row of `src1`. Its effective value is
+         clamped to `src2.rows`. Pass 0 to return all pairwise distances.
+@param mask optional `CV_8U` `src1.rows` by `src2.rows` mask. A non-zero entry permits the
+            corresponding pairwise comparison; a zero entry excludes it.
+            When `K > 0` and `update == 0`, if the mask permits fewer than `min(K, src2.rows)`
+            candidates for a row, each unused column has `-1` in `nidx` and either `INT_MAX`
+            (`CV_32S` output) or `FLT_MAX` (`CV_32F` output) in `dist`.
+@param update index offset added to entries in `nidx`, used to accumulate nearest neighbours
+              across consecutive `src2` batches. With `update == 0` (the first batch), `dist` and
+              `nidx` are reset. With a non-zero `update`, the new results are merged into the
+              existing contents of `dist` and `nidx`, so both must already hold the results of
+              earlier batches with the same size and type. Each batch must have at least `K` rows;
+              a smaller batch reallocates the outputs and discards the accumulated results.
+@param crosscheck enables mutual nearest-neighbour matching. It requires `K == 1`, `update == 0`,
+                  and an empty mask. Unmatched rows receive an index of -1 in `nidx`, and their
+                  value in `dist` is undefined.
+ */
 CV_EXPORTS_W void batchDistance(InputArray src1, InputArray src2,
                                 OutputArray dist, int dtype, OutputArray nidx,
                                 int normType = NORM_L2, int K = 0,
