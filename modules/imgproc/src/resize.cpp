@@ -61,6 +61,7 @@
 
 #include <iostream>
 #include <array>
+#include <type_traits>
 
 using namespace cv;
 
@@ -1837,6 +1838,45 @@ static inline int clip(int x, int a, int b)
 
 static const int MAX_ESIZE=16;
 
+// Convert only the source rows needed by the separable filter. The invoker's
+// row cache also reuses their filtered results, including during upsampling.
+// HAL conversion dispatches to hardware FP16 conversion where available.
+template<class FloatHResize>
+struct HResizeHalf
+{
+    typedef hfloat value_type;
+    typedef float buf_type;
+    typedef float alpha_type;
+    AutoBuffer<float> buffer;
+
+    void operator()(const hfloat** src, float** dst, int count, const int* xofs,
+                    const float* alpha, int swidth, int dwidth, int cn, int xmin, int xmax)
+    {
+        buffer.allocate(static_cast<size_t>(count) * swidth);
+        const float* rows[MAX_ESIZE];
+        for (int k = 0; k < count; ++k)
+        {
+            float* row = buffer.data() + static_cast<size_t>(k) * swidth;
+            hal::cvt16f32f(src[k], row, swidth);
+            rows[k] = row;
+        }
+        FloatHResize()(rows, dst, count, xofs, alpha, swidth, dwidth, cn, xmin, xmax);
+    }
+};
+
+template<class FloatVResize>
+struct VResizeHalf
+{
+    AutoBuffer<float> buffer;
+
+    void operator()(const float** src, hfloat* dst, const float* beta, int width)
+    {
+        buffer.allocate(width);
+        FloatVResize()(src, buffer.data(), beta, width);
+        hal::cvt32f16f(buffer.data(), dst, width);
+    }
+};
+
 template <typename HResize, typename VResize>
 class resizeGeneric_Invoker :
     public ParallelLoopBody
@@ -2562,6 +2602,119 @@ typedef ResizeAreaFastNoVec<float, float> ResizeAreaFastVec_SIMD_32f;
 
 #endif
 
+typedef void (*HalfAreaRowFunc)(const float*, float*, int, int, int);
+
+static void accumulateHalfAreaRowGeneric(const float* row, float* sum, int width, int scaleX, int cn)
+{
+    for (int x = 0; x < width; x += cn)
+        for (int c = 0; c < cn; ++c)
+        {
+            float value = 0.f;
+            const float* pixel = row + x * scaleX + c;
+            for (int k = 0; k < scaleX; ++k)
+                value += pixel[k * cn];
+            sum[x + c] += value;
+        }
+}
+
+// Fixed channel counts let the compiler combine adjacent channel accumulators.
+// Fixed small horizontal scales also expose independent output pixels to vectorization.
+template<int channels, int fixedScale = 0>
+static void accumulateHalfAreaRow(const float* row, float* sum, int width, int scaleX, int)
+{
+    const int sx = fixedScale ? fixedScale : scaleX;
+    for (int x = 0; x < width; x += channels)
+    {
+        const float* pixel = row + x * sx;
+        float values[channels] = {};
+        for (int k = 0; k < sx; ++k)
+            for (int c = 0; c < channels; ++c)
+                values[c] += pixel[k * channels + c];
+        for (int c = 0; c < channels; ++c)
+            sum[x + c] += values[c];
+    }
+}
+
+template<int channels>
+static HalfAreaRowFunc selectHalfAreaRow(int scaleX)
+{
+    switch (scaleX)
+    {
+    case 2: return accumulateHalfAreaRow<channels, 2>;
+    case 3: return accumulateHalfAreaRow<channels, 3>;
+    case 4: return accumulateHalfAreaRow<channels, 4>;
+    default: return accumulateHalfAreaRow<channels>;
+    }
+}
+
+static HalfAreaRowFunc selectHalfAreaRow(int cn, int scaleX)
+{
+    switch (cn)
+    {
+    case 1: return selectHalfAreaRow<1>(scaleX);
+    case 3: return selectHalfAreaRow<3>(scaleX);
+    case 4: return selectHalfAreaRow<4>(scaleX);
+    default: return accumulateHalfAreaRowGeneric;
+    }
+}
+
+struct ResizeAreaFastVec_16f
+{
+    const int cn, step, scaleX, scaleY, sourceWidth;
+    const bool fast2x, simd2x;
+    const float scale;
+    const HalfAreaRowFunc accumulate;
+    AutoBuffer<float> buffer;
+    ResizeAreaFastVec_SIMD_32f vec2x;
+
+    ResizeAreaFastVec_16f(int sx, int sy, int channels, int sourceStep, int width)
+        : cn(channels), step(sourceStep), scaleX(sx), scaleY(sy), sourceWidth(width * sx),
+          fast2x(sx == 2 && sy == 2),
+          simd2x(fast2x && sourceWidth <= INT_MAX / (int)sizeof(float)),
+          scale(1.f / (sx * sy)), accumulate(selectHalfAreaRow(channels, sx)),
+          buffer(static_cast<size_t>(sourceWidth) + width + (fast2x ? sourceWidth : 0)),
+          vec2x(2, 2, cn, simd2x ? sourceWidth * (int)sizeof(float) : 0)
+    {}
+
+    int operator()(const hfloat* src, hfloat* dst, int width)
+    {
+        if (width == 0)
+            return 0;
+        if (!fast2x)
+        {
+            float* row = buffer.data();
+            float* sum = row + sourceWidth;
+            std::fill(sum, sum + width, 0.f);
+            for (int y = 0; y < scaleY; ++y)
+            {
+                const hfloat* source = reinterpret_cast<const hfloat*>(
+                    reinterpret_cast<const uchar*>(src) + static_cast<size_t>(y) * step);
+                hal::cvt16f32f(source, row, sourceWidth);
+                accumulate(row, sum, width, scaleX, cn);
+            }
+            for (int x = 0; x < width; ++x)
+                sum[x] *= scale;
+            hal::cvt32f16f(sum, dst, width);
+            return width;
+        }
+        // Two input rows and one output row, independent of image height.
+        float* first = buffer.data();
+        float* second = first + sourceWidth;
+        float* result = second + sourceWidth;
+        hal::cvt16f32f(src, first, sourceWidth);
+        hal::cvt16f32f(reinterpret_cast<const hfloat*>(reinterpret_cast<const uchar*>(src) + step),
+                      second, sourceWidth);
+        int x = simd2x ? vec2x(first, result, width) : 0;
+        for (; x < width; ++x)
+        {
+            const int sx = (x / cn) * (2 * cn) + x % cn;
+            result[x] = (first[sx] + first[sx + cn] + second[sx] + second[sx + cn]) * 0.25f;
+        }
+        hal::cvt32f16f(result, dst, width);
+        return width;
+    }
+};
+
 template<typename T, typename SIMDVecOp>
 struct ResizeAreaFastVec
 {
@@ -2681,7 +2834,15 @@ public:
         ssize.width *= cn;
         int dy, dx, k = 0;
 
-        VecOp vop(scale_x, scale_y, src.channels(), (int)src.step/*, area_ofs*/);
+        // The half path owns scratch storage for this stripe, not for each row.
+        VecOp vop = [&]()
+        {
+            if constexpr (std::is_same<VecOp, ResizeAreaFastVec_16f>::value)
+                return VecOp(scale_x, scale_y, cn, (int)src.step,
+                             range.start < ssize.height / scale_y ? dwidth1 : 0);
+            else
+                return VecOp(scale_x, scale_y, cn, (int)src.step);
+        }();
 
         for( dy = range.start; dy < range.end; dy++ )
         {
@@ -2692,7 +2853,7 @@ public:
             if( sy0 >= ssize.height )
             {
                 for( dx = 0; dx < dsize.width; dx++ )
-                    D[dx] = 0;
+                    D[dx] = T(0);
                 continue;
             }
 
@@ -2717,7 +2878,7 @@ public:
                 WT sum = 0;
                 int count = 0, sx0 = xofs[dx];
                 if( sx0 >= ssize.width )
-                    D[dx] = 0;
+                    D[dx] = T(0);
 
                 for( int sy = 0; sy < scale_y; sy++ )
                 {
@@ -2836,6 +2997,10 @@ inline void saturate_store(const WT* sum, int width, WT* D) {
     std::copy(sum, sum + width, D);
 }
 
+inline void saturate_store(const float* sum, int width, hfloat* dst) {
+    hal::cvt32f16f(sum, dst, width);
+}
+
 template <typename WT>
 inline void mul(const WT* buf, int width, WT beta, WT* sum) {
     int dx = 0;
@@ -2866,6 +3031,24 @@ inline void muladd(const WT* buf, int width, WT beta, WT* sum) {
 
 }  // namespace inter_area
 
+template<typename T> struct ResizeAreaSource
+{
+    explicit ResizeAreaSource(int) {}
+    const T* get(const T* src) { return src; }
+};
+
+template<> struct ResizeAreaSource<hfloat>
+{
+    AutoBuffer<float> buffer;
+    const int width;
+    explicit ResizeAreaSource(int width_) : buffer(width_), width(width_) {}
+    const float* get(const hfloat* src)
+    {
+        hal::cvt16f32f(src, buffer.data(), width);
+        return buffer.data();
+    }
+};
+
 template<typename T, typename WT> class ResizeArea_Invoker :
     public ParallelLoopBody
 {
@@ -2890,6 +3073,7 @@ public:
         int cn = dst->channels();
         dsize.width *= cn;
         AutoBuffer<WT> _buffer(dsize.width*2);
+        ResizeAreaSource<T> sourceRow(src->cols * cn);
         const DecimateAlpha* xtab = xtab0;
         int xtab_size = xtab_size0;
         WT *buf = _buffer.data(), *sum = buf + dsize.width;
@@ -2910,7 +3094,7 @@ public:
             if( sy != prev_sy )
             {
                 prev_sy = sy;
-                const T* S = src->template ptr<T>(sy);
+                const auto* S = sourceRow.get(src->template ptr<T>(sy));
                 for( dx = 0; dx < dsize.width; dx++ )
                     buf[dx] = (WT)0;
 
@@ -3309,7 +3493,8 @@ namespace {
 // float degrades to INTER_LINEAR, which has no fixed-point kernel to be exact about.
 int resolveInterpolation(const ResizeParams& params, int depth)
 {
-    if (params.interpolation == INTER_LINEAR_EXACT && (depth == CV_32F || depth == CV_64F))
+    if (params.interpolation == INTER_LINEAR_EXACT &&
+        (depth == CV_16F || depth == CV_32F || depth == CV_64F))
         return INTER_LINEAR;
     return params.interpolation;
 }
@@ -3609,7 +3794,7 @@ public:
             0,
             resizeAreaFast_<float, float, ResizeAreaFastVec_SIMD_32f>,
             resizeAreaFast_<double, double, ResizeAreaFastNoVec<double, double> >,
-            0
+            resizeAreaFast_<hfloat, float, ResizeAreaFastVec_16f>
         };
         func = areafast_tab[CV_MAT_DEPTH(type)];
         CV_Assert( func != 0 );
@@ -3661,7 +3846,7 @@ public:
         {
             resizeArea_<uchar, float>, 0, resizeArea_<ushort, float>,
             resizeArea_<short, float>, 0, resizeArea_<float, float>,
-            resizeArea_<double, double>, 0
+            resizeArea_<double, double>, resizeArea_<hfloat, float>
         };
         const int cn = CV_MAT_CN(type);
         func = area_tab[CV_MAT_DEPTH(type)];
@@ -3770,7 +3955,10 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
                 HResizeNoVec>,
             VResizeLinear<double, double, float, Cast<double, double>,
                 VResizeNoVec> >,
-        0
+        resizeGeneric_<
+            HResizeHalf<HResizeLinear<float, float, float, 1, HResizeLinearVec_32f> >,
+            VResizeHalf<VResizeLinear<float, float, float, Cast<float, float>,
+                VResizeLinearVec_32f> > >
     };
 
     static ResizeFunc cubic_tab[CV_DEPTH_MAX] =
@@ -3798,7 +3986,10 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
             HResizeCubic<double, double, float>,
             VResizeCubic<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
-        0
+        resizeGeneric_<
+            HResizeHalf<HResizeCubic<float, float, float> >,
+            VResizeHalf<VResizeCubic<float, float, float, Cast<float, float>,
+                VResizeCubicVec_32f> > >
     };
 
     static ResizeFunc lanczos4_tab[CV_DEPTH_MAX] =
@@ -3821,7 +4012,10 @@ SeparableKernel::SeparableKernel(int _type, Size _ssize, Size _dsize, int interp
         resizeGeneric_<HResizeLanczos4<double, double, float>,
             VResizeLanczos4<double, double, float, Cast<double, double>,
             VResizeNoVec> >,
-        0
+        resizeGeneric_<
+            HResizeHalf<HResizeLanczos4<float, float, float> >,
+            VResizeHalf<VResizeLanczos4<float, float, float, Cast<float, float>,
+                VResizeLanczos4Vec_32f> > >
     };
 
     const int depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
