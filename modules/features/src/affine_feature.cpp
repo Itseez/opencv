@@ -79,7 +79,8 @@ public:
 
 protected:
     void splitKeypointsByView(const std::vector<KeyPoint>& keypoints_,
-            std::vector< std::vector<KeyPoint> >& keypointsByView) const;
+            std::vector< std::vector<KeyPoint> >& keypointsByView,
+            std::vector< std::vector<size_t> >& keypointIndicesByView) const;
 
     const Ptr<Feature2D> backend_;
     int maxTilt_;
@@ -140,13 +141,19 @@ void AffineFeature_Impl::getViewParams(std::vector<float>& tilts,
 }
 
 void AffineFeature_Impl::splitKeypointsByView(const std::vector<KeyPoint>& keypoints_,
-        std::vector< std::vector<KeyPoint> >& keypointsByView) const
+        std::vector< std::vector<KeyPoint> >& keypointsByView,
+        std::vector< std::vector<size_t> >& keypointIndicesByView) const
 {
+    CV_Assert(!tilts_.empty());
     for( size_t i = 0; i < keypoints_.size(); i++ )
     {
         const KeyPoint& kp = keypoints_[i];
-        CV_Assert( kp.class_id >= 0 && kp.class_id < (int)tilts_.size() );
-        keypointsByView[kp.class_id].push_back(kp);
+        int viewIdx = kp.class_id;
+        if( viewIdx == -1 )
+            viewIdx = 0;
+        CV_Assert( viewIdx >= 0 && viewIdx < (int)tilts_.size() );
+        keypointsByView[viewIdx].push_back(kp);
+        keypointIndicesByView[viewIdx].push_back(i);
     }
 }
 
@@ -158,6 +165,7 @@ public:
         const std::vector<float>& _rolls,
         std::vector< std::vector<KeyPoint> >& _keypointsCollection,
         std::vector<Mat>& _descriptorCollection,
+        std::vector<uchar>& _viewModified,
         const Mat& _image,
         const Mat& _mask,
         const bool _do_keypoints,
@@ -167,6 +175,7 @@ public:
           rolls(_rolls),
           keypointsCollection(_keypointsCollection),
           descriptorCollection(_descriptorCollection),
+          viewModified(_viewModified),
           image(_image),
           mask(_mask),
           do_keypoints(_do_keypoints),
@@ -187,7 +196,7 @@ public:
             affineSkew(tilts[a], rolls[a], warpedImage, warpedMask, pose);
             invertAffineTransform(pose, invPose);
 
-            std::vector<KeyPoint> wKeypoints;
+            std::vector<KeyPoint> wKeypoints, origWKeypoints;
             Mat wDescriptors;
             if( !do_keypoints )
             {
@@ -204,26 +213,52 @@ public:
                     wKeypoints[wi] = keypointsInView[wi];
                     wKeypoints[wi].pt = pts[wi];
                 }
+                origWKeypoints = wKeypoints;
             }
             backend->detectAndCompute(warpedImage, warpedMask, wKeypoints, wDescriptors, !do_keypoints);
-            if( do_keypoints )
+            bool modified = false;
+            if( !do_keypoints )
             {
+                if( wKeypoints.size() != origWKeypoints.size() )
+                {
+                    modified = true;
+                }
+                else
+                {
+                    for( size_t wi = 0; wi < wKeypoints.size(); wi++ )
+                    {
+                        if( wKeypoints[wi].pt != origWKeypoints[wi].pt ||
+                            wKeypoints[wi].octave != origWKeypoints[wi].octave ||
+                            wKeypoints[wi].size != origWKeypoints[wi].size )
+                        {
+                            modified = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if( do_keypoints || modified )
+            {
+                if( !do_keypoints )
+                    viewModified[a] = 1;
                 // KeyPointsFilter::runByPixelsMask( wKeypoints, warpedMask );
-                if( wKeypoints.size() == 0 )
+                if( wKeypoints.empty() )
                 {
                     keypointsCollection[a].clear();
-                    continue;
                 }
-                std::vector<Point2f> pts_, pts;
-                KeyPoint::convert(wKeypoints, pts_);
-                transform(pts_, pts, invPose);
-
-                keypointsCollection[a].resize(wKeypoints.size());
-                for( size_t wi = 0; wi < wKeypoints.size(); wi++ )
+                else
                 {
-                    keypointsCollection[a][wi] = wKeypoints[wi];
-                    keypointsCollection[a][wi].pt = pts[wi];
-                    keypointsCollection[a][wi].class_id = a;
+                    std::vector<Point2f> pts_, pts;
+                    KeyPoint::convert(wKeypoints, pts_);
+                    transform(pts_, pts, invPose);
+
+                    keypointsCollection[a].resize(wKeypoints.size());
+                    for( size_t wi = 0; wi < wKeypoints.size(); wi++ )
+                    {
+                        keypointsCollection[a][wi] = wKeypoints[wi];
+                        keypointsCollection[a][wi].pt = pts[wi];
+                        keypointsCollection[a][wi].class_id = a;
+                    }
                 }
             }
             if( do_descriptors )
@@ -286,6 +321,7 @@ private:
     const std::vector<float>& rolls;
     std::vector< std::vector<KeyPoint> >& keypointsCollection;
     std::vector<Mat>& descriptorCollection;
+    std::vector<uchar>& viewModified;
     const Mat& image;
     const Mat& mask;
     const bool do_keypoints;
@@ -309,36 +345,67 @@ void AffineFeature_Impl::detectAndCompute(InputArray _image, InputArray _mask,
         return;
 
     std::vector< std::vector<KeyPoint> > keypointsCollection(tilts_.size());
+    std::vector< std::vector<size_t> > keypointIndicesByView(tilts_.size());
     std::vector< Mat > descriptorCollection(tilts_.size());
+    std::vector< uchar > viewModified(tilts_.size(), 0);
 
     if( do_keypoints )
         keypoints.clear();
     else
-        splitKeypointsByView(keypoints, keypointsCollection);
+        splitKeypointsByView(keypoints, keypointsCollection, keypointIndicesByView);
 
     parallel_for_(Range(0, (int)tilts_.size()), skewedDetectAndCompute(tilts_, rolls_, keypointsCollection, descriptorCollection,
-        image, mask, do_keypoints, do_descriptors, backend_));
+        viewModified, image, mask, do_keypoints, do_descriptors, backend_));
 
-    if( do_keypoints )
+    bool preserveInputOrder = !do_keypoints;
+    int totalDescriptors = 0;
+    if( do_descriptors )
+    {
+        for( size_t i = 0; i < descriptorCollection.size(); i++ )
+        {
+            const int rows = descriptorCollection[i].rows;
+            totalDescriptors += rows;
+            if( !do_keypoints && (viewModified[i] || rows != (int)keypointIndicesByView[i].size()) )
+                preserveInputOrder = false;
+        }
+    }
+
+    if( do_keypoints || !preserveInputOrder )
+    {
+        keypoints.clear();
         for( size_t i = 0; i < keypointsCollection.size(); i++ )
         {
             const std::vector<KeyPoint>& keys = keypointsCollection[i];
             keypoints.insert(keypoints.end(), keys.begin(), keys.end());
         }
+    }
 
     if( do_descriptors )
     {
-        _descriptors.create((int)keypoints.size(), backend_->descriptorSize(), backend_->descriptorType());
+        _descriptors.create(totalDescriptors, backend_->descriptorSize(), backend_->descriptorType());
         descriptors = _descriptors.getMat();
-        int iter = 0;
-        for( size_t i = 0; i < descriptorCollection.size(); i++ )
+        if( preserveInputOrder )
         {
-            const Mat& descs = descriptorCollection[i];
-            if( descs.empty() )
-                continue;
-            Mat roi(descriptors, Rect(0, iter, descriptors.cols, descs.rows));
-            descs.copyTo(roi);
-            iter += descs.rows;
+            for( size_t i = 0; i < descriptorCollection.size(); i++ )
+            {
+                const Mat& descs = descriptorCollection[i];
+                const std::vector<size_t>& dstIndices = keypointIndicesByView[i];
+                for( int r = 0; r < descs.rows; r++ )
+                    descs.row(r).copyTo(descriptors.row((int)dstIndices[r]));
+            }
+        }
+        else
+        {
+            int iter = 0;
+            for( size_t i = 0; i < descriptorCollection.size(); i++ )
+            {
+                const Mat& descs = descriptorCollection[i];
+                if( descs.empty() )
+                    continue;
+                Mat roi(descriptors, Rect(0, iter, descriptors.cols, descs.rows));
+                descs.copyTo(roi);
+                iter += descs.rows;
+            }
         }
     }
 }
