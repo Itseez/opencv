@@ -478,6 +478,7 @@ class JavaWrapperGenerator(object):
         self.ported_func_list = []
         self.skipped_func_list = []
         self.def_args_hist = {} # { def_args_cnt : funcs_cnt }
+        self.vector_converters = set() # vector types whose converters are emitted in the module code
 
     def add_class(self, decl):
         classinfo = ClassInfo(decl, namespaces=self.namespaces)
@@ -514,6 +515,20 @@ class JavaWrapperGenerator(object):
               "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
             }
         )
+
+        # std::vector of a class wrapped by value is passed as java.util.List (see listconverters.hpp)
+        if not self.isSmartClass(classinfo) and "vector_" + name not in type_dict:
+            type_dict["vector_" + name] = {
+                "j_type" : "List<%s>" % classinfo.jname,
+                "jn_type" : "List<%s>" % classinfo.jname,
+                "jni_type" : "jobject",
+                "jni_var" : "std::vector< %s > %%(n)s" % classinfo.fullNameCPP(),
+                "suffix" : "Ljava_util_List",
+                "v_type" : name,
+                "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname),
+                "wrapped_vector" : { "cpp" : classinfo.fullNameCPP(),
+                                     "jclass" : "org/opencv/%s/%s" % (self.module, classinfo.jname) }
+            }
 
         # missing_consts { Module : { public : [[name, val],...], private : [[]...] } }
         if name in missing_consts:
@@ -571,6 +586,12 @@ class JavaWrapperGenerator(object):
         else:
             ctype = normalize_class_name(enumType)
             type_dict[ctype] = { "cast_from" : "int", "cast_to" : get_cname(enumType), "j_type" : "int", "jn_type" : "int", "jni_type" : "jint", "suffix" : "I" }
+            # std::vector of an enum is passed as MatOfInt (see listconverters.hpp)
+            if "vector_" + ctype not in type_dict:
+                type_dict["vector_" + ctype] = { "j_type" : "MatOfInt", "jn_type" : "long", "jni_type" : "jlong",
+                                                 "jni_var" : "std::vector< %s > %%(n)s" % get_cname(enumType),
+                                                 "suffix" : "J", "v_type" : "Mat", "j_import" : "org.opencv.core.MatOfInt",
+                                                 "enum_vector" : get_cname(enumType) }
         const_decls = decl[3]
 
         for decl in const_decls:
@@ -661,8 +682,35 @@ class JavaWrapperGenerator(object):
             ci.cleanupCodeStreams()
         cpp_file = os.path.abspath(os.path.join(output_jni_path, module + ".inl.hpp"))
         self.cpp_files.append(cpp_file)
-        self.save(cpp_file, T_CPP_MODULE.substitute(m = module, M = module.upper(), code = moduleCppCode.getvalue(), includes = "\n".join(includes)))
+        self.save(cpp_file, T_CPP_MODULE.substitute(m = module, M = module.upper(), code = moduleCppCode.getvalue(),
+                                                    includes = "\n".join(includes), converters = self.makeVectorConverters()))
         self.save(os.path.join(output_path, module+".txt"), self.makeReport())
+
+    def makeVectorConverters(self):
+        '''
+        Returns the named converters for the std::vector types registered by add_class() and add_enum()
+        that the module uses. They are guarded because the code of all modules ends up in one file.
+        '''
+        code = []
+        for t in sorted(self.vector_converters):
+            info = type_dict[t]
+            code.append("#ifndef OPENCV_JAVA_CONVERTERS_%s\n#define OPENCV_JAVA_CONVERTERS_%s" % (t, t))
+            if "wrapped_vector" in info:
+                args = { "t" : t, "cpp" : info["wrapped_vector"]["cpp"], "jclass" : info["wrapped_vector"]["jclass"] }
+                code.append(
+                    ("static inline jobject %(t)s_to_List(JNIEnv* env, std::vector< %(cpp)s >& vs)\n" +
+                     "{ return vector_wrapped_to_List(env, vs, \"%(jclass)s\"); }\n" +
+                     "static inline std::vector< %(cpp)s > List_to_%(t)s(JNIEnv* env, jobject list)\n" +
+                     "{ return List_to_vector_wrapped< %(cpp)s >(env, list, \"%(jclass)s\"); }\n" +
+                     "static inline void Copy_%(t)s_to_List(JNIEnv* env, std::vector< %(cpp)s >& vs, jobject list)\n" +
+                     "{ Copy_vector_wrapped_to_List(env, vs, list, \"%(jclass)s\"); }") % args)
+            else:
+                args = { "t" : t, "e" : info["enum_vector"] }
+                code.append(
+                    ("static inline void Mat_to_%(t)s(cv::Mat& mat, std::vector< %(e)s >& v) { Mat_to_vector_enum(mat, v); }\n" +
+                     "static inline void %(t)s_to_Mat(std::vector< %(e)s >& v, cv::Mat& mat) { vector_enum_to_Mat(v, mat); }") % args)
+            code.append("#endif\n")
+        return "\n".join(code)
 
     def makeReport(self):
         '''
@@ -731,6 +779,9 @@ class JavaWrapperGenerator(object):
                 return
 
         self.ported_func_list.append(c_decl)
+        for t in [fi.ctype] + [a.ctype for a in fi.args]:
+            if t in type_dict and ("wrapped_vector" in type_dict[t] or "enum_vector" in type_dict[t]):
+                self.vector_converters.add(t)
 
         # jn & cpp comment
         jn_code.write( "\n    // C++: %s\n" % c_decl )

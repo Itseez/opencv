@@ -1,7 +1,11 @@
 {
     "whitelist":
     {
-        "": ["groupRectangles", "getPredefinedDictionary", "extendDictionary", "drawDetectedMarkers", "generateImageMarker", "drawDetectedCornersCharuco", "drawDetectedDiamonds"],
+        "": ["groupRectangles", "getPredefinedDictionary", "extendDictionary", "drawDetectedMarkers", "generateImageMarker", "drawDetectedCornersCharuco", "drawDetectedDiamonds",
+             "aruco2_detectFiducialMarkers", "aruco2_detectFiducialGridBoard", "aruco2_drawFiducialMarkers", "aruco2_getFiducialMarkerImage",
+             "aruco2_getFiducialGridBoardImage", "aruco2_getDiamondImage", "aruco2_getFractalMarkerImage", "aruco2_getSolvePnpPoints",
+             "aruco2_drawAxis", "aruco2_drawFiducialGridBoard", "aruco2_detectDiamonds", "aruco2_drawDiamonds",
+             "aruco2_detectFractals", "aruco2_drawFractals", "aruco2_detectRArucoMarkers", "aruco2_getRArucoMarkerImage"],
         "HOGDescriptor": ["load", "HOGDescriptor", "getDefaultPeopleDetector", "getDaimlerPeopleDetector", "setSVMDetector", "detectMultiScale"],
         "CascadeClassifier": ["load", "detectMultiScale2", "CascadeClassifier", "detectMultiScale3", "empty", "detectMultiScale"],
         "GraphicalCodeDetector": ["decode", "detect", "detectAndDecode", "detectMulti", "decodeMulti", "detectAndDecodeMulti"],
@@ -19,6 +23,13 @@
         "QRCodeDetectorAruco_Params": ["Params"],
         "QRCodeDetectorAruco": ["QRCodeDetectorAruco", "decode", "detect", "detectAndDecode", "detectMulti", "decodeMulti", "detectAndDecodeMulti", "setDetectorParameters", "setArucoParameters"],
         "barcode_BarcodeDetector": ["BarcodeDetector", "decode", "detect", "detectAndDecode", "detectMulti", "decodeMulti", "detectAndDecodeMulti", "decodeWithType", "detectAndDecodeWithType"],
+        "aruco2_DictionaryType": [],
+        "aruco2_FractalType": [],
+        "aruco2_FiducialMarker": ["FiducialMarker"],
+        "aruco2_FiducialGridBoard": ["FiducialGridBoard", "empty"],
+        "aruco2_Diamond": ["Diamond"],
+        "aruco2_FractalMarker": ["FractalMarker"],
+        "aruco2_DetectionParameters": ["DetectionParameters"],
         "mcc_CCheckerDetector": ["process", "processWithROI", "getBestColorChecker", "create", "getRefColors", "setDetectionParams", "setColorChartType", "getColorChartType", "setUseDnnModel", "getUseDnnModel"],
         "mcc_DetectorParametersMCC": ["DetectorParametersMCC"],
         "mcc_CChecker": ["create", "setTarget", "setBox", "setChartsRGB", "setChartsYCbCr", "setCost", "setCenter", "getTarget", "getBox", "getColorCharts", "getChartsRGB", "getChartsYCbCr", "getCost", "getCenter"],
