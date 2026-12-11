@@ -49,6 +49,12 @@
 
 //! @cond IGNORED
 
+#if __CUDACC_VER_MAJOR__ >= 9
+#  define CV_CUDA_SYNCWARP(mask) __syncwarp(mask)
+#else
+#  define CV_CUDA_SYNCWARP(mask) ((void)(mask))
+#endif
+
 namespace cv { namespace cuda { namespace device
 {
     struct Block
@@ -141,12 +147,16 @@ namespace cv { namespace cuda { namespace device
 
             if (tid < 32)
             {
-                if (CTA_SIZE >=   64) { buffer[tid] = val = op(val, buffer[tid +  32]); }
-                if (CTA_SIZE >=   32) { buffer[tid] = val = op(val, buffer[tid +  16]); }
-                if (CTA_SIZE >=   16) { buffer[tid] = val = op(val, buffer[tid +   8]); }
-                if (CTA_SIZE >=    8) { buffer[tid] = val = op(val, buffer[tid +   4]); }
-                if (CTA_SIZE >=    4) { buffer[tid] = val = op(val, buffer[tid +   2]); }
-                if (CTA_SIZE >=    2) { buffer[tid] = val = op(val, buffer[tid +   1]); }
+                const unsigned int mask = CTA_SIZE >= 32
+                    ? 0xFFFFFFFFU
+                    : (unsigned int)((1ULL << CTA_SIZE) - 1ULL);
+                CV_CUDA_SYNCWARP(mask);
+                if (CTA_SIZE >= 64) { if (tid < 32) buffer[tid] = val = op(val, buffer[tid + 32]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >= 32) { if (tid < 16) buffer[tid] = val = op(val, buffer[tid + 16]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >= 16) { if (tid <  8) buffer[tid] = val = op(val, buffer[tid +  8]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  8) { if (tid <  4) buffer[tid] = val = op(val, buffer[tid +  4]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  4) { if (tid <  2) buffer[tid] = val = op(val, buffer[tid +  2]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  2) { if (tid <  1) buffer[tid] = val = op(val, buffer[tid +  1]); CV_CUDA_SYNCWARP(mask); }
             }
         }
 
@@ -164,12 +174,16 @@ namespace cv { namespace cuda { namespace device
 
             if (tid < 32)
             {
-                if (CTA_SIZE >=   64) { buffer[tid] = val = op(val, buffer[tid +  32]); }
-                if (CTA_SIZE >=   32) { buffer[tid] = val = op(val, buffer[tid +  16]); }
-                if (CTA_SIZE >=   16) { buffer[tid] = val = op(val, buffer[tid +   8]); }
-                if (CTA_SIZE >=    8) { buffer[tid] = val = op(val, buffer[tid +   4]); }
-                if (CTA_SIZE >=    4) { buffer[tid] = val = op(val, buffer[tid +   2]); }
-                if (CTA_SIZE >=    2) { buffer[tid] = val = op(val, buffer[tid +   1]); }
+                const unsigned int mask = CTA_SIZE >= 32
+                    ? 0xFFFFFFFFU
+                    : (unsigned int)((1ULL << CTA_SIZE) - 1ULL);
+                CV_CUDA_SYNCWARP(mask);
+                if (CTA_SIZE >= 64) { if (tid < 32) buffer[tid] = val = op(val, buffer[tid + 32]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >= 32) { if (tid < 16) buffer[tid] = val = op(val, buffer[tid + 16]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >= 16) { if (tid <  8) buffer[tid] = val = op(val, buffer[tid +  8]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  8) { if (tid <  4) buffer[tid] = val = op(val, buffer[tid +  4]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  4) { if (tid <  2) buffer[tid] = val = op(val, buffer[tid +  2]); CV_CUDA_SYNCWARP(mask); }
+                if (CTA_SIZE >=  2) { if (tid <  1) buffer[tid] = val = op(val, buffer[tid +  1]); CV_CUDA_SYNCWARP(mask); }
             }
             __syncthreads();
             return buffer[0];
@@ -207,5 +221,7 @@ namespace cv { namespace cuda { namespace device
 }}}
 
 //! @endcond
+
+#undef CV_CUDA_SYNCWARP
 
 #endif /* OPENCV_CUDA_DEVICE_BLOCK_HPP */
