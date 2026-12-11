@@ -2450,6 +2450,14 @@ To shrink an image, it will generally look best with #INTER_AREA interpolation, 
 enlarge an image, it will generally look best with #INTER_CUBIC (slow) or #INTER_LINEAR
 (faster but still looks OK).
 
+@note When `dsize` is zero, the output size is rounded from `fx*src.cols` and `fy*src.rows`, but
+interpolation methods such as #INTER_LINEAR, #INTER_CUBIC, #INTER_AREA and #INTER_LANCZOS4 still
+compute the pixel mapping from `fx` and `fy` rather than from the rounded size. If these products
+are not integers, the result therefore differs from a resize to the same output size with `dsize`
+given explicitly: for example, fx = fy = 0.5 on a 101x101 image gives a 50x50 result that is
+shifted by a fraction of a pixel. #INTER_NEAREST_EXACT computes the mapping from the image sizes
+and is not affected. For pixel-aligned results, pass `dsize` explicitly and leave `fx` and `fy` as 0.
+
 @param src input image.
 @param dst output image; it has the size dsize (when it is non-zero) or the size computed from
 src.size(), fx, and fy; the type of dst is the same as of src.
