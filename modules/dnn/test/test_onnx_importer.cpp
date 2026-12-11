@@ -3304,6 +3304,551 @@ TEST_P(Test_ONNX_layers, Expand_shape_model4) {
     testONNXModels("test_expand_shape_model4", pb, 0, 0, false, true, 1);
 }
 
+#if CV_VERSION_MAJOR < 5
+namespace constant_fill_test {
+
+enum { DT_FLOAT = 1, DT_INT8 = 3, DT_INT32 = 6, DT_INT64 = 7 };
+enum { ATTR_FLOAT = 1, ATTR_INT = 2, ATTR_STRING = 3, ATTR_TENSOR = 4, ATTR_FLOATS = 6 };
+
+static std::string varint(uint64_t value)
+{
+    std::string out;
+    while (value > 127)
+    {
+        out.push_back(static_cast<char>((value & 0x7f) | 0x80));
+        value >>= 7;
+    }
+    out.push_back(static_cast<char>(value));
+    return out;
+}
+
+static std::string varintField(int number, int64_t value)
+{
+    return varint(static_cast<uint64_t>(number) << 3) + varint(static_cast<uint64_t>(value));
+}
+
+static std::string bytesField(int number, const std::string& value)
+{
+    return varint((static_cast<uint64_t>(number) << 3) | 2) + varint(value.size()) + value;
+}
+
+static std::string floatField(int number, float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    std::string out = varint((static_cast<uint64_t>(number) << 3) | 5);
+    for (int b = 0; b < 4; ++b)
+        out.push_back(static_cast<char>((bits >> (8 * b)) & 0xff));
+    return out;
+}
+
+static std::string rawInt64(const std::vector<int64_t>& values)
+{
+    std::string out;
+    out.reserve(values.size() * 8);
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        uint64_t bits = static_cast<uint64_t>(values[i]);
+        for (int b = 0; b < 8; ++b)
+            out.push_back(static_cast<char>((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+static std::string rawInt32(const std::vector<int32_t>& values)
+{
+    std::string out;
+    out.reserve(values.size() * 4);
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        uint32_t bits = static_cast<uint32_t>(values[i]);
+        for (int b = 0; b < 4; ++b)
+            out.push_back(static_cast<char>((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+static std::string rawFloat(const std::vector<float>& values)
+{
+    std::string out;
+    out.reserve(values.size() * 4);
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &values[i], sizeof(bits));
+        for (int b = 0; b < 4; ++b)
+            out.push_back(static_cast<char>((bits >> (8 * b)) & 0xff));
+    }
+    return out;
+}
+
+static std::string rawInt8(const std::vector<int8_t>& values)
+{
+    std::string out;
+    out.reserve(values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        out.push_back(static_cast<char>(values[i]));
+    return out;
+}
+
+static std::string tensorProto(const std::string& name, const std::vector<int64_t>& dims,
+                               int dataType, const std::string& rawData)
+{
+    std::string out;
+    for (size_t i = 0; i < dims.size(); ++i)
+        out += varintField(1, dims[i]);
+    out += varintField(2, dataType);
+    if (!name.empty())
+        out += bytesField(8, name);
+    if (!rawData.empty())
+        out += bytesField(9, rawData);
+    return out;
+}
+
+static std::string attrInt(const std::string& name, int64_t value)
+{
+    return bytesField(1, name) + varintField(3, value) + varintField(20, ATTR_INT);
+}
+
+static std::string attrFloat(const std::string& name, float value)
+{
+    return bytesField(1, name) + floatField(2, value) + varintField(20, ATTR_FLOAT);
+}
+
+static std::string attrString(const std::string& name, const std::string& value)
+{
+    return bytesField(1, name) + bytesField(4, value) + varintField(20, ATTR_STRING);
+}
+
+static std::string attrFloats(const std::string& name, const std::vector<float>& values)
+{
+    std::string out = bytesField(1, name);
+    for (size_t i = 0; i < values.size(); ++i)
+        out += floatField(7, values[i]);
+    out += varintField(20, ATTR_FLOATS);
+    return out;
+}
+
+static std::string attrTensor(const std::string& name, const std::string& tensor)
+{
+    return bytesField(1, name) + bytesField(5, tensor) + varintField(20, ATTR_TENSOR);
+}
+
+static std::string nodeProto(const std::vector<std::string>& inputs,
+                             const std::vector<std::string>& outputs,
+                             const std::string& name,
+                             const std::string& opType,
+                             const std::vector<std::string>& attrs = std::vector<std::string>())
+{
+    std::string out;
+    for (size_t i = 0; i < inputs.size(); ++i)
+        out += bytesField(1, inputs[i]);
+    for (size_t i = 0; i < outputs.size(); ++i)
+        out += bytesField(2, outputs[i]);
+    out += bytesField(3, name) + bytesField(4, opType);
+    for (size_t i = 0; i < attrs.size(); ++i)
+        out += bytesField(5, attrs[i]);
+    return out;
+}
+
+static std::string valueInfo(const std::string& name, int dataType, const std::vector<int64_t>& dims)
+{
+    std::string shape;
+    for (size_t i = 0; i < dims.size(); ++i)
+        shape += bytesField(1, varintField(1, dims[i]));
+    const std::string tensorType = varintField(1, dataType) + bytesField(2, shape);
+    return bytesField(1, name) + bytesField(2, bytesField(1, tensorType));
+}
+
+static std::string buildModel(const std::string& opType,
+                              const std::vector<std::string>& nodeInputs,
+                              const std::vector<std::string>& nodeOutputs,
+                              const std::vector<std::string>& attrs,
+                              const std::vector<std::string>& initializers,
+                              const std::vector<int64_t>& xDims,
+                              bool castToFloat = false,
+                              const std::vector<std::string>& preludeNodes = std::vector<std::string>())
+{
+    std::string graph;
+    for (size_t i = 0; i < preludeNodes.size(); ++i)
+        graph += bytesField(1, preludeNodes[i]);
+    graph += bytesField(1, nodeProto(nodeInputs, nodeOutputs, "fill_node", opType, attrs));
+
+    std::string addRhs = nodeOutputs.empty() ? std::string("filled") : nodeOutputs[0];
+    if (castToFloat)
+    {
+        graph += bytesField(1, nodeProto({addRhs}, {"filled_f"}, "cast_node", "Cast",
+                                         {attrInt("to", DT_FLOAT)}));
+        addRhs = "filled_f";
+    }
+    graph += bytesField(1, nodeProto({"x", addRhs}, {"y"}, "add_node", "Add"));
+    graph += bytesField(2, "constant_fill_test_graph");
+    for (size_t i = 0; i < initializers.size(); ++i)
+        graph += bytesField(5, initializers[i]);
+    graph += bytesField(11, valueInfo("x", DT_FLOAT, xDims));
+    graph += bytesField(12, valueInfo("y", DT_FLOAT, xDims));
+
+    const std::string opset = varintField(2, 13);
+    return varintField(1, 7) + bytesField(7, graph) + bytesField(8, opset);
+}
+
+// Range(start, limit, delta) over INT64 scalar initializers, producing the "shape" input of
+// the fill node. ONNXImporter::parseRange constant-folds it into a CV_32FC1 blob, so this is
+// the floating-point shape path that a plain INT64 initializer does not exercise.
+static std::vector<std::string> rangeNode()
+{
+    return std::vector<std::string>(1, nodeProto({"start", "limit", "delta"}, {"shape"}, "range_node", "Range"));
+}
+
+static std::vector<std::string> rangeInitializers(int64_t start, int64_t limit, int64_t delta)
+{
+    std::vector<std::string> out;
+    out.push_back(tensorProto("start", std::vector<int64_t>(), DT_INT64, rawInt64(std::vector<int64_t>(1, start))));
+    out.push_back(tensorProto("limit", std::vector<int64_t>(), DT_INT64, rawInt64(std::vector<int64_t>(1, limit))));
+    out.push_back(tensorProto("delta", std::vector<int64_t>(), DT_INT64, rawInt64(std::vector<int64_t>(1, delta))));
+    return out;
+}
+
+static void expectImportRejected(const std::string& model, const char* expectedReason)
+{
+    try
+    {
+        Net net = readNetFromONNX(model.data(), model.size());
+        FAIL() << "Expected cv::Exception containing: " << expectedReason;
+    }
+    catch (const cv::Exception& e)
+    {
+        EXPECT_NE(std::string(e.what()).find(expectedReason), std::string::npos) << e.what();
+    }
+}
+
+static Mat runForwardFilled(const std::string& model, const std::vector<int>& dims)
+{
+    Net net = readNetFromONNX(model.data(), model.size());
+    net.setPreferableBackend(DNN_BACKEND_OPENCV);
+    net.setPreferableTarget(DNN_TARGET_CPU);
+    Mat input(static_cast<int>(dims.size()), dims.data(), CV_32F, Scalar(0.0f));
+    net.setInput(input, "x");
+    return net.forward("y");
+}
+
+static void expectForwardFilled(const std::string& model, const std::vector<int>& dims, float expectedVal)
+{
+    Mat out = runForwardFilled(model, dims);
+    ASSERT_EQ(shape(out), dims);
+    Mat expected(static_cast<int>(dims.size()), dims.data(), CV_32F, Scalar(expectedVal));
+    normAssert(out, expected);
+}
+
+} // namespace constant_fill_test
+
+TEST(Test_ONNX_Importer, ConstantFillControls)
+{
+    using namespace constant_fill_test;
+
+    // ConstantOfShape with INT64 shape and default fill value (0.0f).
+    const std::vector<int> shape2x3 = {2, 3};
+    Mat outDefault = runForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, 3}))},
+                   {2, 3}),
+        shape2x3);
+    ASSERT_EQ(shape(outDefault), shape2x3);
+    normAssert(outDefault, Mat(2, 3, CV_32F, Scalar(0.0f)));
+
+    // ConstantOfShape with INT32 shape and 1-element FLOAT value tensor.
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_FLOAT, rawFloat({2.5f})))},
+                   {tensorProto("shape", {3}, DT_INT32, rawInt32({1, 2, 3}))},
+                   {1, 2, 3}),
+        {1, 2, 3}, 2.5f));
+
+    // ConstantOfShape with INT64 shape and 0D scalar INT64 value tensor.
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {}, DT_INT64, rawInt64({7})))},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, 4}))},
+                   {2, 4}, true),
+        {2, 4}, 7.0f));
+
+    // ConstantOfShape with INT64 shape and INT8 1-element value tensor.
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_INT8, rawInt8({5})))},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, 2}))},
+                   {2, 2}, true),
+        {2, 2}, 5.0f));
+
+    // ConstantFill with INT64 shape and integer 'value' attribute.
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantFill", {"shape"}, {"filled"},
+                   {attrInt("value", 4)},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, 3}))},
+                   {2, 3}),
+        shape2x3, 4.0f));
+
+    // ConstantFill with omitted 'value' attribute (defaults to 0.0f).
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantFill", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, 3}))},
+                   {2, 3}),
+        shape2x3, 0.0f));
+
+    // ConstantOfShape fed by a constant-folded INT64 Range node: parseRange stores the shape
+    // as a CV_32FC1 blob [2, 3], which must import and forward exactly like an INT64 initializer.
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrInt("value", 3)},
+                   rangeInitializers(2, 4, 1),
+                   {2, 3}, false, rangeNode()),
+        shape2x3, 3.0f));
+
+    // ConstantOfShape with a FLOAT initializer shape holding integral values (same CV_32FC1 path).
+    EXPECT_NO_THROW(expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrInt("value", -2)},
+                   {tensorProto("shape", {3}, DT_FLOAT, rawFloat({1.0f, 2.0f, 3.0f}))},
+                   {1, 2, 3}),
+        {1, 2, 3}, -2.0f));
+}
+
+TEST(Test_ONNX_Importer, ConstantFillEmptyAndOverflowShapeRejected)
+{
+    using namespace constant_fill_test;
+
+    // Empty shape initializer with declared dims=[1] and missing payload (empty Mat from getMatFromTensor).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_INT64, rawInt64({1})))},
+                   {tensorProto("shape", {1}, DT_INT64, "")},
+                   {2, 3}),
+        "shape tensor must not be empty");
+
+    // Empty shape initializer with dims=[0] and empty payload.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_INT64, rawInt64({1})))},
+                   {tensorProto("shape", {0}, DT_INT64, "")},
+                   {2, 3}),
+        "shape tensor must not be empty");
+
+    // A constant-folded Range with no elements (start == limit) yields an empty CV_32FC1 shape blob.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrInt("value", 1)},
+                   rangeInitializers(0, 0, 1),
+                   {2, 3}, false, rangeNode()),
+        "shape tensor must not be empty");
+
+    // Zero and negative shape dimensions.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {1}, DT_INT64, rawInt64({0}))},
+                   {1}),
+        "shape dimensions must be positive");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_INT64, rawInt64({2, -1}))},
+                   {2, 1}),
+        "shape dimensions must be positive");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   rangeInitializers(-3, -1, 1),
+                   {2, 1}, false, rangeNode()),
+        "shape dimensions must be positive");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.0f, 0.0f}))},
+                   {2, 3}),
+        "shape dimensions must be positive");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.0f, -3.0f}))},
+                   {2, 3}),
+        "shape dimensions must be positive");
+
+    // Output rank exceeding CV_MAX_DIM (33 dimensions).
+    std::vector<int64_t> tooManyDims(CV_MAX_DIM + 1, 1);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {CV_MAX_DIM + 1}, DT_INT64, rawInt64(tooManyDims))},
+                   {1}),
+        "output rank exceeds CV_MAX_DIM");
+
+    // Product of dimensions * sizeof(float) exceeds PTRDIFF_MAX (2^63 bytes) and wraps size_t:
+    // 4 * 16 * 536838145 * 536903681 = 64 * (2^58 + 1) = 2^64 + 64 (wraps to 64 bytes in unchecked size_t multiplication).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {3}, DT_INT64, rawInt64({1073741824, 1073741824, 2}))},
+                   {1}),
+        "output tensor size overflows addressable memory");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {3}, DT_INT64, rawInt64({536838145, 536903681, 16}))},
+                   {1}),
+        "output tensor size overflows addressable memory");
+    // The same product expressed as integral FLOAT dimensions (CV_32FC1 path).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {3}, DT_FLOAT, rawFloat({1073741824.0f, 1073741824.0f, 2.0f}))},
+                   {1}),
+        "output tensor size overflows addressable memory");
+}
+
+TEST(Test_ONNX_Importer, ConstantFillMalformedInputsAndValuesRejected)
+{
+    using namespace constant_fill_test;
+
+    const std::string validShape = tensorProto("shape", {2}, DT_INT64, rawInt64({2, 3}));
+
+    // Empty value tensor attribute (missing payload and dims=[0]).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_FLOAT, ""))},
+                   {validShape}, {2, 3}),
+        "value tensor must not be empty");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {0}, DT_FLOAT, ""))},
+                   {validShape}, {2, 3}),
+        "value tensor must not be empty");
+
+    // Multi-element value tensor attributes (1D [2] and 3D [2, 2, 2]).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {2}, DT_FLOAT, rawFloat({1.0f, 2.0f})))},
+                   {validShape}, {2, 3}),
+        "value tensor must have 1 element");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {2, 2, 2}, DT_FLOAT, rawFloat(std::vector<float>(8, 1.0f))))},
+                   {validShape}, {2, 3}),
+        "value tensor must have 1 element");
+
+    // Valid 3D 1-element value tensor [1, 1, 1] is accepted without 2D-only Mat::at assertion.
+    expectForwardFilled(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1, 1, 1}, DT_FLOAT, rawFloat({-1.25f})))},
+                   {validShape}, {2, 3}),
+        {2, 3}, -1.25f);
+
+    // Multiple tensor attributes on the same node.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("value", tensorProto("", {1}, DT_FLOAT, rawFloat({1.0f}))),
+                    attrTensor("extra", tensorProto("", {1}, DT_FLOAT, rawFloat({2.0f})))},
+                   {validShape}, {2, 3}),
+        "expects a single value tensor");
+
+    // Both a tensor attribute and a scalar 'value' attribute on the same node.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"},
+                   {attrTensor("other", tensorProto("", {1}, DT_FLOAT, rawFloat({1.0f}))),
+                    attrInt("value", 2)},
+                   {validShape}, {2, 3}),
+        "!layerParams.has(\"value\")");
+
+    // Scalar float 'value' attribute (fractional and large magnitude without int64 cast overflow).
+    expectForwardFilled(
+        buildModel("ConstantFill", {"shape"}, {"filled"},
+                   {attrFloat("value", 1.5f)},
+                   {validShape}, {2, 3}),
+        {2, 3}, 1.5f);
+    expectForwardFilled(
+        buildModel("ConstantFill", {"shape"}, {"filled"},
+                   {attrFloat("value", 1e30f)},
+                   {validShape}, {2, 3}),
+        {2, 3}, 1e30f);
+
+    // Non-numeric and non-scalar 'value' attributes.
+    expectImportRejected(
+        buildModel("ConstantFill", {"shape"}, {"filled"},
+                   {attrString("value", "not_a_number")},
+                   {validShape}, {2, 3}),
+        "'value' attribute must be a scalar number");
+    expectImportRejected(
+        buildModel("ConstantFill", {"shape"}, {"filled"},
+                   {attrFloats("value", {1.0f, 2.0f})},
+                   {validShape}, {2, 3}),
+        "'value' attribute must be a scalar number");
+
+    // FLOAT shape tensors are accepted only when every value is an integral number that
+    // fits in int: fractional, NaN, infinite, and out-of-range values are rejected.
+    const char* const integralMsg = "float shape dimensions must be integral values in int range";
+    const float fNaN = std::numeric_limits<float>::quiet_NaN();
+    const float fInf = std::numeric_limits<float>::infinity();
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.5f, 3.0f}))},
+                   {2, 3}),
+        integralMsg);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.0f, 3.5f}))},
+                   {2, 3}),
+        integralMsg);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.0f, fNaN}))},
+                   {2, 3}),
+        integralMsg);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({fInf, 3.0f}))},
+                   {2, 3}),
+        integralMsg);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({2.0f, 2147483648.0f}))},
+                   {2, 3}),
+        integralMsg);
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_FLOAT, rawFloat({-2147483904.0f, 3.0f}))},
+                   {2, 3}),
+        integralMsg);
+    // A constant-folded Range whose float value exceeds INT_MAX (2^31) is rejected as well.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("start", std::vector<int64_t>(), DT_FLOAT, rawFloat({2147483648.0f})),
+                    tensorProto("limit", std::vector<int64_t>(), DT_FLOAT, rawFloat({2147484160.0f})),
+                    tensorProto("delta", std::vector<int64_t>(), DT_FLOAT, rawFloat({2147483648.0f}))},
+                   {2, 3}, false, rangeNode()),
+        integralMsg);
+
+    // Shape tensors of other element types (INT8 initializer) are rejected.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2}, DT_INT8, rawInt8({2, 3}))},
+                   {2, 3}),
+        "shape tensor must be CV_32SC1 or CV_32FC1");
+
+    // Non-1D shape tensors (2D [2, 2] and 3D [1, 1, 1]).
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {2, 2}, DT_INT64, rawInt64({1, 2, 3, 4}))},
+                   {2, 3}),
+        "shape tensor must be 1D");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled"}, {},
+                   {tensorProto("shape", {1, 1, 1}, DT_INT64, rawInt64({2}))},
+                   {2}),
+        "shape tensor must be 1D");
+
+    // Invalid input and output arity.
+    expectImportRejected(
+        buildModel("ConstantOfShape", {}, {"filled"}, {}, {}, {2, 3}),
+        "requires 1 input");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape", "shape"}, {"filled"}, {}, {validShape}, {2, 3}),
+        "requires 1 input");
+    expectImportRejected(
+        buildModel("ConstantOfShape", {"shape"}, {"filled", "extra_out"}, {}, {validShape}, {2, 3}),
+        "requires 1 output");
+}
+#endif
+
 TEST_P(Test_ONNX_layers, Attention) {
     testONNXModels("attention");
 }
