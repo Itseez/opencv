@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <limits>
 
 namespace opencv_test { namespace {
 
@@ -207,6 +208,132 @@ TEST(Splat, sort_by_view_depth_not_distance)
     ASSERT_EQ(order.size(), (size_t)2);
     EXPECT_EQ(order[0], 0);
     EXPECT_EQ(order[1], 1);
+}
+
+typedef ::testing::TestWithParam<int> SplatSortByDepth;
+
+// Radix sort must match exact descending view depth and preserve input order on ties
+// across both single-stripe (small N) and multi-stripe (large N) paths.
+TEST_P(SplatSortByDepth, descending_and_stable)
+{
+    const int n = GetParam();
+    Mat pos(n, 3, CV_32F);
+    RNG rng(12345);
+    for (int i = 0; i < n; i++)
+    {
+        float* p = pos.ptr<float>(i);
+        if (i % 5 == 0)
+        {
+            // Periodic exact ties to exercise stability across buckets and stripes.
+            p[0] = static_cast<float>((i / 5) % 13) - 6.f;
+            p[1] = 0.f;
+            p[2] = 0.f;
+        }
+        else
+        {
+            p[0] = rng.uniform(-50.f, 50.f);
+            p[1] = rng.uniform(-50.f, 50.f);
+            p[2] = rng.uniform(-50.f, 50.f);
+        }
+    }
+
+    const Vec4f depth_col(0.35f, -0.62f, 0.70f, 12.5f);
+    std::vector<int> order;
+    splat::sortByDepth(pos, depth_col, order);
+
+    ASSERT_EQ(order.size(), static_cast<size_t>(n));
+    std::vector<uchar> seen(n, 0);
+    for (int i = 0; i < n; i++)
+    {
+        const int idx = order[i];
+        ASSERT_GE(idx, 0);
+        ASSERT_LT(idx, n);
+        ASSERT_EQ(seen[idx], 0);
+        seen[idx] = 1;
+        if (i > 0)
+        {
+            const float prev = splat::viewDepth(depth_col, pos.ptr<float>(order[i - 1]));
+            const float cur = splat::viewDepth(depth_col, pos.ptr<float>(idx));
+            EXPECT_GE(prev, cur);
+            if (prev == cur)
+                EXPECT_LT(order[i - 1], idx);
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Splat, SplatSortByDepth, ::testing::Values(0, 1, 2, 17, 1000, 70000));
+
+// Edge values (infinities, +/-0, subnormals, NaNs), all-equal depths, and non-continuous ROIs.
+TEST(Splat, sort_special_floats_and_noncontinuous_roi)
+{
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float fmax = std::numeric_limits<float>::max();
+    const float dmin = std::numeric_limits<float>::denorm_min();
+    EXPECT_EQ(splat::detail::floatToDescKey(-0.0f), splat::detail::floatToDescKey(+0.0f));
+
+    // Unsorted special depths including +0.0f / -0.0f tie and +/-NaN.
+    const float vals[] = {
+        -1.f, qnan, -0.0f, +inf, -dmin, +0.0f, -inf, +fmax, +dmin, -qnan, +1.f, -fmax
+    };
+    const int m = static_cast<int>(sizeof(vals) / sizeof(vals[0]));
+    Mat pos = Mat::zeros(m, 3, CV_32F);
+    for (int i = 0; i < m; i++)
+        pos.ptr<float>(i)[0] = vals[i];
+
+    std::vector<int> order;
+    splat::sortByDepth(pos, Vec4f(1.f, 0.f, 0.f, 0.f), order);
+    ASSERT_EQ(order.size(), static_cast<size_t>(m));
+
+    // Expected order: +inf, +fmax, +1, +dmin, -0.0f (idx 2 before +0.0f idx 5), -dmin, -1, -fmax, -inf, then NaNs.
+    const int expected[] = { 3, 7, 10, 8, 2, 5, 4, 0, 11, 6 };
+    for (int i = 0; i < 10; i++)
+        EXPECT_EQ(order[i], expected[i]) << "at position " << i;
+    EXPECT_TRUE(std::isnan(vals[order[10]]));
+    EXPECT_TRUE(std::isnan(vals[order[11]]));
+    EXPECT_LT(order[10], order[11]); // NaN tie stays stable
+
+    // All-equal depths must take the single-bucket fast path and keep identity order.
+    Mat equalPos = Mat::ones(64, 3, CV_32F);
+    splat::sortByDepth(equalPos, Vec4f(0.f, 0.f, 1.f, 0.f), order);
+    ASSERT_EQ(order.size(), (size_t)64);
+    for (int i = 0; i < 64; i++)
+        EXPECT_EQ(order[i], i);
+
+    // Non-continuous ROI slice (e.g. position columns inside a wider splat matrix).
+    Mat wider(100, 14, CV_32F, Scalar(0));
+    for (int i = 0; i < 100; i++)
+        wider.ptr<float>(i)[2] = static_cast<float>((i * 37) % 100);
+    Mat roi = wider.colRange(0, 3);
+    ASSERT_FALSE(roi.isContinuous());
+    splat::sortByDepth(roi, Vec4f(0.f, 0.f, 1.f, 0.f), order);
+    ASSERT_EQ(order.size(), (size_t)100);
+    for (int i = 1; i < 100; i++)
+        EXPECT_GE(roi.ptr<float>(order[i - 1])[2], roi.ptr<float>(order[i])[2]);
+}
+
+// Parallel multi-stripe sorting must be bit-identical to single-threaded sorting.
+TEST(Splat, sort_deterministic_across_thread_counts)
+{
+    struct ThreadGuard
+    {
+        int prev;
+        ThreadGuard() : prev(getNumThreads()) {}
+        ~ThreadGuard() { setNumThreads(prev); }
+    } guard;
+
+    const int n = 70000;
+    Mat pos = Mat::zeros(n, 3, CV_32F);
+    for (int i = 0; i < n; i++)
+        pos.ptr<float>(i)[0] = static_cast<float>((i * 17) % 250) - 125.f;
+
+    std::vector<int> order1, order4;
+    setNumThreads(1);
+    splat::sortByDepth(pos, Vec4f(1.f, 0.f, 0.f, 0.f), order1);
+    setNumThreads(4);
+    splat::sortByDepth(pos, Vec4f(1.f, 0.f, 0.f, 0.f), order4);
+
+    EXPECT_EQ(order1, order4);
 }
 
 // depthColumn must reproduce the camera-space z the shaders get from vec4(p, 1) * model * view.
