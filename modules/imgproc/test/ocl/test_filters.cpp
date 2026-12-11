@@ -760,6 +760,61 @@ OCL_INSTANTIATE_TEST_CASE_P(Filter, MorphologyEx, Combine(
                             Values(1, 2, 3),
                             Bool()));
 
+PARAM_TEST_CASE(Deriv3x3_BorderIsolated, BorderType, bool)
+{
+    int borderType;
+    bool isolated;
+
+    virtual void SetUp() CV_OVERRIDE
+    {
+        borderType = GET_PARAM(0);
+        isolated = GET_PARAM(1);
+    }
+};
+
+OCL_TEST_P(Deriv3x3_BorderIsolated, Mat)
+{
+    const int btype = isolated ? (borderType | BORDER_ISOLATED) : borderType;
+    Mat parent(32, 32, CV_8UC1);
+    randu(parent, 0, 256);
+    UMat uparent = parent.getUMat(ACCESS_READ);
+
+    const Rect rois[] = { Rect(0, 0, 32, 32), Rect(0, 0, 16, 16) };
+    for (size_t ri = 0; ri < sizeof(rois) / sizeof(rois[0]); ++ri)
+    {
+        const Rect& roi = rois[ri];
+        Mat src = (ri == 0) ? parent : parent(roi);
+        UMat usrc = (ri == 0) ? uparent : UMat(uparent, roi);
+
+        Mat cpuSobel, cpuScharr, cpuLap;
+        UMat uSobel, uScharr, uLap;
+
+        OCL_OFF(cv::Sobel(src, cpuSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
+        OCL_ON(cv::Sobel(usrc, uSobel, CV_8U, 1, 0, 3, 1.0, 0.0, btype));
+        EXPECT_MAT_NEAR(cpuSobel, uSobel, 1.0);
+
+        OCL_OFF(cv::Scharr(src, cpuScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
+        OCL_ON(cv::Scharr(usrc, uScharr, CV_8U, 1, 0, 1.0, 0.0, btype));
+        EXPECT_MAT_NEAR(cpuScharr, uScharr, 1.0);
+
+        OCL_OFF(cv::Laplacian(src, cpuLap, CV_8U, 3, 1.0, 0.0, btype));
+        OCL_ON(cv::Laplacian(usrc, uLap, CV_8U, 3, 1.0, 0.0, btype));
+        EXPECT_MAT_NEAR(cpuLap, uLap, 1.0);
+    }
+}
+
+OCL_INSTANTIATE_TEST_CASE_P(Filter, Deriv3x3_BorderIsolated, Combine(
+                            FILTER_BORDER_SET_NO_WRAP_NO_ISOLATED,
+                            Bool()));
+
+OCL_TEST(Deriv3x3, BorderWrapSafe)
+{
+    UMat usrc(32, 32, CV_8UC1, Scalar(10));
+    UMat udst;
+    try { cv::Sobel(usrc, udst, CV_8U, 1, 0, 3, 1.0, 0.0, BORDER_WRAP); } catch (const cv::Exception&) {}
+    try { cv::Scharr(usrc, udst, CV_8U, 1, 0, 1.0, 0.0, BORDER_WRAP); } catch (const cv::Exception&) {}
+    try { cv::Laplacian(usrc, udst, CV_8U, 3, 1.0, 0.0, BORDER_WRAP); } catch (const cv::Exception&) {}
+}
 
 } } // namespace opencv_test::ocl
 
