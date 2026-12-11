@@ -771,10 +771,6 @@ public:
                 {
                     int pads_at_i = kernel_size[i] - 1 - (shape_x[i+2] - 1 + strides[i]) % strides[i];
                     pads_begin[i] = pads_at_i / 2;
-                    // if odd, add extra padding to the end for SAME_UPPER
-                    // or to the beginning for SAME_LOWER. Since here we cannot
-                    // identity SAME_UPPER and SAME_LOWER, extra padding is always
-                    // added to the end.
                     pads_end[i] = pads_at_i - pads_begin[i];
                 }
             }
@@ -872,7 +868,8 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
+            pad_type = padMode == "VALID" ? ov::op::PadType::VALID :
+                       (padMode == "SAME_LOWER" ? ov::op::PadType::SAME_LOWER : ov::op::PadType::SAME_UPPER);
 
         std::shared_ptr<ov::Node> conv_node;
         if (group != 1) {
@@ -1357,7 +1354,7 @@ public:
         config.dilations.assign(std::begin(dilations), std::end(dilations));
         config.strides.assign(std::begin(strides), std::end(strides));
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             config.padMode = ConvolutionConfiguration::PaddingMode::MANUAL;
             config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));

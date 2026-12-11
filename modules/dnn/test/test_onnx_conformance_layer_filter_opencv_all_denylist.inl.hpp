@@ -34,7 +34,6 @@
 "test_argmin_no_keepdims_random",
 "test_argmin_no_keepdims_random_select_last_index",
 #endif
-"test_averagepool_2d_same_lower",
 "test_cast_FLOAT_to_STRING",
 "test_cast_STRING_to_FLOAT",
 "test_castlike_FLOAT_to_STRING_expanded",
@@ -42,7 +41,6 @@
 "test_concat_1d_axis_negative_1", // 1d support is required
 "test_div_uint8",  // output type mismatch
 "test_maxpool_2d_dilations",
-"test_maxpool_2d_same_lower",
 "test_maxpool_2d_uint8",  // output type mismatch
 "test_maxpool_with_argmax_2d_precomputed_pads",
 "test_maxpool_with_argmax_2d_precomputed_strides",

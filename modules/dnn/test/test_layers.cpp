@@ -3633,6 +3633,123 @@ TEST(Layer_Test_Einsum, UppercaseSubscripts)
     normAssert(outputs[0], expected);
 }
 
+TEST(Layer_Test_PadMode, ConvSAME_LOWER_vs_SAME)
+{
+    int sz[] = {1, 1, 4, 4};
+    Mat input(4, sz, CV_32F);
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            input.ptr<float>(0, 0, r)[c] = (float)(r * 4 + c + 1);
+
+    Mat weights(4, std::vector<int>{1, 1, 3, 3}.data(), CV_32F, Scalar(1.0f));
+
+    auto runConv = [&](const std::string& padMode) -> Mat {
+        LayerParams lp;
+        lp.name = "conv";
+        lp.type = "Convolution";
+        lp.set("kernel_w", 3);
+        lp.set("kernel_h", 3);
+        lp.set("stride_w", 2);
+        lp.set("stride_h", 2);
+        lp.set("num_output", 1);
+        lp.set("bias_term", false);
+        lp.set("pad_mode", padMode);
+        lp.blobs.push_back(weights);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        return net.forward();
+    };
+
+    Mat outLower = runConv("SAME_LOWER");
+    Mat outSame = runConv("SAME");
+
+    ASSERT_EQ(outLower.size[2], 2);
+    ASSERT_EQ(outLower.size[3], 2);
+    ASSERT_EQ(outSame.size[2], 2);
+    ASSERT_EQ(outSame.size[3], 2);
+
+    const int outSz[] = {1, 1, 2, 2};
+    float expectedLower[] = {14.f, 30.f, 57.f, 99.f};
+    float expectedSame[] = {54.f, 45.f, 72.f, 54.f};
+    normAssert(outLower, Mat(4, outSz, CV_32F, expectedLower));
+    normAssert(outSame, Mat(4, outSz, CV_32F, expectedSame));
+}
+
+TEST(Layer_Test_PadMode, PoolingSAME_LOWER_vs_SAME)
+{
+    int sz[] = {1, 1, 4, 4};
+    Mat input(4, sz, CV_32F);
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            input.ptr<float>(0, 0, r)[c] = (float)(r * 4 + c + 1);
+
+    auto runPool = [&](const std::string& padMode, int k, int s) -> Mat {
+        LayerParams lp;
+        lp.name = "pool";
+        lp.type = "Pooling";
+        lp.set("pool", "max");
+        lp.set("kernel_w", k);
+        lp.set("kernel_h", k);
+        lp.set("stride_w", s);
+        lp.set("stride_h", s);
+        lp.set("pad_mode", padMode);
+
+        Net net;
+        net.addLayerToPrev(lp.name, lp.type, lp);
+        net.setInput(input);
+        return net.forward();
+    };
+
+    Mat outLower = runPool("SAME_LOWER", 3, 2);
+    Mat outSame = runPool("SAME", 3, 2);
+
+    ASSERT_EQ(outLower.size[2], 2);
+    ASSERT_EQ(outLower.size[3], 2);
+    ASSERT_EQ(outSame.size[2], 2);
+    ASSERT_EQ(outSame.size[3], 2);
+
+    const int outSz[] = {1, 1, 2, 2};
+    float expectedLower[] = {6.f, 8.f, 14.f, 16.f};
+    float expectedSame[] = {11.f, 12.f, 15.f, 16.f};
+    normAssert(outLower, Mat(4, outSz, CV_32F, expectedLower));
+    normAssert(outSame, Mat(4, outSz, CV_32F, expectedSame));
+
+    // stride > kernel (k=2, s=3, W=4 -> total_pad=1 -> SAME_LOWER pads (1,0))
+    Mat outLowerStrideGtKernel = runPool("SAME_LOWER", 2, 3);
+    ASSERT_EQ(outLowerStrideGtKernel.size[2], 2);
+    ASSERT_EQ(outLowerStrideGtKernel.size[3], 2);
+    float expectedLowerStrideGtKernel[] = {1.f, 4.f, 13.f, 16.f};
+    normAssert(outLowerStrideGtKernel, Mat(4, outSz, CV_32F, expectedLowerStrideGtKernel));
+}
+
+TEST(Layer_Test_PadMode, MaxPoolSAME_LOWER_NegativeInput)
+{
+    const int inSz[] = {1, 1, 1, 5};
+    float inData[] = {-1.f, -2.f, -3.f, -4.f, -5.f};
+    Mat input(4, inSz, CV_32F, inData);
+
+    LayerParams lp;
+    lp.name = "pool";
+    lp.type = "Pooling";
+    lp.set("pool", "max");
+    lp.set("kernel_h", 1);
+    lp.set("kernel_w", 2);
+    lp.set("stride_h", 1);
+    lp.set("stride_w", 4);
+    lp.set("pad_mode", "SAME_LOWER");
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    const int outSz[] = {1, 1, 1, 2};
+    float expected[] = {-1.f, -4.f};
+    normAssert(out, Mat(4, outSz, CV_32F, expected));
+}
+
 TEST(Layer_Test_TopK_Axis, keepsNegativeAxisAcrossRanks)
 {
     LayerParams lp;

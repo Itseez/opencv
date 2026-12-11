@@ -353,7 +353,7 @@ public:
         // Padding Type
         tim::vx::PadType tvPadType;
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             tvPadType = tim::vx::PadType::AUTO; // TODO! check the padding type.
         }
@@ -603,7 +603,8 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
+            pad_type = padMode == "VALID" ? ov::op::PadType::VALID :
+                       (padMode == "SAME_LOWER" ? ov::op::PadType::SAME_LOWER : ov::op::PadType::SAME_UPPER);
 
         ieInpNode = ngraphDequantize(ieInpNode, input_sc, input_zp);
 
