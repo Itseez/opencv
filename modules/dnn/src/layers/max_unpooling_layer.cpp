@@ -11,6 +11,7 @@ Implementation of Batch Normalization layer.
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
+#include "../net_impl.hpp"
 #include "../op_cuda.hpp"
 #include "../ie_ngraph.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
@@ -60,12 +61,37 @@ public:
             outShape[3] = (outShape[3] - 1) * poolStride.width + poolKernel.width - 2 * poolPad.width;
         }
         else
-            outShape = inputs[2];
+        {
+            // The third input holds the output shape as values; inputs[2] is only the shape of that tensor.
+            Net::Impl* netimpl_ = getNetImpl(this);
+            CV_Assert(netimpl_);
+            Mat shapeTensor = netimpl_->argTensor(this->inputs[2]);
+            CV_Assert(!dynamicOutputShapes() || !shapeTensor.empty());
+            outShape = getOutShape(inputs[0], shapeTensor);
+        }
 
         outputs.clear();
         outputs.push_back(outShape);
 
         return false;
+    }
+
+    virtual bool dynamicOutputShapes() const CV_OVERRIDE
+    {
+        if (this->inputs.size() != 3)
+            return false;
+        Net::Impl* netimpl_ = getNetImpl(this);
+        CV_Assert(netimpl_);
+        return !netimpl_->isConstArg(this->inputs[2]);
+    }
+
+    static MatShape getOutShape(const MatShape& inpShape, const Mat& shapeTensor)
+    {
+        MatShape outShape = tensorToShape(shapeTensor);
+        CV_CheckEQ(outShape.dims, inpShape.dims, "MaxUnpool: output_shape must have one value per input dimension");
+        CV_CheckEQ(outShape[0], inpShape[0], "MaxUnpool: output_shape must keep the batch size");
+        CV_CheckEQ(outShape[1], inpShape[1], "MaxUnpool: output_shape must keep the number of channels");
+        return outShape;
     }
 
     virtual void getTypes(const std::vector<MatType>& inputs,
@@ -88,11 +114,20 @@ public:
 
         std::vector<Mat> inputs, outputs;
         inputs_arr.getMatVector(inputs);
-        outputs_arr.getMatVector(outputs);
 
         CV_Assert(inputs.size() == 2 || inputs.size() == 3);
         Mat& input = inputs[0];
         Mat& indices = inputs[1];
+
+        if (inputs.size() == 3 && dynamicOutputShapes())
+        {
+            // output_shape is known only now, so allocate the output here
+            CV_Assert(outputs_arr.kind() == _InputArray::STD_VECTOR_MAT);
+            std::vector<Mat>& outs = outputs_arr.getMatVecRef();
+            outs.resize(1);
+            outs[0].fit(getOutShape(input.shape(), inputs[2]), input.type());
+        }
+        outputs_arr.getMatVector(outputs);
 
         if (indices.depth() == CV_32S)
             typeDispatch<int32_t>(input.type(), input, indices, outputs);
