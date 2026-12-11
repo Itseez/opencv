@@ -363,7 +363,7 @@ TEST_P(Imgproc_Threshold_Masked_OutOfRange, preserves_unmasked_pixels)
         cv::threshold(src, fullThresh, thresh, 100, threshType);
         fullThresh.copyTo(ref, mask);
 
-        // Unmasked pixels must remain at the sentinel value, masked pixels must match threshold()
+        // Unmasked pixels must remain at the sentinel value, masked pixels must match cv::threshold()
         Mat unmaskedMask;
         cv::bitwise_not(mask, unmaskedMask);
         EXPECT_EQ(0, cvtest::norm(dst, Mat(sz, src.type(), sentinel), NORM_INF, unmaskedMask))
@@ -380,5 +380,121 @@ INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgproc_Threshold_Masked_OutOfRange,
         testing::Values(THRESH_BINARY, THRESH_BINARY_INV, THRESH_TRUNC, THRESH_TOZERO, THRESH_TOZERO_INV)
     )
 );
+
+template <typename T>
+static void calcThresholdRefImpl(const Mat& src, Mat& dst, double thresh, double maxval, int type, bool isFloat)
+{
+    dst.create(src.size(), src.type());
+    const double t = isFloat ? thresh : static_cast<double>(cvFloor(thresh));
+    const T mv = saturate_cast<T>(isFloat ? maxval : static_cast<double>(cvRound(maxval)));
+    const T tv = saturate_cast<T>(t);
+    const int cols = src.cols * src.channels();
+
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const T* srow = src.ptr<T>(r);
+        T* drow = dst.ptr<T>(r);
+        for (int c = 0; c < cols; ++c)
+        {
+            const double val = static_cast<double>(srow[c]);
+            switch (type)
+            {
+            case THRESH_BINARY:
+                drow[c] = (val > t) ? mv : static_cast<T>(0);
+                break;
+            case THRESH_BINARY_INV:
+                drow[c] = (val > t) ? static_cast<T>(0) : mv;
+                break;
+            case THRESH_TRUNC:
+                drow[c] = (val > t) ? tv : srow[c];
+                break;
+            case THRESH_TOZERO:
+                drow[c] = (val > t) ? srow[c] : static_cast<T>(0);
+                break;
+            case THRESH_TOZERO_INV:
+                drow[c] = (val > t) ? static_cast<T>(0) : srow[c];
+                break;
+            default:
+                CV_Error(Error::StsBadArg, "Unsupported threshold type in reference helper");
+            }
+        }
+    }
+}
+
+static void calcThresholdRef(const Mat& src, Mat& dst, double thresh, double maxval, int type)
+{
+    switch (src.depth())
+    {
+    case CV_8U:
+        calcThresholdRefImpl<uchar>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_16S:
+        calcThresholdRefImpl<short>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_16U:
+        calcThresholdRefImpl<ushort>(src, dst, thresh, maxval, type, false);
+        break;
+    case CV_32F:
+        calcThresholdRefImpl<float>(src, dst, thresh, maxval, type, true);
+        break;
+    case CV_64F:
+        calcThresholdRefImpl<double>(src, dst, thresh, maxval, type, true);
+        break;
+    default:
+        CV_Error(Error::StsUnsupportedFormat, "Unsupported depth in reference helper");
+    }
+}
+
+static double calcOtsuThreshRef(const Mat& src)
+{
+    CV_Assert(src.type() == CV_8UC1);
+    const int N = 256;
+    int hist[N] = {0};
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const uchar* row = src.ptr<uchar>(r);
+        for (int c = 0; c < src.cols; ++c)
+            hist[row[c]]++;
+    }
+
+    const int total = src.rows * src.cols;
+    double sum = 0.0;
+    for (int i = 0; i < N; ++i)
+        sum += static_cast<double>(i) * static_cast<double>(hist[i]);
+
+    double sumB = 0.0;
+    int wB = 0;
+    double maxVar = -1.0;
+    int best1 = 0;
+    int best2 = 0;
+
+    for (int i = 0; i < N; ++i)
+    {
+        wB += hist[i];
+        if (wB == 0)
+            continue;
+        const int wF = total - wB;
+        if (wF == 0)
+            break;
+
+        sumB += static_cast<double>(i) * static_cast<double>(hist[i]);
+        const double wBd = static_cast<double>(wB);
+        const double wFd = static_cast<double>(wF);
+        const double mB = sumB / wBd;
+        const double mF = (sum - sumB) / wFd;
+        const double varBetween = wBd * wFd * (mB - mF) * (mB - mF);
+        if (varBetween >= maxVar)
+        {
+            if (varBetween > maxVar)
+            {
+                maxVar = varBetween;
+                best1 = i;
+            }
+            best2 = i;
+        }
+    }
+
+    return static_cast<double>(best1 + best2) * 0.5;
+}
 
 }} // namespace
