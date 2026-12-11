@@ -41,6 +41,7 @@
 //M*/
 
 #include "test_precomp.hpp"
+#include "test_rotation_distance.hpp"
 #include "opencv2/core/utils/logger.hpp"
 
 namespace opencv_test { namespace {
@@ -2533,6 +2534,204 @@ TEST(Calib3d_SolvePnPRansac, regression_27098)
     std::vector<Point2f> projected;
     projectPoints(objectPoints, rvec, tvec, intrinsics, distCoeffs, projected);
     EXPECT_LE(cvtest::norm(projected, imagePoints, NORM_INF), 1.0);
+}
+
+static void checkEPnPWithPixelNoise(int seed, double thickness = 0.0,
+                                  bool alignWithAxes = false)
+{
+    constexpr int pointCount = 40;
+    constexpr int noiseSeedOffset = 1000;
+    constexpr double coordinateRange = 1.0;
+    constexpr double focalLengthPixels = 1000.0;
+    constexpr double centerXPixels = 320.0;
+    constexpr double centerYPixels = 240.0;
+    constexpr double noiseStandardDeviationPixels = 0.5;
+    constexpr double rotationTolerance = 0.02;
+    constexpr double translationTolerance = 0.05;
+    constexpr double reprojectionTolerancePixels = 1.0;
+    const Matx33d camera(focalLengthPixels, 0.0, centerXPixels,
+                        0.0, focalLengthPixels, centerYPixels,
+                        0.0, 0.0, 1.0);
+    const Vec3d worldRvec = alignWithAxes ? Vec3d::all(0.0) : Vec3d(0.3, -0.2, 0.4);
+    const Vec3d expectedRvec(0.1, -0.2, 0.3);
+    const Vec3d expectedTranslation(0.2, -0.1, 6.0);
+    Matx33d worldRotation;
+    Matx33d expectedRotation;
+    cv::Rodrigues(worldRvec, worldRotation);
+    cv::Rodrigues(expectedRvec, expectedRotation);
+    RNG pointGenerator(seed);
+    RNG noiseGenerator(seed + noiseSeedOffset);
+    std::vector<Point3d> objectPoints;
+    for (int point = 0; point < pointCount; ++point)
+    {
+        const double x = pointGenerator.uniform(-coordinateRange, coordinateRange);
+        const double y = pointGenerator.uniform(-coordinateRange, coordinateRange);
+        const double z = std::fpclassify(thickness) == FP_ZERO ? 0.0 :
+                         thickness * pointGenerator.uniform(-coordinateRange, coordinateRange);
+        objectPoints.emplace_back(worldRotation * Vec3d(x, y, z));
+    }
+    std::vector<Point2d> expectedImagePoints;
+    projectPoints(objectPoints, expectedRvec, expectedTranslation, camera,
+                  noArray(), expectedImagePoints);
+    std::vector<Point2d> imagePoints = expectedImagePoints;
+    for (Point2d& point : imagePoints)
+    {
+        const Point2d original = point;
+        point.x += noiseGenerator.gaussian(noiseStandardDeviationPixels);
+        point.y += noiseGenerator.gaussian(noiseStandardDeviationPixels);
+        ASSERT_NE(point.x, original.x);
+        ASSERT_NE(point.y, original.y);
+    }
+    Mat rvec;
+    Mat tvec;
+    ASSERT_TRUE(solvePnP(objectPoints, imagePoints, camera, noArray(), rvec, tvec,
+                        false, SOLVEPNP_EPNP));
+    ASSERT_TRUE(checkRange(rvec));
+    ASSERT_TRUE(checkRange(tvec));
+    Matx33d rotation;
+    cv::Rodrigues(rvec, rotation);
+    std::vector<Point2d> reprojected;
+    projectPoints(objectPoints, rvec, tvec, camera, noArray(), reprojected);
+    const double rotationError = angularDistance(rotation, expectedRotation);
+    const double translationError = cv::norm(tvec, Mat(expectedTranslation), NORM_L2);
+    const double reprojectionError = cv::norm(reprojected, expectedImagePoints, NORM_L2) /
+                                     std::sqrt(static_cast<double>(pointCount));
+    const double noiseRms = cv::norm(imagePoints, expectedImagePoints, NORM_L2) /
+                            std::sqrt(static_cast<double>(pointCount));
+    testing::Test::RecordProperty("rotation_error_rad", cv::format("%.17g", rotationError));
+    testing::Test::RecordProperty("translation_error", cv::format("%.17g", translationError));
+    testing::Test::RecordProperty("reprojection_rms_px", cv::format("%.17g", reprojectionError));
+    testing::Test::RecordProperty("noise_rms_px", cv::format("%.17g", noiseRms));
+    EXPECT_NEAR(rotationError, 0.0, rotationTolerance);
+    EXPECT_NEAR(translationError, 0.0, translationTolerance);
+    EXPECT_NEAR(reprojectionError, 0.0, reprojectionTolerancePixels);
+}
+
+TEST(SolvePnP, illConditionedEPnPPoseSystem)
+{
+    constexpr int seed = 25;
+    constexpr int axisAlignedSeed = 19;
+    constexpr double planarThickness = 0.0;
+    checkEPnPWithPixelNoise(seed);
+    checkEPnPWithPixelNoise(axisAlignedSeed, planarThickness, true);
+}
+
+TEST(SolvePnP, illConditionedEPnPControlPoints)
+{
+    constexpr int planarSeed = 33;
+    constexpr int nearlyPlanarSeed = 3;
+    constexpr double thickness = 1e-9;
+    checkEPnPWithPixelNoise(planarSeed);
+    checkEPnPWithPixelNoise(nearlyPlanarSeed, thickness);
+}
+
+TEST(SolvePnP, illConditionedEPnPWorldFrame)
+{
+    constexpr int pointCount = 20;
+    constexpr int columns = 5;
+    constexpr int rows = pointCount / columns;
+    constexpr int depthLevels = 3;
+    constexpr double coordinateScale = 7e-11;
+    constexpr double focalLength = 1000.0;
+    constexpr double centerX = 320.0;
+    constexpr double centerY = 240.0;
+    constexpr double objectDepth = 10.0;
+    constexpr double poseTolerance = 1e-3;
+    const Matx33d camera(focalLength, 0.0, centerX,
+                        0.0, focalLength, centerY,
+                        0.0, 0.0, 1.0);
+    const Vec3d expectedTranslation(0.0, 0.0, objectDepth);
+    std::vector<Point3d> referencePoints;
+    for (int point = 0; point < pointCount; ++point)
+    {
+        const double x = -1.0 + 2.0 * (point % columns) / (columns - 1);
+        const double y = coordinateScale * (-1.0 + 2.0 * (point / columns) / (rows - 1));
+        const double z = coordinateScale * (point % depthLevels);
+        referencePoints.emplace_back(x, y, z);
+    }
+    std::vector<Point2d> imagePoints;
+    projectPoints(referencePoints, Vec3d::all(0.0), expectedTranslation,
+                  camera, noArray(), imagePoints);
+    // Half-turns change the world frame without changing the observed scene.
+    for (double xSign : {-1.0, 1.0})
+    {
+        for (double ySign : {-1.0, 1.0})
+        {
+            SCOPED_TRACE(cv::format("xSign=%g ySign=%g", xSign, ySign));
+            const Matx33d expectedRotation(xSign, 0.0, 0.0,
+                                          0.0, ySign, 0.0,
+                                          0.0, 0.0, xSign * ySign);
+            std::vector<Point3d> objectPoints;
+            transform(referencePoints, objectPoints, expectedRotation);
+            Mat rvec;
+            Mat tvec;
+            ASSERT_TRUE(solvePnP(objectPoints, imagePoints, camera, noArray(),
+                                rvec, tvec, false, SOLVEPNP_EPNP));
+            ASSERT_TRUE(checkRange(rvec));
+            ASSERT_TRUE(checkRange(tvec));
+            Matx33d rotation;
+            cv::Rodrigues(rvec, rotation);
+            EXPECT_NEAR(angularDistance(rotation, expectedRotation), 0.0, poseTolerance);
+            EXPECT_NEAR(cv::norm(tvec, Mat(expectedTranslation), NORM_INF), 0.0, poseTolerance);
+        }
+    }
+}
+
+TEST(SolvePnP, illConditionedIPPEHomography)
+{
+    constexpr int pointCount = 20;
+    constexpr double cameraFocalLength = 1000.0;
+    constexpr double cameraCenterX = 320.0;
+    constexpr double cameraCenterY = 240.0;
+    constexpr double coordinateScale = 1e-11;
+    constexpr double objectDepth = 10.0;
+    constexpr double imageNoise = 1e-12;
+    constexpr double poseTolerance = 1e-2;
+    const Mat cameraMatrix = (Mat_<double>(3, 3) <<
+        cameraFocalLength, 0.0, cameraCenterX,
+        0.0, cameraFocalLength, cameraCenterY,
+        0.0, 0.0, 1.0);
+    const Mat expectedRvec = (Mat_<double>(3, 1) << 0.1, -0.2, 0.3);
+    const Mat expectedTvec = (Mat_<double>(3, 1) << 0.2, -0.1, objectDepth);
+    std::vector<Point3d> objectPoints;
+
+    for (int point = 0; point < pointCount; ++point)
+    {
+        const double x = -1.0 + 2.0 * (point % 5) / 4.0;
+        const double y = coordinateScale * (-1.0 + 2.0 * (point / 5) / 3.0);
+        objectPoints.emplace_back(x, y, 0.0);
+    }
+
+    std::vector<Point2d> imagePoints;
+    projectPoints(objectPoints, expectedRvec, expectedTvec, cameraMatrix,
+                  noArray(), imagePoints);
+    for (int point = 0; point < pointCount; ++point)
+    {
+        imagePoints[point].x += imageNoise * (point % 3 - 1);
+        imagePoints[point].y += imageNoise * (2.0 * (point % 2) - 1.0);
+    }
+
+    Mat estimatedRvec;
+    Mat estimatedTvec;
+    const bool success = solvePnP(objectPoints, imagePoints, cameraMatrix,
+                                  noArray(), estimatedRvec, estimatedTvec,
+                                  false, SOLVEPNP_IPPE);
+
+    ASSERT_TRUE(success);
+    ASSERT_TRUE(checkRange(estimatedRvec));
+    ASSERT_TRUE(checkRange(estimatedTvec));
+    Matx33d estimatedRotation;
+    Matx33d expectedRotation;
+    cv::Rodrigues(estimatedRvec, estimatedRotation);
+    cv::Rodrigues(expectedRvec, expectedRotation);
+    RecordProperty("rotation_error_rad", cv::format("%.17g",
+        angularDistance(estimatedRotation, expectedRotation)));
+    RecordProperty("translation_error", cv::format("%.17g",
+        cv::norm(estimatedTvec - expectedTvec, NORM_L2)));
+    EXPECT_NEAR(cv::norm(estimatedRvec - expectedRvec, NORM_INF), 0.0,
+                poseTolerance);
+    EXPECT_NEAR(cv::norm(estimatedTvec - expectedTvec, NORM_INF), 0.0,
+                poseTolerance);
 }
 
 }} // namespace
