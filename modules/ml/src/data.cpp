@@ -554,7 +554,8 @@ public:
             rowvals.clear();
             rowtypes.clear();
 
-            char* token = strtok(buf, delimiters);
+            char *saveptr = buf;
+            char* token = strtok_r(buf, delimiters, &saveptr);
             if (!token)
                 break;
 
@@ -566,7 +567,7 @@ public:
                     haveMissed = true;
                 rowvals.push_back(val);
                 rowtypes.push_back((uchar)tp);
-                token = strtok(NULL, delimiters);
+                token = strtok_r(NULL, delimiters, &saveptr);
                 if (!token)
                     break;
             }
