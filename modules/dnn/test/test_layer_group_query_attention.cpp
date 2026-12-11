@@ -103,7 +103,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Test_GQA_Model, testing::Values(
 
 static const int GQA_NUM_HEADS = 4, GQA_KV_NUM_HEADS = 2, GQA_HEAD_SIZE = 8;
 
-static Net makeGQANet()
+static Net makeGQANet(bool sharedBuffer = false)
 {
     LayerParams lp;
     lp.type = "AttentionOnnxAi";
@@ -115,6 +115,8 @@ static Net makeGQANet()
     lp.set("has_past", 1);
     lp.set("has_seqlens_k", 1);
     lp.set("has_rotary_cache", 0);
+    if (sharedBuffer)
+        lp.set("shared_kv_buffer", 1);
 
     Net net;
     int id = net.addLayerToPrev(lp.name, lp.type, lp);
@@ -128,7 +130,7 @@ static Net makeGQANet()
 // The fed blob shapes, not any declared shape, are what the layer infers from, so a
 // malformed case has to be malformed here.
 static void feedGQANet(Net& net, int S, int keyS, int pastLen, int pastHeads, int pastD,
-                       int seqlens)
+                       int64_t seqlens, int seqlensType = CV_32S)
 {
     const int B = 1, D = GQA_HEAD_SIZE;
     net.setInput(Mat(std::vector<int>{B, S, GQA_NUM_HEADS * D}, CV_32F, Scalar(0.1f)), "query");
@@ -136,7 +138,7 @@ static void feedGQANet(Net& net, int S, int keyS, int pastLen, int pastHeads, in
     net.setInput(Mat(std::vector<int>{B, keyS, GQA_KV_NUM_HEADS * D}, CV_32F, Scalar(0.1f)), "value");
     net.setInput(Mat(std::vector<int>{B, pastHeads, pastLen, pastD}, CV_32F, Scalar(0.1f)), "past_key");
     net.setInput(Mat(std::vector<int>{B, pastHeads, pastLen, pastD}, CV_32F, Scalar(0.1f)), "past_value");
-    net.setInput(Mat(std::vector<int>{B}, CV_32S, Scalar(seqlens)), "seqlens_k");
+    net.setInput(Mat(std::vector<int>{B}, seqlensType, Scalar((double)seqlens)), "seqlens_k");
 }
 
 // Control: an over-strict guard would fail here rather than in the rejection tests below.
@@ -179,6 +181,45 @@ TEST(GroupQueryAttentionLayer, Guard_RejectsSeqlensSmallerThanQuery)
     Net net = makeGQANet();
     feedGQANet(net, /*S*/4, /*keyS*/4, /*pastLen*/2, /*pastHeads*/GQA_KV_NUM_HEADS,
                /*pastD*/GQA_HEAD_SIZE, /*seqlens*/1);
+    EXPECT_ANY_THROW(net.forward());
+}
+
+// Control for the shared-buffer rejection below: the last row of a 4-row buffer
+// (seqlens_k = 3) is in range and must still run, so an over-strict guard fails here.
+TEST(GroupQueryAttentionLayer, Guard_AcceptsSeqlensLastRowSharedBuffer)
+{
+    Net net = makeGQANet(/*sharedBuffer*/ true);
+    feedGQANet(net, /*S*/1, /*keyS*/1, /*pastLen*/4, /*pastHeads*/GQA_KV_NUM_HEADS,
+               /*pastD*/GQA_HEAD_SIZE, /*seqlens*/3);
+    EXPECT_NO_THROW(net.forward());
+}
+
+// seqlens_k + 1 must not wrap around int and point past the end of the shared KV buffer.
+TEST(GroupQueryAttentionLayer, Guard_RejectsSeqlensOverflowSharedBuffer)
+{
+    Net net = makeGQANet(/*sharedBuffer*/ true);
+    feedGQANet(net, /*S*/1, /*keyS*/1, /*pastLen*/4, /*pastHeads*/GQA_KV_NUM_HEADS,
+               /*pastD*/GQA_HEAD_SIZE, /*seqlens*/INT_MAX);
+    EXPECT_ANY_THROW(net.forward());
+}
+
+// Control for the int64 rejection below, so that test can't pass just because the layer
+// refuses CV_64S seqlens_k outright.
+TEST(GroupQueryAttentionLayer, Guard_AcceptsInt64SeqlensLastRowSharedBuffer)
+{
+    Net net = makeGQANet(/*sharedBuffer*/ true);
+    feedGQANet(net, /*S*/1, /*keyS*/1, /*pastLen*/4, /*pastHeads*/GQA_KV_NUM_HEADS,
+               /*pastD*/GQA_HEAD_SIZE, /*seqlens*/3, CV_64S);
+    EXPECT_NO_THROW(net.forward());
+}
+
+// An int64 seqlens_k wraps without being anywhere near INT_MAX: static_cast<int> turns
+// 2^32 + 3 into 3, which used to read back as the last valid row of the 4-row buffer.
+TEST(GroupQueryAttentionLayer, Guard_RejectsSeqlensInt64TruncationSharedBuffer)
+{
+    Net net = makeGQANet(/*sharedBuffer*/ true);
+    feedGQANet(net, /*S*/1, /*keyS*/1, /*pastLen*/4, /*pastHeads*/GQA_KV_NUM_HEADS,
+               /*pastD*/GQA_HEAD_SIZE, /*seqlens*/((int64_t)1 << 32) + 3, CV_64S);
     EXPECT_ANY_THROW(net.forward());
 }
 
