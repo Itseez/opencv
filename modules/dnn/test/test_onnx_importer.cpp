@@ -4200,6 +4200,12 @@ TEST_P(Test_ONNX_layers, ClipDivSharedConstant) {
     testONNXModels("clip_div_shared_constant");
 }
 
+TEST_P(Test_ONNX_layers, CeluSubgraph) {
+    testONNXModels("celu_function_body");
+    testONNXModels("celu_mul_alpha_second");
+    testONNXModels("celu_alpha_rank3");  // alpha [1,1,1] broadcasts the output, must not be fused
+}
+
 static Mat makeConsecutiveTransposeInput()
 {
     int inputShape[] = {1, 3, 4, 4};
