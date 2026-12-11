@@ -3,10 +3,16 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
 #include "cpu_kernels/fast_gemm.hpp"
 #include "cpu_kernels/softmax.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
+
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/rotary_embedding.hpp"
+#endif
 
 namespace cv { namespace dnn {
 
@@ -195,8 +201,41 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (!netimpl_ || inputs.size() < 3 || inputs.size() > 4 || outputs.size() != 1 || !blobs.empty())
+                return false;
+            for (size_t i = 0; i < 3; ++i) {
+                const int t = netimpl_->argData(inputs[i]).type;
+                if (t >= 0 && t != CV_32F)
+                    return false;
+            }
+            if (inputs.size() == 4) {
+                const int t = netimpl_->argData(inputs[3]).type;
+                if (t >= 0 && t != CV_64S)
+                    return false;
+            }
+            return true;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const MatShape x = inputs_arr.shape(0);
+        const int n_heads = x.dims == 4 ? x[1] : heads3d(x, inputs_arr.shape(1));
+        const bool start_pos_only = inputs_arr.total() > 3 && isStartPosition(inputs_arr.shape(3));
+        return make_cuda_node<cuda4dnn::RotaryEmbeddingOp>(
+            preferableTarget, std::move(context->stream),
+            n_heads, rotary_embedding_dim, interleaved != 0, start_pos_only, context->error_flag);
+    }
+#endif
 
     virtual void getTypes(const std::vector<MatType>& inputs,
                               const int requiredOutputs,
@@ -293,6 +332,7 @@ class RotaryEmbeddingLayerImpl CV_FINAL : public RotaryEmbeddingLayer   {
         // forward() strides the caches by rotary_dim / 2 and indexes them by the input's (batch, seq)
         const int dim_head = x_input_shape.dims == 4 ? x_input_shape[3] : x_input_shape[2] / n_heads;
         const int rotary_dim = rotary_embedding_dim > 0 ? rotary_embedding_dim : dim_head;
+        CV_CheckTrue(rotary_dim > 0 && rotary_dim % 2 == 0, "RotaryEmbeddingLayer: rotary_dim must be positive and even");
         CV_CheckLE(rotary_dim, dim_head, "RotaryEmbeddingLayer: rotary_embedding_dim must not exceed head size");
         CV_CheckEQ(cos_cache_shape[cos_cache_shape.dims - 1], rotary_dim / 2,
             "RotaryEmbeddingLayer: last dimension of sin_cache and cos_cache must be rotary_dim / 2");

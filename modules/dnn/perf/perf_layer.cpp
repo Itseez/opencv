@@ -983,6 +983,60 @@ PERF_TEST_P_(Layer_RMSNorm, RMSNorm)
     test_layer({N, H, W});
 }
 
+struct Layer_RotaryEmbedding : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    void test_chain(int B, int H, int S, int D)
+    {
+        const Backend backend = get<0>(GetParam());
+        const Target target = get<1>(GetParam());
+        const bool supported = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+                               (backend == DNN_BACKEND_CUDA &&
+                                (target == DNN_TARGET_CUDA || target == DNN_TARGET_CUDA_FP16));
+        if (!supported)
+            throw SkipTestException("Backend/target is not supported by the new graph engine");
+
+        const std::string model = findDataFile("dnn/onnx/models/rotary_embedding_chain_16.onnx", true);
+        Net net = readNetFromONNX(model, ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+
+        Mat X(MatShape{B, H, S, D}, CV_32F), C(MatShape{S, D / 2}, CV_32F), Sn(MatShape{S, D / 2}, CV_32F);
+        Mat Pos(MatShape{B, S}, CV_64S);
+        randu(X, -1.f, 1.f);
+        randu(C, -1.f, 1.f);
+        randu(Sn, -1.f, 1.f);
+        for (int b = 0; b < B; ++b)
+            for (int s = 0; s < S; ++s)
+                Pos.at<int64_t>(b, s) = s;
+
+        net.setInput(X, "X");
+        net.setInput(C, "COS");
+        net.setInput(Sn, "SIN");
+        net.setInput(Pos, "POS");
+        net.forward(); // eager warmup
+        net.forward(); // CUDA Graph capture warmup
+
+        TEST_CYCLE()
+        {
+            net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_2x16x512x64)
+{
+    test_chain(2, 16, 512, 64);
+}
+
+PERF_TEST_P_(Layer_RotaryEmbedding, Chain4D_4x16x1024x64)
+{
+    const Target target = get<1>(GetParam());
+    if (target != DNN_TARGET_CUDA && target != DNN_TARGET_CUDA_FP16)
+        applyTestTag(CV_TEST_TAG_DEBUG_VERYLONG);
+    test_chain(4, 16, 1024, 64);
+}
+
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Slice, dnnBackendsAndTargets(false, false));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_NaryEltwise, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
@@ -1001,6 +1055,15 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionOnnxAi, testing::Values(1, 64, 512)
 INSTANTIATE_TEST_CASE_P(/**/, Layer_GroupNorm, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_MVN, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
 INSTANTIATE_TEST_CASE_P(/**/, Layer_RMSNorm, testing::Values(std::make_tuple(DNN_BACKEND_OPENCV, DNN_TARGET_CPU)));
+INSTANTIATE_TEST_CASE_P(/**/, Layer_RotaryEmbedding,
+                        dnnBackendsAndTargets(/* withInferenceEngine= */ false,
+                                              /* withHalide= */          false,
+                                              /* withCpuOCV= */          true,
+                                              /* withVkCom= */           false,
+                                              /* withCUDA= */            true,
+                                              /* withNgraph= */          false,
+                                              /* withWebnn= */           false,
+                                              /* withCann= */            false));
 
 typedef TestBaseWithParam<tuple<Vec4i, int, bool, tuple<Backend, Target> > > Layer_FullyConnected;
 PERF_TEST_P_(Layer_FullyConnected, fc)

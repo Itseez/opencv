@@ -1379,6 +1379,190 @@ TEST(Layer_RotaryEmbedding, rejects_num_heads_mismatch_4d)
     EXPECT_THROW(runLayer(RotaryEmbeddingLayer::create(lp), inputs, outputs), cv::Exception);
 }
 
+static void requireRotaryEmbeddingSupport(Backend backend, Target target)
+{
+    const bool supported = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+                           (backend == DNN_BACKEND_CUDA &&
+                            (target == DNN_TARGET_CUDA || target == DNN_TARGET_CUDA_FP16));
+    if (!supported)
+        throw SkipTestException("Backend/target is not supported by the new graph engine");
+}
+
+static void expectRotaryEmbeddingOutOfRange(Net& net, Backend backend)
+{
+    bool caughtOutOfRange = false;
+    try {
+        net.forward();
+    } catch (const cv::Exception& e) {
+        EXPECT_EQ(e.code, cv::Error::StsOutOfRange);
+        if (backend == DNN_BACKEND_CUDA) {
+            EXPECT_EQ(e.err, "DNN/CUDA: some of indices are outside of range");
+        }
+        caughtOutOfRange = true;
+    }
+    EXPECT_TRUE(caughtOutOfRange);
+}
+
+static testing::internal::ParamGenerator<tuple<Backend, Target> > rotaryEmbeddingBackendsAndTargets()
+{
+    return dnnBackendsAndTargets(/* withInferenceEngine= */ false,
+                                 /* withHalide= */          false,
+                                 /* withCpuOCV= */          true,
+                                 /* withVkCom= */           false,
+                                 /* withCUDA= */            true,
+                                 /* withNgraph= */          false,
+                                 /* withWebnn= */           false,
+                                 /* withCann= */            false);
+}
+
+// The first two parameters pick one of the 4 kernel instantiations for 3D input: (half-split, interleaved) x
+// (no-pos, with-pos), including partial rotary (rotary_embedding_dim < dim_head) on interleaved with positions.
+// The ONNX conformance tests run the 4D kernels on CUDA.
+typedef testing::TestWithParam<tuple<bool, bool, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_Modes;
+TEST_P(Layer_Test_RotaryEmbedding_Modes, Accuracy)
+{
+    const bool interleaved = get<0>(GetParam()), hasPos = get<1>(GetParam());
+    const Backend backend = get<0>(get<2>(GetParam()));
+    const Target target = get<1>(get<2>(GetParam()));
+    requireRotaryEmbeddingSupport(backend, target);
+    if (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU)
+        throw SkipTestException("Reference backend");
+
+    const int B = 2, H = 4, S = 11, D = 32, Smax = 32;
+    const int rdim = (hasPos && interleaved) ? 16 : 0;
+    const int effRdim = (rdim > 0) ? rdim : D;
+    const std::string modelRel = cv::format(
+        "dnn/onnx/models/rotary_embedding_3d_%s_%s%s.onnx",
+        interleaved ? "interleaved" : "half",
+        hasPos ? "pos" : "nopos",
+        rdim > 0 ? "_partial" : "");
+    SCOPED_TRACE(modelRel);
+    const std::string modelPath = findDataFile(modelRel, true);
+
+    Mat X(MatShape{B, S, H * D}, CV_32F);
+    Mat C(hasPos ? MatShape{Smax, effRdim / 2} : MatShape{B, S, effRdim / 2}, CV_32F);
+    Mat Sn(hasPos ? MatShape{Smax, effRdim / 2} : MatShape{B, S, effRdim / 2}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(C, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(Sn, RNG::UNIFORM, -1.f, 1.f);
+
+    std::vector<Mat> ins{X, C, Sn};
+    std::vector<std::string> names{"X", "COS", "SIN"};
+    if (hasPos) {
+        Mat Pos(MatShape{B, S}, CV_64S);
+        for (int b = 0; b < B; ++b)
+            for (int s = 0; s < S; ++s)
+                Pos.at<int64_t>(b, s) = (b * 7 + s * 3) % Smax;
+        ins.push_back(Pos);
+        names.push_back("POS");
+    }
+
+    Net cpu = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    cpu.setPreferableBackend(DNN_BACKEND_OPENCV);
+    cpu.setPreferableTarget(DNN_TARGET_CPU);
+    for (size_t i = 0; i < ins.size(); ++i)
+        cpu.setInput(ins[i], names[i]);
+    Mat ref = cpu.forward().clone();
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    for (size_t i = 0; i < ins.size(); ++i)
+        net.setInput(ins[i], names[i]);
+    Mat out = net.forward().clone();
+    ASSERT_TRUE(cv::checkRange(out));
+    if (target == DNN_TARGET_CUDA_FP16)
+        normAssert(ref, out, "", 2e-3, 5e-3);
+    else
+        normAssert(ref, out, "", 1e-5, 1e-5);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_Modes, testing::Combine(
+    testing::Bool(), testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
+
+// The first parameter puts the bad position id past the end of the cache instead of below zero
+typedef testing::TestWithParam<tuple<bool, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_BadPosition;
+TEST_P(Layer_Test_RotaryEmbedding_BadPosition, OutOfRange)
+{
+    const bool pastEnd = get<0>(GetParam());
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
+    requireRotaryEmbeddingSupport(backend, target);
+
+    const int B = 2, H = 4, S = 11, D = 32, Smax = 32;
+    const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_4d_half_pos.onnx", true);
+    Mat X(MatShape{B, H, S, D}, CV_32F), C(MatShape{Smax, D / 2}, CV_32F), Sn(MatShape{Smax, D / 2}, CV_32F);
+    Mat Pos(MatShape{B, S}, CV_64S, Scalar(0));
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(C, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(Sn, RNG::UNIFORM, -1.f, 1.f);
+    Pos.at<int64_t>(1, 3) = pastEnd ? int64_t(Smax) : int64_t(-1);
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(X, "X");
+    net.setInput(C, "COS");
+    net.setInput(Sn, "SIN");
+    net.setInput(Pos, "POS");
+    expectRotaryEmbeddingOutOfRange(net, backend);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_BadPosition, testing::Combine(
+    testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
+
+// The first parameter picks the start position: below zero, one past the last that fits the cache,
+// or the largest int64
+typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_BadStart;
+TEST_P(Layer_Test_RotaryEmbedding_BadStart, OutOfRange)
+{
+    const int startCase = get<0>(GetParam());
+    const Backend backend = get<0>(get<1>(GetParam()));
+    const Target target = get<1>(get<1>(GetParam()));
+    requireRotaryEmbeddingSupport(backend, target);
+
+    const int B = 2, S = 3, C = 32, M = 16, rdimHalf = 2;
+    const int64_t badStarts[] = {int64_t(-1), int64_t(M - S + 1), std::numeric_limits<int64_t>::max()};
+    const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_ms_start_position_rotary_dim.onnx", true);
+    Mat X(MatShape{B, S, C}, CV_32F), Cos(MatShape{M, rdimHalf}, CV_32F), Sin(MatShape{M, rdimHalf}, CV_32F);
+    theRNG().fill(X, RNG::UNIFORM, -2.f, 2.f);
+    theRNG().fill(Cos, RNG::UNIFORM, -1.f, 1.f);
+    theRNG().fill(Sin, RNG::UNIFORM, -1.f, 1.f);
+    Mat posMat(MatShape{1}, CV_64S);
+    posMat.at<int64_t>(0) = badStarts[startCase];
+
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(X, "x");
+    net.setInput(posMat, "position_ids");
+    net.setInput(Cos, "cos_cache");
+    net.setInput(Sin, "sin_cache");
+    expectRotaryEmbeddingOutOfRange(net, backend);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_BadStart, testing::Combine(
+    testing::Range(0, 3), rotaryEmbeddingBackendsAndTargets()));
+
+typedef testing::TestWithParam<tuple<Backend, Target> > Layer_Test_RotaryEmbedding;
+TEST_P(Layer_Test_RotaryEmbedding, OddRotaryDim)
+{
+    const Backend backend = get<0>(GetParam());
+    const Target target = get<1>(GetParam());
+    requireRotaryEmbeddingSupport(backend, target);
+
+    const int B = 2, H = 4, S = 11;
+    const std::string modelPath = findDataFile("dnn/onnx/models/rotary_embedding_3d_half_nopos.onnx", true);
+    Mat X(MatShape{B, S, H * 5}, CV_32F, Scalar(1.f));
+    Mat C(MatShape{B, S, 2}, CV_32F, Scalar(1.f));
+    Mat Sn(MatShape{B, S, 2}, CV_32F, Scalar(0.f));
+    Net net = readNetFromONNX(modelPath, ENGINE_OPENCV);
+    net.setPreferableBackend(backend);
+    net.setPreferableTarget(target);
+    net.setInput(X, "X");
+    net.setInput(C, "COS");
+    net.setInput(Sn, "SIN");
+    EXPECT_THROW(net.forward(), cv::Exception);
+}
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding, rotaryEmbeddingBackendsAndTargets());
+
 TEST(Layer_Attention, rank4_input_matches_rank3)
 {
     const int B0 = 2, B1 = 3, S = 17, C = 64, NH = 4;

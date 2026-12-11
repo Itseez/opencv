@@ -2209,12 +2209,15 @@ void Net::Impl::forwardGraph(Ptr<Graph>& graph, InputArrayOfArrays inputs_,
             }
         }
     }
-    if (isMainGraph && cudaPoolTemps) {
+    const bool hasCudaOps = cudaInfo && cudaInfo->errorFlag &&
+        std::find(gimpl->execBackend_.begin(), gimpl->execBackend_.end(),
+                  DNN_BACKEND_CUDA) != gimpl->execBackend_.end();
+    if (hasCudaOps) {
         // the outputs are read next anyway, so this sync only moves the wait earlier
         cudaInfo->context.stream.synchronize();
         if (*cudaInfo->errorFlag) {
             *cudaInfo->errorFlag = 0;
-            CV_Error(Error::StsOutOfRange, "DNN/CUDA: Gather: some of indices are outside of range");
+            CV_Error(Error::StsOutOfRange, "DNN/CUDA: some of indices are outside of range");
         }
     }
 #endif
