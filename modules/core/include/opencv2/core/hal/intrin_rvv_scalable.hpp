@@ -2361,13 +2361,21 @@ inline v_int32 v_round(const v_float32& a)
 
 inline v_int32 v_floor(const v_float32& a)
 {
+#if defined(__riscv_v_intrinsic) && __riscv_v_intrinsic>11999
+    return __riscv_vfcvt_x_f_v_i32m1_rm(a, 2 /*RDN, round-down (towards -inf)*/, VTraits<v_float32>::vlanes());
+#else
     return __riscv_vfcvt_x(__riscv_vfsub(a, 0.5f - 1e-5, VTraits<v_float32>::vlanes()), VTraits<v_float32>::vlanes());
     // return vfcvt_x(a, VTraits<v_float32>::vlanes());
+#endif
 }
 
 inline v_int32 v_ceil(const v_float32& a)
 {
+#if defined(__riscv_v_intrinsic) && __riscv_v_intrinsic>11999
+    return __riscv_vfcvt_x_f_v_i32m1_rm(a, 3 /*RUP, round-up (towards +inf)*/, VTraits<v_float32>::vlanes());
+#else
     return __riscv_vfcvt_x(__riscv_vfadd(a, 0.5f - 1e-5, VTraits<v_float32>::vlanes()), VTraits<v_float32>::vlanes());
+#endif
 }
 
 inline v_int32 v_trunc(const v_float32& a)
@@ -2389,12 +2397,20 @@ inline v_int32 v_round(const v_float64& a, const v_float64& b)
 
 inline v_int32 v_floor(const v_float64& a)
 {
+#if defined(__riscv_v_intrinsic) && __riscv_v_intrinsic>11999
+    return __riscv_vfncvt_x_f_w_i32m1_rm(__riscv_vlmul_ext_f64m2(a), 2 /*RDN, round-down (towards -inf)*/, VTraits<v_float32>::vlanes());
+#else
     return __riscv_vfncvt_x(__riscv_vlmul_ext_f64m2(__riscv_vfsub(a, 0.5f - 1e-6, VTraits<v_float64>::vlanes())), VTraits<v_float32>::vlanes());
+#endif
 }
 
 inline v_int32 v_ceil(const v_float64& a)
 {
+#if defined(__riscv_v_intrinsic) && __riscv_v_intrinsic>11999
+    return __riscv_vfncvt_x_f_w_i32m1_rm(__riscv_vlmul_ext_f64m2(a), 3 /*RUP, round-up (towards +inf)*/, VTraits<v_float32>::vlanes());
+#else
     return __riscv_vfncvt_x(__riscv_vlmul_ext_f64m2(__riscv_vfadd(a, 0.5f - 1e-6, VTraits<v_float64>::vlanes())), VTraits<v_float32>::vlanes());
+#endif
 }
 
 inline v_int32 v_trunc(const v_float64& a)
