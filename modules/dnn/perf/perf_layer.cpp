@@ -1441,4 +1441,61 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_MatMulNBits, Combine(
     Values(1, 16, 128),
     Values("4bit", "4bit_zp", "8bit")));
 
+// A Net built from LayerParams keeps Attention on the CPU under the CUDA backend, so this loads an opencv_extra model:
+// a decomposed self-attention with a symbolic batch and sequence length that fuses into one Attention layer
+struct Layer_AttentionONNX : public TestBaseWithParam<tuple<int, tuple<Backend, Target> > >
+{
+    void test_layer(bool masked)
+    {
+        const int seqLen = get<0>(GetParam());
+        const int backendId = get<0>(get<1>(GetParam()));
+        const int targetId = get<1>(get<1>(GetParam()));
+        if (backendId == DNN_BACKEND_OPENCV && targetId != DNN_TARGET_CPU)
+            throw SkipTestException("Attention has no OpenCL implementation.");
+
+        const int B = 2, H = 12, C = 192;
+        Net net = readNetFromONNX(findDataFile(masked ? "dnn/onnx/models/attention_seq_mask_BxHxSxS.onnx"
+                                                      : "dnn/onnx/models/attention_seq.onnx"));
+        Mat x({B, seqLen, C}, CV_32F);
+        randu(x, -0.5f, 0.5f);
+        net.setInput(x, "X");
+        Mat maskQ, maskK;
+        if (masked)
+        {
+            // the model adds them into a [B, H, S, S] mask on the device
+            maskQ.create({B, H, seqLen, 1}, CV_32F);
+            maskK.create({B, H, 1, seqLen}, CV_32F);
+            randu(maskQ, -1.f, 0.f);
+            randu(maskK, -1.f, 0.f);
+            net.setInput(maskQ, "Mq");
+            net.setInput(maskK, "Mk");
+        }
+        net.setPreferableBackend(backendId);
+        net.setPreferableTarget(targetId);
+        net.forward();
+
+        TEST_CYCLE()
+        {
+            net.forward();
+        }
+
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_AttentionONNX, self_attention) { test_layer(false); }
+PERF_TEST_P_(Layer_AttentionONNX, self_attention_mask_BxHxSxS) { test_layer(true); }
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_AttentionONNX, Combine(
+    Values(512, 1024, 2048),
+    dnnBackendsAndTargets(/* withInferenceEngine= */ false,
+                          /* withHalide= */          false,
+                          /* withCpuOCV= */          true,
+                          /* withVkCom= */           false,
+                          /* withCUDA= */            true,
+                          /* withNgraph= */          false,
+                          /* withWebnn= */           false,
+                          /* withCann= */            false)
+));
+
 } // namespace
