@@ -530,35 +530,39 @@ public:
         });
 
         int maxlevel = static_cast<int>(logf(static_cast<float>(min(size.width, size.height))) / logf(2.0f));
-        std::vector<Mat> res_pyr(maxlevel + 1);
-        std::vector<Mutex> res_pyr_mutexes(maxlevel + 1);
 
-        parallel_for_(Range(0, static_cast<int>(images.size())), [&](const Range& range) {
+        // Build the Laplacian pyramid of every exposure and the Gaussian pyramid of its weights.
+        std::vector<std::vector<Mat> > img_pyrs(nimages), weight_pyrs(nimages);
+        parallel_for_(Range(0, nimages), [&](const Range& range) {
             for(int i = range.start; i < range.end; i++) {
                 weights[i] /= weight_sum;
-                std::vector<Mat> img_pyr(maxlevel + 1), weight_pyr(maxlevel + 1);
-                img_pyr[0] = images[i];
-                weight_pyr[0] = weights[i];
+                std::vector<Mat>& img_pyr = img_pyrs[i];
+                buildPyramid(images[i], img_pyr, maxlevel);
+                buildPyramid(weights[i], weight_pyrs[i], maxlevel);
                 for(int lvl = 0; lvl < maxlevel; lvl++) {
-                    // Laplacian of this color level once its coarser Gaussian exists, before the next coarser color level.
-                    pyrDown(img_pyr[lvl], img_pyr[lvl + 1]);
                     Mat up;
                     pyrUp(img_pyr[lvl + 1], up, img_pyr[lvl].size());
                     img_pyr[lvl] -= up;
-                    pyrDown(weight_pyr[lvl], weight_pyr[lvl + 1]);
-                }
-                for(int lvl = 0; lvl <= maxlevel; lvl++) {
-                    AutoLock lock(res_pyr_mutexes[lvl]);
-                    const bool accumulate = !res_pyr[lvl].empty();
-                    if (!accumulate)
-                        res_pyr[lvl].create(img_pyr[lvl].size(), img_pyr[lvl].type());
-                    mertensBlendAcc(img_pyr[lvl].ptr<float>(), img_pyr[lvl].step,
-                                    weight_pyr[lvl].ptr<float>(), weight_pyr[lvl].step,
-                                    res_pyr[lvl].ptr<float>(), res_pyr[lvl].step,
-                                    img_pyr[lvl].rows, img_pyr[lvl].cols, channels, accumulate);
                 }
             }
         });
+
+        // Blend each level in row stripes. A stripe owns its rows of the result and adds
+        // the exposures in fixed order, so there is no lock and the sum is deterministic.
+        std::vector<Mat> res_pyr(maxlevel + 1);
+        for(int lvl = 0; lvl <= maxlevel; lvl++) {
+            res_pyr[lvl].create(img_pyrs[0][lvl].size(), img_pyrs[0][lvl].type());
+            parallel_for_(Range(0, res_pyr[lvl].rows), [&](const Range& range) {
+                for(int i = 0; i < nimages; i++) {
+                    const Mat& img_lvl = img_pyrs[i][lvl];
+                    const Mat& weight_lvl = weight_pyrs[i][lvl];
+                    mertensBlendAcc(img_lvl.ptr<float>(range.start), img_lvl.step,
+                                    weight_lvl.ptr<float>(range.start), weight_lvl.step,
+                                    res_pyr[lvl].ptr<float>(range.start), res_pyr[lvl].step,
+                                    range.end - range.start, img_lvl.cols, channels, i > 0);
+                }
+            });
+        }
         for(int lvl = maxlevel; lvl > 0; lvl--) {
             Mat up;
             pyrUp(res_pyr[lvl], up, res_pyr[lvl - 1].size());
