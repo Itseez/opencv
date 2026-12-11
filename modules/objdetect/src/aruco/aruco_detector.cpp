@@ -724,14 +724,15 @@ struct ArucoDetector::ArucoDetectorImpl {
      * @brief Detect markers either using multiple or just first dictionary
      */
     void detectMarkers(InputArray _image, OutputArrayOfArrays _corners, OutputArray _ids,
-            OutputArrayOfArrays _rejectedImgPoints, OutputArray _dictIndices, OutputArray _markersConfidence, DictionaryMode dictMode) {
+            OutputArrayOfArrays _rejectedImgPoints, OutputArray _dictIndices, OutputArray _markersConfidence, DictionaryMode dictMode) const {
         CV_Assert(!_image.empty());
 
-        CV_Assert(detectorParams.markerBorderBits > 0);
+        DetectorParameters params = detectorParams;
+        CV_Assert(params.markerBorderBits > 0);
         // check that the parameters are set correctly if Aruco3 is used
-        CV_Assert(!(detectorParams.useAruco3Detection == true &&
-                    detectorParams.minSideLengthCanonicalImg == 0 &&
-                    detectorParams.minMarkerLengthRatioOriginalImg == 0.0));
+        CV_Assert(!(params.useAruco3Detection == true &&
+                    params.minSideLengthCanonicalImg == 0 &&
+                    params.minMarkerLengthRatioOriginalImg == 0.0));
 
         Mat grey;
         _convertToGrey(_image, grey);
@@ -741,31 +742,31 @@ struct ArucoDetector::ArucoDetectorImpl {
         // [1] Speeded up detection of squared fiducial markers, 2018, FJ Romera-Ramirez et al.
         // if Aruco3 functionality if not wanted
         // change some parameters to be sure to turn it off
-        if (!detectorParams.useAruco3Detection) {
-            detectorParams.minMarkerLengthRatioOriginalImg = 0.0;
-            detectorParams.minSideLengthCanonicalImg = 0;
+        if (!params.useAruco3Detection) {
+            params.minMarkerLengthRatioOriginalImg = 0.0;
+            params.minSideLengthCanonicalImg = 0;
         }
         else {
             // always turn on corner refinement in case of Aruco3, due to upsampling
-            detectorParams.cornerRefinementMethod = (int)CORNER_REFINE_SUBPIX;
+            params.cornerRefinementMethod = (int)CORNER_REFINE_SUBPIX;
             // only CORNER_REFINE_SUBPIX implement correctly for useAruco3Detection
             // Todo: update other CORNER_REFINE methods
         }
 
         /// Step 0: equation (2) from paper [1]
-        const float fxfy = (!detectorParams.useAruco3Detection ? 1.f : detectorParams.minSideLengthCanonicalImg /
-                (detectorParams.minSideLengthCanonicalImg + std::max(grey.cols, grey.rows)*
-                 detectorParams.minMarkerLengthRatioOriginalImg));
+        const float fxfy = (!params.useAruco3Detection ? 1.f : params.minSideLengthCanonicalImg /
+                (params.minSideLengthCanonicalImg + std::max(grey.cols, grey.rows)*
+                 params.minMarkerLengthRatioOriginalImg));
 
         /// Step 1: create image pyramid. Section 3.4. in [1]
         vector<Mat> grey_pyramid;
         int closest_pyr_image_idx = 0, num_levels = 0;
         //// Step 1.1: resize image with equation (1) from paper [1]
-        if (detectorParams.useAruco3Detection) {
+        if (params.useAruco3Detection) {
             const float scale_pyr = 2.f;
             const float img_area = static_cast<float>(grey.rows*grey.cols);
-            const float min_area_marker = static_cast<float>(detectorParams.minSideLengthCanonicalImg*
-                    detectorParams.minSideLengthCanonicalImg);
+            const float min_area_marker = static_cast<float>(params.minSideLengthCanonicalImg*
+                    params.minSideLengthCanonicalImg);
             // find max level
             num_levels = static_cast<int>(log2(img_area / min_area_marker)/scale_pyr);
             // the closest pyramid image to the downsampled segmentation image
@@ -787,30 +788,30 @@ struct ArucoDetector::ArucoDetectorImpl {
         vector<float> markersConfidence;
 
         /// STEP 2.a Detect marker candidates :: using AprilTag
-        if(detectorParams.cornerRefinementMethod == (int)CORNER_REFINE_APRILTAG){
-            _apriltag(grey, detectorParams, candidates, contours);
+        if(params.cornerRefinementMethod == (int)CORNER_REFINE_APRILTAG){
+            _apriltag(grey, params, candidates, contours);
         }
         /// STEP 2.b Detect marker candidates :: traditional way
         else {
-            detectCandidates(grey, candidates, contours);
+            detectCandidates(grey, candidates, contours, params);
         }
 
         /// STEP 2.c FILTER OUT NEAR CANDIDATE PAIRS
         vector<int> dictIndices;
         vector<vector<Point2f>> rejectedImgPoints;
         if (DictionaryMode::Single == dictMode) {
-            Dictionary& dictionary = dictionaries.at(0);
-            auto selectedCandidates = filterTooCloseCandidates(grey.size(), candidates, contours, dictionary.markerSize);
+            const Dictionary& dictionary = dictionaries.at(0);
+            auto selectedCandidates = filterTooCloseCandidates(grey.size(), candidates, contours, dictionary.markerSize, params);
             candidates.clear();
             contours.clear();
 
             /// STEP 2: Check candidate codification (identify markers)
             identifyCandidates(grey, grey_pyramid, selectedCandidates, candidates, contours,
-                    ids, dictionary, rejectedImgPoints, markersConfidence, _markersConfidence.needed());
+                    ids, dictionary, rejectedImgPoints, markersConfidence, _markersConfidence.needed(), params);
 
             /// STEP 3: Corner refinement :: use corner subpix
-            if (detectorParams.cornerRefinementMethod == (int)CORNER_REFINE_SUBPIX) {
-                performCornerSubpixRefinement(grey, grey_pyramid, closest_pyr_image_idx, candidates, dictionary);
+            if (params.cornerRefinementMethod == (int)CORNER_REFINE_SUBPIX) {
+                performCornerSubpixRefinement(grey, grey_pyramid, closest_pyr_image_idx, candidates, dictionary, params);
             }
         } else if (DictionaryMode::Multi == dictMode) {
             map<int, vector<MarkerCandidateTree>> candidatesPerDictionarySize;
@@ -823,7 +824,7 @@ struct ArucoDetector::ArucoDetectorImpl {
                 // copy candidates
                 vector<vector<Point2f>> candidatesCopy = candidates;
                 vector<vector<Point> > contoursCopy = contours;
-                candidatesTreeEntry.second = filterTooCloseCandidates(grey.size(), candidatesCopy, contoursCopy, candidatesTreeEntry.first);
+                candidatesTreeEntry.second = filterTooCloseCandidates(grey.size(), candidatesCopy, contoursCopy, candidatesTreeEntry.first, params);
             }
             candidates.clear();
             contours.clear();
@@ -834,14 +835,14 @@ struct ArucoDetector::ArucoDetectorImpl {
                 // temporary variable to store the current candidates
                 vector<vector<Point2f>> currentCandidates;
                 identifyCandidates(grey, grey_pyramid, candidatesPerDictionarySize.at(currentDictionary.markerSize), currentCandidates, contours,
-                        ids, currentDictionary, rejectedImgPoints, markersConfidence, _markersConfidence.needed());
+                        ids, currentDictionary, rejectedImgPoints, markersConfidence, _markersConfidence.needed(), params);
                 if (_dictIndices.needed()) {
                     dictIndices.insert(dictIndices.end(), currentCandidates.size(), dictIndex);
                 }
 
                 /// STEP 3: Corner refinement :: use corner subpix
-                if (detectorParams.cornerRefinementMethod == (int)CORNER_REFINE_SUBPIX) {
-                    performCornerSubpixRefinement(grey, grey_pyramid, closest_pyr_image_idx, currentCandidates, currentDictionary);
+                if (params.cornerRefinementMethod == (int)CORNER_REFINE_SUBPIX) {
+                    performCornerSubpixRefinement(grey, grey_pyramid, closest_pyr_image_idx, currentCandidates, currentDictionary, params);
                 }
                 candidates.insert(candidates.end(), currentCandidates.begin(), currentCandidates.end());
                 dictIndex++;
@@ -885,7 +886,7 @@ struct ArucoDetector::ArucoDetectorImpl {
         }
 
         /// STEP 3, Optional : Corner refinement :: use contour container
-        if (detectorParams.cornerRefinementMethod == (int)CORNER_REFINE_CONTOUR){
+        if (params.cornerRefinementMethod == (int)CORNER_REFINE_CONTOUR){
 
             if (!ids.empty()) {
 
@@ -898,7 +899,7 @@ struct ArucoDetector::ArucoDetectorImpl {
             }
         }
 
-        if (detectorParams.cornerRefinementMethod != (int)CORNER_REFINE_SUBPIX && fxfy != 1.f) {
+        if (params.cornerRefinementMethod != (int)CORNER_REFINE_SUBPIX && fxfy != 1.f) {
             // only CORNER_REFINE_SUBPIX implement correctly for useAruco3Detection
             // Todo: update other CORNER_REFINE methods
 
@@ -925,9 +926,10 @@ struct ArucoDetector::ArucoDetectorImpl {
     /**
      * @brief Detect square candidates in the input image
      */
-    void detectCandidates(const Mat& grey, vector<vector<Point2f> >& candidates, vector<vector<Point> >& contours) {
+    void detectCandidates(const Mat& grey, vector<vector<Point2f> >& candidates, vector<vector<Point> >& contours,
+                          const DetectorParameters& params) const {
         /// 1. DETECT FIRST SET OF CANDIDATES
-        _detectInitialCandidates(grey, candidates, contours, detectorParams);
+        _detectInitialCandidates(grey, candidates, contours, params);
         /// 2. SORT CORNERS
         _reorderCandidatesCorners(candidates);
     }
@@ -939,8 +941,9 @@ struct ArucoDetector::ArucoDetectorImpl {
      * clear candidates and contours
      */
     vector<MarkerCandidateTree>
-    filterTooCloseCandidates(const Size &imageSize, vector<vector<Point2f> > &candidates, vector<vector<Point> > &contours, int markerSize) {
-        CV_Assert(detectorParams.minMarkerDistanceRate >= 0. && detectorParams.minDistanceToBorder >= 0);
+    filterTooCloseCandidates(const Size &imageSize, vector<vector<Point2f> > &candidates, vector<vector<Point> > &contours,
+                             int markerSize, const DetectorParameters& params) const {
+        CV_Assert(params.minMarkerDistanceRate >= 0. && params.minDistanceToBorder >= 0);
         vector<MarkerCandidateTree> candidateTree(candidates.size());
         for(size_t i = 0ull; i < candidates.size(); i++) {
             candidateTree[i] = MarkerCandidateTree(std::move(candidates[i]), std::move(contours[i]));
@@ -959,7 +962,7 @@ struct ArucoDetector::ArucoDetectorImpl {
                 // if mean distance is too low, group markers
                 // the distance between the points of two independent markers should be more than half the side of the marker
                 // half the side of the marker = (perimeter / 4) * 0.5 = perimeter * 0.125
-                if(minDist < candidateTree[j].perimeter*(float)detectorParams.minMarkerDistanceRate) {
+                if(minDist < candidateTree[j].perimeter*(float)params.minMarkerDistanceRate) {
                     isSelectedContours[i] = false;
                     isSelectedContours[j] = false;
                     // i and j are not related to a group
@@ -994,7 +997,7 @@ struct ArucoDetector::ArucoDetectorImpl {
         }
 
         for (vector<size_t>& grouped : groupedCandidates) {
-            if (detectorParams.detectInvertedMarker) // if detectInvertedMarker choose smallest contours
+            if (params.detectInvertedMarker) // if detectInvertedMarker choose smallest contours
                 std::stable_sort(grouped.begin(), grouped.end(), [](const size_t &a, const size_t &b) {
                     return a > b;
                 });
@@ -1004,10 +1007,10 @@ struct ArucoDetector::ArucoDetectorImpl {
             // check if it is too near to the image border
             bool tooNearBorder = false;
             for (const auto& corner : candidateTree[currId].corners) {
-                if (corner.x < detectorParams.minDistanceToBorder ||
-                    corner.y < detectorParams.minDistanceToBorder ||
-                    corner.x > imageSize.width - 1 - detectorParams.minDistanceToBorder ||
-                    corner.y > imageSize.height - 1 - detectorParams.minDistanceToBorder) {
+                if (corner.x < params.minDistanceToBorder ||
+                    corner.y < params.minDistanceToBorder ||
+                    corner.x > imageSize.width - 1 - params.minDistanceToBorder ||
+                    corner.y > imageSize.height - 1 - params.minDistanceToBorder) {
                     tooNearBorder = true;
                     break;
                 }
@@ -1019,8 +1022,8 @@ struct ArucoDetector::ArucoDetectorImpl {
             for (size_t i = 1ull; i < grouped.size(); i++) {
                 size_t id = grouped[i];
                 float dist = getAverageDistance(candidateTree[id].corners, candidateTree[currId].corners);
-                float moduleSize = getAverageModuleSize(candidateTree[id].corners, markerSize, detectorParams.markerBorderBits);
-                if (dist > detectorParams.minGroupDistance*moduleSize) {
+                float moduleSize = getAverageModuleSize(candidateTree[id].corners, markerSize, params.markerBorderBits);
+                if (dist > params.minGroupDistance*moduleSize) {
                     currId = id;
                     candidateTree[grouped[0]].closeContours.push_back(candidateTree[id]);
                 }
@@ -1037,7 +1040,7 @@ struct ArucoDetector::ArucoDetectorImpl {
 
         // the hierarchy is used to discard the candidates surrounding an identified marker,
         // keep them when nested markers are expected
-        if (detectorParams.detectNestedMarkers)
+        if (params.detectNestedMarkers)
             return selectedCandidates;
 
         // find hierarchy in the candidate tree
@@ -1058,7 +1061,8 @@ struct ArucoDetector::ArucoDetectorImpl {
      */
     void identifyCandidates(const Mat& grey, const vector<Mat>& image_pyr, vector<MarkerCandidateTree>& selectedContours,
                             vector<vector<Point2f> >& accepted, vector<vector<Point> >& contours,
-                            vector<int>& ids, const Dictionary& currentDictionary, vector<vector<Point2f>>& rejected, vector<float>& markersConfidence, bool confidenceNeeded) const {
+                            vector<int>& ids, const Dictionary& currentDictionary, vector<vector<Point2f>>& rejected,
+                            vector<float>& markersConfidence, bool confidenceNeeded, const DetectorParameters& params) const {
         size_t ncandidates = selectedContours.size();
 
         vector<float> markersConfidenceTmp(ncandidates, 0.f);
@@ -1088,18 +1092,18 @@ struct ArucoDetector::ArucoDetectorImpl {
                     was[v] = true;
                     Mat img = grey;
                     // implements equation (4)
-                    if (detectorParams.useAruco3Detection) {
-                        const int minPerimeter = detectorParams.minSideLengthCanonicalImg * 4;
+                    if (params.useAruco3Detection) {
+                        const int minPerimeter = params.minSideLengthCanonicalImg * 4;
                         const size_t nearestImgId = _findOptPyrImageForCanonicalImg(image_pyr, grey.cols, static_cast<int>(selectedContours[v].contour.size()), minPerimeter);
                         img = image_pyr[nearestImgId];
                     }
-                    const float scale = detectorParams.useAruco3Detection ? img.cols / static_cast<float>(grey.cols) : 1.f;
+                    const float scale = params.useAruco3Detection ? img.cols / static_cast<float>(grey.cols) : 1.f;
 
-                    validCandidates[v] = _identifyOneCandidate(currentDictionary, img, selectedContours[v].corners, idsTmp[v], detectorParams, rotated[v], markersConfidenceTmp[v], confidenceNeeded, scale);
+                    validCandidates[v] = _identifyOneCandidate(currentDictionary, img, selectedContours[v].corners, idsTmp[v], params, rotated[v], markersConfidenceTmp[v], confidenceNeeded, scale);
 
                     if (validCandidates[v] == 0 && checkCloseContours) {
                         for (const MarkerCandidate& closeMarkerCandidate: selectedContours[v].closeContours) {
-                            validCandidates[v] = _identifyOneCandidate(currentDictionary, img, closeMarkerCandidate.corners, idsTmp[v], detectorParams, rotated[v], markersConfidenceTmp[v], confidenceNeeded, scale);
+                            validCandidates[v] = _identifyOneCandidate(currentDictionary, img, closeMarkerCandidate.corners, idsTmp[v], params, rotated[v], markersConfidenceTmp[v], confidenceNeeded, scale);
                             if (validCandidates[v] > 0) {
                                 selectedContours[v].corners = closeMarkerCandidate.corners;
                                 selectedContours[v].contour = closeMarkerCandidate.contour;
@@ -1149,26 +1153,28 @@ struct ArucoDetector::ArucoDetectorImpl {
         }
     }
 
-    void performCornerSubpixRefinement(const Mat& grey, const vector<Mat>& grey_pyramid, int closest_pyr_image_idx, const vector<vector<Point2f>>& candidates, const Dictionary& dictionary) const {
-        CV_Assert(detectorParams.cornerRefinementWinSize > 0 && detectorParams.cornerRefinementMaxIterations > 0 &&
-                detectorParams.cornerRefinementMinAccuracy > 0);
+    void performCornerSubpixRefinement(const Mat& grey, const vector<Mat>& grey_pyramid, int closest_pyr_image_idx,
+                                       const vector<vector<Point2f>>& candidates, const Dictionary& dictionary,
+                                       const DetectorParameters& params) const {
+        CV_Assert(params.cornerRefinementWinSize > 0 && params.cornerRefinementMaxIterations > 0 &&
+                params.cornerRefinementMinAccuracy > 0);
         // Do subpixel estimation. In Aruco3 start on the lowest pyramid level and upscale the corners
         parallel_for_(Range(0, (int)candidates.size()), [&](const Range& range) {
             const int begin = range.start;
             const int end = range.end;
 
             for (int i = begin; i < end; i++) {
-                if (detectorParams.useAruco3Detection) {
+                if (params.useAruco3Detection) {
                     const float scale_init = (float) grey_pyramid[closest_pyr_image_idx].cols / grey.cols;
-                    findCornerInPyrImage(scale_init, closest_pyr_image_idx, grey_pyramid, Mat(candidates[i]), detectorParams);
+                    findCornerInPyrImage(scale_init, closest_pyr_image_idx, grey_pyramid, Mat(candidates[i]), params);
                 } else {
-                    int cornerRefinementWinSize = std::max(1, cvRound(detectorParams.relativeCornerRefinmentWinSize*
-                                getAverageModuleSize(candidates[i], dictionary.markerSize, detectorParams.markerBorderBits)));
-                    cornerRefinementWinSize = std::min(cornerRefinementWinSize, detectorParams.cornerRefinementWinSize);
+                    int cornerRefinementWinSize = std::max(1, cvRound(params.relativeCornerRefinmentWinSize*
+                                getAverageModuleSize(candidates[i], dictionary.markerSize, params.markerBorderBits)));
+                    cornerRefinementWinSize = std::min(cornerRefinementWinSize, params.cornerRefinementWinSize);
                     cornerSubPix(grey, Mat(candidates[i]), Size(cornerRefinementWinSize, cornerRefinementWinSize), Size(-1, -1),
                             TermCriteria(TermCriteria::MAX_ITER | TermCriteria::EPS,
-                                detectorParams.cornerRefinementMaxIterations,
-                                detectorParams.cornerRefinementMinAccuracy));
+                                params.cornerRefinementMaxIterations,
+                                params.cornerRefinementMinAccuracy));
                 }
             }
         });
@@ -1312,9 +1318,9 @@ void ArucoDetector::refineDetectedMarkers(InputArray _image, const Board& _board
                                           InputOutputArrayOfArrays _detectedCorners, InputOutputArray _detectedIds,
                                           InputOutputArrayOfArrays _rejectedCorners, InputArray _cameraMatrix,
                                           InputArray _distCoeffs, OutputArray _recoveredIdxs) const {
-    DetectorParameters& detectorParams = arucoDetectorImpl->detectorParams;
+    const DetectorParameters& detectorParams = arucoDetectorImpl->detectorParams;
     const Dictionary& dictionary = arucoDetectorImpl->dictionaries.at(0);
-    RefineParameters& refineParams = arucoDetectorImpl->refineParams;
+    const RefineParameters& refineParams = arucoDetectorImpl->refineParams;
     CV_Assert(refineParams.minRepDistance > 0);
 
     if(_detectedIds.total() == 0 || _rejectedCorners.total() == 0) return;

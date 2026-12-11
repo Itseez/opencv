@@ -1932,4 +1932,131 @@ TEST(ArucoDictionary, binaryScoringInvalidInput)
     EXPECT_FALSE(dict.identify(ratios, id, rotation, 0., 0.f));
 }
 
+TEST(ArucoDetector, detectMarkersPreservesDetectorParameters)
+{
+    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
+    Mat marker;
+    aruco::generateImageMarker(dict, 0, 100, marker, 1);
+    Mat img(200, 200, CV_8UC1, Scalar::all(255));
+    marker.copyTo(img(Rect(50, 50, 100, 100)));
+
+    // Legacy detection (useAruco3Detection == false) must not zero Aruco3 parameters.
+    {
+        aruco::DetectorParameters params;
+        params.useAruco3Detection = false;
+        params.minSideLengthCanonicalImg = 32;
+        params.minMarkerLengthRatioOriginalImg = 0.05f;
+        const aruco::ArucoDetector detector(dict, params);
+
+        vector<vector<Point2f>> corners;
+        vector<int> ids;
+        detector.detectMarkers(img, corners, ids);
+        ASSERT_EQ(ids.size(), 1ull);
+        EXPECT_EQ(ids[0], 0);
+
+        const aruco::DetectorParameters& afterParams = detector.getDetectorParameters();
+        EXPECT_FALSE(afterParams.useAruco3Detection);
+        EXPECT_EQ(afterParams.minSideLengthCanonicalImg, 32);
+        EXPECT_FLOAT_EQ(afterParams.minMarkerLengthRatioOriginalImg, 0.05f);
+
+        // Enabling useAruco3Detection on parameters retrieved after detectMarkers() must remain valid.
+        aruco::DetectorParameters toggledParams = detector.getDetectorParameters();
+        toggledParams.useAruco3Detection = true;
+        const aruco::ArucoDetector aruco3Detector(dict, toggledParams);
+        corners.clear();
+        ids.clear();
+        ASSERT_NO_THROW(aruco3Detector.detectMarkers(img, corners, ids));
+        ASSERT_EQ(ids.size(), 1ull);
+        EXPECT_EQ(ids[0], 0);
+    }
+
+    // Aruco3 detection (useAruco3Detection == true) must not overwrite cornerRefinementMethod.
+    {
+        aruco::DetectorParameters params;
+        params.useAruco3Detection = true;
+        params.minSideLengthCanonicalImg = 32;
+        params.minMarkerLengthRatioOriginalImg = 0.05f;
+        params.cornerRefinementMethod = (int)aruco::CORNER_REFINE_NONE;
+        const aruco::ArucoDetector detector(dict, params);
+
+        vector<vector<Point2f>> corners;
+        vector<int> ids;
+        vector<float> confidence;
+        detector.detectMarkersWithConfidence(img, corners, ids, confidence);
+        ASSERT_EQ(ids.size(), 1ull);
+        EXPECT_EQ(ids[0], 0);
+
+        const aruco::DetectorParameters& afterParams = detector.getDetectorParameters();
+        EXPECT_TRUE(afterParams.useAruco3Detection);
+        EXPECT_EQ(afterParams.cornerRefinementMethod, (int)aruco::CORNER_REFINE_NONE);
+        EXPECT_EQ(afterParams.minSideLengthCanonicalImg, 32);
+        EXPECT_FLOAT_EQ(afterParams.minMarkerLengthRatioOriginalImg, 0.05f);
+    }
+
+    // Multi-dictionary detection must also preserve DetectorParameters.
+    {
+        aruco::DetectorParameters params;
+        params.useAruco3Detection = false;
+        params.minSideLengthCanonicalImg = 24;
+        params.minMarkerLengthRatioOriginalImg = 0.02f;
+        const vector<aruco::Dictionary> dicts = {
+            dict,
+            aruco::getPredefinedDictionary(aruco::DICT_5X5_50)
+        };
+        const aruco::ArucoDetector detector(dicts, params);
+
+        vector<vector<Point2f>> corners;
+        vector<int> ids, dictIndices;
+        detector.detectMarkersMultiDict(img, corners, ids, noArray(), dictIndices);
+        ASSERT_EQ(ids.size(), 1ull);
+        EXPECT_EQ(ids[0], 0);
+        ASSERT_EQ(dictIndices.size(), 1ull);
+        EXPECT_EQ(dictIndices[0], 0);
+
+        const aruco::DetectorParameters& afterParams = detector.getDetectorParameters();
+        EXPECT_EQ(afterParams.minSideLengthCanonicalImg, 24);
+        EXPECT_FLOAT_EQ(afterParams.minMarkerLengthRatioOriginalImg, 0.02f);
+    }
+}
+
+TEST(ArucoDetector, detectMarkersConcurrentConstCalls)
+{
+    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
+    Mat marker;
+    aruco::generateImageMarker(dict, 7, 100, marker, 1);
+    Mat img(200, 200, CV_8UC1, Scalar::all(255));
+    marker.copyTo(img(Rect(50, 50, 100, 100)));
+
+    for (bool useAruco3 : {false, true}) {
+        SCOPED_TRACE(useAruco3 ? "useAruco3Detection=true" : "useAruco3Detection=false");
+        aruco::DetectorParameters params;
+        params.useAruco3Detection = useAruco3;
+        params.minSideLengthCanonicalImg = 32;
+        params.minMarkerLengthRatioOriginalImg = 0.05f;
+        params.cornerRefinementMethod = (int)aruco::CORNER_REFINE_NONE;
+        const aruco::ArucoDetector detector(dict, params);
+
+        const int numTasks = 16;
+        vector<int> detectedId(numTasks, -1);
+        parallel_for_(Range(0, numTasks), [&](const Range& range) {
+            for (int i = range.start; i < range.end; ++i) {
+                vector<vector<Point2f>> corners;
+                vector<int> ids;
+                detector.detectMarkers(img, corners, ids);
+                if (ids.size() == 1ull)
+                    detectedId[i] = ids[0];
+            }
+        });
+
+        for (int i = 0; i < numTasks; ++i) {
+            EXPECT_EQ(detectedId[i], 7);
+        }
+        const aruco::DetectorParameters& afterParams = detector.getDetectorParameters();
+        EXPECT_EQ(afterParams.useAruco3Detection, useAruco3);
+        EXPECT_EQ(afterParams.minSideLengthCanonicalImg, 32);
+        EXPECT_FLOAT_EQ(afterParams.minMarkerLengthRatioOriginalImg, 0.05f);
+        EXPECT_EQ(afterParams.cornerRefinementMethod, (int)aruco::CORNER_REFINE_NONE);
+    }
+}
+
 }} // namespace

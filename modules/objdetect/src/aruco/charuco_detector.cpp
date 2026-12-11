@@ -24,7 +24,7 @@ struct CharucoDetector::CharucoDetectorImpl {
                                                               arucoDetector(_arucoDetector)
     {}
 
-    bool checkBoard(InputArrayOfArrays markerCorners, InputArray markerIds, InputArray charucoCorners, InputArray charucoIds) {
+    bool checkBoard(InputArrayOfArrays markerCorners, InputArray markerIds, InputArray charucoCorners, InputArray charucoIds) const {
         vector<Mat> mCorners;
         markerCorners.getMatVector(mCorners);
         const Mat mIds = markerIds.getMat();
@@ -83,7 +83,7 @@ struct CharucoDetector::CharucoDetectorImpl {
     /** Calculate the maximum window sizes for corner refinement for each charuco corner based on the distance
      * to their closest markers */
     vector<Size> getMaximumSubPixWindowSizes(InputArrayOfArrays markerCorners, InputArray markerIds,
-                                               InputArray charucoCorners) {
+                                               InputArray charucoCorners) const {
         size_t nCharucoCorners = charucoCorners.getMat().total();
 
         const vector<vector<int> > nearestMarkerIdx = board.getNearestMarkerIdx(); // only copy the vectors once
@@ -133,7 +133,7 @@ struct CharucoDetector::CharucoDetectorImpl {
 
     /** @brief From all projected chessboard corners, select those inside the image and apply subpixel refinement */
     void selectAndRefineChessboardCorners(InputArray allCorners, InputArray image, OutputArray selectedCorners,
-                                          OutputArray selectedIds, const vector<Size> &winSizes) {
+                                          OutputArray selectedIds, const vector<Size> &winSizes) const {
         const int minDistToBorder = 2; // minimum distance of the corner to the image border
         // remaining corners, ids and window refinement sizes after removing corners outside the image
         vector<Point2f> filteredChessboardImgPoints;
@@ -182,7 +182,7 @@ struct CharucoDetector::CharucoDetectorImpl {
 
     /** Interpolate charuco corners using approximated pose estimation */
     void interpolateCornersCharucoApproxCalib(InputArrayOfArrays markerCorners, InputArray markerIds,
-                                              InputArray image, OutputArray charucoCorners, OutputArray charucoIds) {
+                                              InputArray image, OutputArray charucoCorners, OutputArray charucoIds) const {
         CV_Assert(image.getMat().channels() == 1 || image.getMat().channels() == 3);
         CV_Assert(markerCorners.total() == markerIds.getMat().total());
 
@@ -209,7 +209,7 @@ struct CharucoDetector::CharucoDetectorImpl {
 
     /** Interpolate charuco corners using local homography */
     void interpolateCornersCharucoLocalHom(InputArrayOfArrays markerCorners, InputArray markerIds, InputArray image,
-                                           OutputArray charucoCorners, OutputArray charucoIds) {
+                                           OutputArray charucoCorners, OutputArray charucoIds) const {
         CV_Assert(image.getMat().channels() == 1 || image.getMat().channels() == 3);
         CV_Assert(markerCorners.total() == markerIds.getMat().total());
         size_t nMarkers = markerIds.getMat().total();
@@ -278,7 +278,7 @@ struct CharucoDetector::CharucoDetectorImpl {
 
     /** Remove charuco corners if any of their minMarkers closest markers has not been detected */
     int filterCornersWithoutMinMarkers(InputArray _allCharucoCorners, InputArray allCharucoIds, InputArray allArucoIds,
-                                       OutputArray _filteredCharucoCorners, OutputArray _filteredCharucoIds) {
+                                       OutputArray _filteredCharucoCorners, OutputArray _filteredCharucoIds) const {
         CV_Assert(charucoParameters.minMarkers >= 0 && charucoParameters.minMarkers <= 2);
         vector<Point2f> filteredCharucoCorners;
         vector<int> filteredCharucoIds;
@@ -312,7 +312,7 @@ struct CharucoDetector::CharucoDetectorImpl {
     }
 
     void detectBoard(InputArray image, OutputArray charucoCorners, OutputArray charucoIds,
-                     InputOutputArrayOfArrays markerCorners, InputOutputArray markerIds) {
+                     InputOutputArrayOfArrays markerCorners, InputOutputArray markerIds) const {
         CV_Assert((markerCorners.empty() && markerIds.empty() && !image.empty()) || (markerCorners.total() == markerIds.total()));
         vector<vector<Point2f>> tmpMarkerCorners;
         vector<int> tmpMarkerIds;
@@ -338,7 +338,7 @@ struct CharucoDetector::CharucoDetectorImpl {
     }
 
     void detectBoardWithCheck(InputArray image, OutputArray charucoCorners, OutputArray charucoIds,
-                              InputOutputArrayOfArrays markerCorners, InputOutputArray markerIds) {
+                              InputOutputArrayOfArrays markerCorners, InputOutputArray markerIds) const {
         vector<vector<Point2f>> tmpMarkerCorners;
         vector<int> tmpMarkerIds;
         InputOutputArrayOfArrays _markerCorners = markerCorners.needed() ? markerCorners : _InputOutputArray(tmpMarkerCorners);
@@ -427,7 +427,10 @@ void CharucoDetector::detectDiamonds(InputArray image, OutputArrayOfArrays _diam
         cvtColor(image, grey, COLOR_BGR2GRAY);
     else
         grey = image.getMat();
-    auto board = getBoard();
+    const CharucoBoard& board = getBoard();
+    CharucoDetectorImpl diamondDetectorImpl(
+        board, charucoDetectorImpl->charucoParameters,
+        ArucoDetector(board.getDictionary(), getDetectorParameters(), getRefineParameters()));
 
     unsigned int nmarkers = (unsigned int)_markerCorners.total();
     std::vector<std::vector<Point2f>> markerCorners(nmarkers);
@@ -475,20 +478,19 @@ void CharucoDetector::detectDiamonds(InputArray image, OutputArrayOfArrays _diam
         tmpIds[0] = currentId;
 
         // create Charuco board layout for diamond (3x3 layout)
-        charucoDetectorImpl->board = CharucoBoard(Size(3, 3), board.getSquareLength(),
-                                                  board.getMarkerLength(), board.getDictionary(), tmpIds);
+        diamondDetectorImpl.board = CharucoBoard(Size(3, 3), board.getSquareLength(),
+                                                 board.getMarkerLength(), board.getDictionary(), tmpIds);
 
         // try to find the rest of markers in the diamond
         vector<int> acceptedIdxs;
         if (currentMarker.size() != 4ull)
         {
             RefineParameters refineParameters(minRepDistance, -1.f, false);
-            RefineParameters tmp = charucoDetectorImpl->arucoDetector.getRefineParameters();
-            charucoDetectorImpl->arucoDetector.setRefineParameters(refineParameters);
-            charucoDetectorImpl->arucoDetector.refineDetectedMarkers(grey, getBoard(), currentMarker, currentMarkerId,
-                                                                     candidates,
-                                                                     noArray(), noArray(), acceptedIdxs);
-            charucoDetectorImpl->arucoDetector.setRefineParameters(tmp);
+            diamondDetectorImpl.arucoDetector.setRefineParameters(refineParameters);
+            diamondDetectorImpl.arucoDetector.refineDetectedMarkers(grey, diamondDetectorImpl.board,
+                                                                    currentMarker, currentMarkerId,
+                                                                    candidates,
+                                                                    noArray(), noArray(), acceptedIdxs);
         }
 
         // if found, we have a diamond
@@ -506,7 +508,7 @@ void CharucoDetector::detectDiamonds(InputArray image, OutputArrayOfArrays _diam
             // interpolate the charuco corners of the diamond
             vector<Point2f> currentMarkerCorners;
             Mat aux;
-            charucoDetectorImpl->detectBoardWithCheck(grey, currentMarkerCorners, aux, currentMarker, currentMarkerId);
+            diamondDetectorImpl.detectBoardWithCheck(grey, currentMarkerCorners, aux, currentMarker, currentMarkerId);
 
             // if everything is ok, save the diamond
             if(currentMarkerCorners.size() > 0ull) {
@@ -523,7 +525,6 @@ void CharucoDetector::detectDiamonds(InputArray image, OutputArrayOfArrays _diam
             }
         }
     }
-    charucoDetectorImpl->board = board;
 
     if(diamondIds.size() > 0ull) {
         // parse output
