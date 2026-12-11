@@ -479,10 +479,7 @@ struct EwDivInt {
         const bool neg = (a < 0) != (b < 0);
         const uint64_t ua = a < 0 ? 0 - (uint64_t)a : (uint64_t)a;   // exact for INT64_MIN too
         const uint64_t ub = b < 0 ? 0 - (uint64_t)b : (uint64_t)b;
-        uint64_t q = ua / ub;
-        const uint64_t r = ua % ub;
-        if (r > ub - r || (r == ub - r && (q & 1)))
-            q++;
+        const uint64_t q = scl(ua, ub, 1.0);   // rounded magnitude from the unsigned divide above
         if (q > (uint64_t)INT64_MAX + (neg ? 1 : 0))
             return neg ? INT64_MIN : INT64_MAX;
         return neg ? (int64_t)(0 - q) : (int64_t)q;
