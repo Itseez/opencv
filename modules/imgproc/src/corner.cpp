@@ -332,10 +332,17 @@ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
     Point ofs;
     src.locateROI(wholeSize, ofs);
 
+    const bool isolated = (borderType & BORDER_ISOLATED) != 0;
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+
     const int sobel_lsz = 16;
+    const int radius = (aperture_size > 0 ? aperture_size : 3) >> 1;
     if ((aperture_size == 3 || aperture_size == 5 || aperture_size == 7 || aperture_size == -1) &&
-        wholeSize.height > sobel_lsz + (aperture_size >> 1) &&
-        wholeSize.width > sobel_lsz + (aperture_size >> 1))
+        !(isolated && src.isSubmatrix()) &&
+        (borderTypeNI == BORDER_CONSTANT || borderTypeNI == BORDER_REPLICATE ||
+         borderTypeNI == BORDER_REFLECT || borderTypeNI == BORDER_REFLECT_101) &&
+        wholeSize.height > sobel_lsz + radius &&
+        wholeSize.width > sobel_lsz + radius)
     {
         CV_Assert(depth == CV_8U || depth == CV_32F);
 
@@ -354,7 +361,7 @@ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
 
         ocl::Kernel k(format("sobel%d", aperture_size).c_str(), ocl::imgproc::covardata_oclsrc,
                       cv::format("-D BLK_X=%d -D BLK_Y=%d -D %s -D SRCTYPE=%s%s",
-                                 (int)localsize[0], (int)localsize[1], borderTypes[borderType], ocl::typeToStr(depth),
+                                 (int)localsize[0], (int)localsize[1], borderTypes[borderTypeNI], ocl::typeToStr(depth),
                                  aperture_size < 0 ? " -D SCHARR" : ""));
         if (k.empty())
             return false;
@@ -438,6 +445,14 @@ static bool ocl_cornerMinEigenValVecs(InputArray _src, OutputArray _dst, int blo
 
 static bool ocl_preCornerDetect( InputArray _src, OutputArray _dst, int ksize, int borderType, int depth )
 {
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+    if (!(borderTypeNI == BORDER_CONSTANT || borderTypeNI == BORDER_REPLICATE ||
+          borderTypeNI == BORDER_REFLECT || borderTypeNI == BORDER_REFLECT_101))
+        return false;
+
+    if (ksize < 1 || ksize > 31 || (ksize & 1) == 0)
+        return false;
+
     UMat Dx, Dy, D2x, D2y, Dxy;
 
     if (!extractCovData(_src, Dx, Dy, depth, 1, ksize, borderType))
