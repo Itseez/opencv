@@ -572,7 +572,9 @@ public:
             axesTensor = netimpl_->argTensor(this->inputs[3]);
         }
 
-        int ndims = netimpl_->argData(this->inputs[0]).shape.dims;
+        // after a forward the input shape may be the physical block one, as on a re-finalize
+        const MatShape& inpShape = netimpl_->argData(this->inputs[0]).shape;
+        int ndims = inpShape.layout == DATA_LAYOUT_BLOCK ? inpShape.dims - 1 : inpShape.dims;
         if (ndims <= 0) {
             if (axesTensor.empty())
                 ndims = int(padsTensor.total()/2);
