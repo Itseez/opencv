@@ -108,15 +108,8 @@ Mat validateExposureTimes(InputArray _times, size_t expectedCount, bool requireP
     Mat timesF;
     timesMat.convertTo(timesF, CV_32F);
     timesF = timesF.reshape(1, (int)expectedCount);
-    for(int i = 0; i < timesF.rows; i++) {
-        float t = timesF.at<float>(i);
-        CV_Assert(!cvIsNaN(t) && !cvIsInf(t));
-        if(requirePositive) {
-            CV_Assert(t > 0.0f);
-        } else {
-            CV_Assert(t >= 0.0f);
-        }
-    }
+    const double minVal = requirePositive ? (double)std::numeric_limits<float>::min() : 0.0;
+    CV_Assert(cv::checkRange(timesF, true, NULL, minVal, std::numeric_limits<double>::max()));
     return timesF;
 }
 

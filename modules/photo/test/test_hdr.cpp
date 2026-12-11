@@ -498,7 +498,7 @@ TEST(Photo_HDR_SingleChannel, calibrate_1ch_noncontinuous_roi_no_nans)
 
     Ptr<CalibrateDebevec> calDeb = createCalibrateDebevec(30, 10.f, false);
     Mat respDeb1;
-    ASSERT_NO_THROW(calDeb->process(rois1, respDeb1, times));
+    ASSERT_NO_THROW(calDeb->process(parent1, respDeb1, times));
     ASSERT_EQ(CV_32FC1, respDeb1.type());
     ASSERT_EQ(Size(1, 256), respDeb1.size());
     EXPECT_TRUE(cv::checkRange(respDeb1));
