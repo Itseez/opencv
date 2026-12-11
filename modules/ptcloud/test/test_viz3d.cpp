@@ -116,6 +116,55 @@ TEST(Splat, decode_activations)
     EXPECT_NEAR(d[GAUSSIAN_SPLAT_ALPHA], 0.5f, 1e-5f);     // sigmoid(0)
 }
 
+// Zero or near-zero quaternions must fall back to identity rotation on both PLY and .splat paths.
+TEST(Splat, decode_degenerate_quaternion)
+{
+    Mat raw = Mat::zeros(2, splat::RAW_STRIDE, CV_32F);
+    for (int i = 0; i < 2; i++)
+    {
+        float* r = raw.ptr<float>(i);
+        r[splat::RAW_OFS_SCALE + 0] = std::log(2.f);
+        r[splat::RAW_OFS_SCALE + 1] = std::log(3.f);
+        r[splat::RAW_OFS_SCALE + 2] = std::log(4.f);
+    }
+    // Row 0 keeps (0, 0, 0, 0); row 1 has norm below Quatf::CV_QUAT_EPS (1e-6).
+    raw.ptr<float>(1)[splat::RAW_OFS_ROT + 0] = 1e-7f;
+
+    Mat splats;
+    ASSERT_NO_THROW(decodeGaussianSplats(raw, splats));
+    ASSERT_EQ(splats.rows, 2);
+    ASSERT_EQ(splats.cols, (int)GAUSSIAN_SPLAT_STRIDE);
+
+    for (int i = 0; i < 2; i++)
+    {
+        const float* d = splats.ptr<float>(i);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 0], 4.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 1], 0.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 2], 0.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 3], 9.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 4], 0.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 5], 16.f, 1e-4f);
+    }
+
+    // Packed .splat path: rot bytes all 128 decode to (0, 0, 0, 0).
+    std::vector<uchar> buf(splat::PACKED_STRIDE, 0);
+    const float scale[3] = { 2.f, 3.f, 4.f };
+    std::memcpy(buf.data() + splat::PACKED_OFS_SCALE, scale, sizeof(scale));
+    for (int k = 0; k < 4; k++)
+        buf[splat::PACKED_OFS_ROT + k] = 128;
+
+    Mat packed;
+    ASSERT_NO_THROW(decodeGaussianSplatsPacked(buf, packed));
+    ASSERT_EQ(packed.rows, 1);
+    const float* p = packed.ptr<float>(0);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 0], 4.f, 1e-4f);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 1], 0.f, 1e-4f);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 2], 0.f, 1e-4f);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 3], 9.f, 1e-4f);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 4], 0.f, 1e-4f);
+    EXPECT_NEAR(p[GAUSSIAN_SPLAT_COV + 5], 16.f, 1e-4f);
+}
+
 // Sorting must run strictly far to near, which is what alpha blending requires.
 TEST(Splat, sort_far_to_near)
 {
