@@ -42,6 +42,7 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/core/utils/filesystem.hpp"
+#include <limits>
 
 namespace opencv_test { namespace {
 
@@ -611,6 +612,99 @@ TEST(Drawing, longline)
     fillConvexPoly(mat, pt, 6, cv::Scalar(0));
 
     EXPECT_EQ(0, cv::countNonZero(mat));
+}
+
+TEST(Drawing, clipLine_Size2l_extreme_coordinates)
+{
+    const int64 minValue = std::numeric_limits<int64>::min();
+    const int64 maxValue = std::numeric_limits<int64>::max();
+    Point2l p1, p2;
+
+    p1 = Point2l(minValue, 5);
+    p2 = Point2l(maxValue, 5);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(0, 5), p1);
+    EXPECT_EQ(Point2l(9, 5), p2);
+
+    p1 = Point2l(5, minValue);
+    p2 = Point2l(5, maxValue);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(5, 0), p1);
+    EXPECT_EQ(Point2l(5, 9), p2);
+
+    p1 = Point2l(minValue, 1);
+    p2 = Point2l(maxValue, 7);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(0, 4), p1);
+    EXPECT_EQ(Point2l(9, 5), p2);
+
+    p1 = Point2l(maxValue, 7);
+    p2 = Point2l(minValue, 1);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(9, 5), p1);
+    EXPECT_EQ(Point2l(0, 4), p2);
+
+    p1 = Point2l(minValue, 7);
+    p2 = Point2l(maxValue, 1);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(0, 4), p1);
+    EXPECT_EQ(Point2l(9, 3), p2);
+
+    p1 = Point2l(-10, 20);
+    p2 = Point2l(20, -10);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(1, 9), p1);
+    EXPECT_EQ(Point2l(9, 1), p2);
+
+    p1 = Point2l(1, minValue);
+    p2 = Point2l(7, maxValue);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(4, 0), p1);
+    EXPECT_EQ(Point2l(5, 9), p2);
+
+    p1 = Point2l(minValue, 5);
+    p2 = Point2l(maxValue, 5);
+    EXPECT_TRUE(clipLine(Size2l(maxValue, 10), p1, p2));
+    EXPECT_EQ(Point2l(0, 5), p1);
+    EXPECT_EQ(Point2l(maxValue - 1, 5), p2);
+
+    p1 = Point2l(-1, 0);
+    p2 = Point2l(1, 0);
+    EXPECT_TRUE(clipLine(Size2l(1, 1), p1, p2));
+    EXPECT_EQ(Point2l(0, 0), p1);
+    EXPECT_EQ(Point2l(0, 0), p2);
+
+    p1 = Point2l(-5, -5);
+    p2 = Point2l(-1, -1);
+    EXPECT_FALSE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(-5, -5), p1);
+    EXPECT_EQ(Point2l(-1, -1), p2);
+
+    p1 = Point2l(-5, 5);
+    p2 = Point2l(15, 5);
+    EXPECT_FALSE(clipLine(Size2l(minValue, 10), p1, p2));
+    EXPECT_EQ(Point2l(-5, 5), p1);
+    EXPECT_EQ(Point2l(15, 5), p2);
+
+    EXPECT_FALSE(clipLine(Size2l(10, minValue), p1, p2));
+    EXPECT_EQ(Point2l(-5, 5), p1);
+    EXPECT_EQ(Point2l(15, 5), p2);
+
+    p1 = Point2l(-5, 5);
+    p2 = Point2l(15, 5);
+    EXPECT_TRUE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(0, 5), p1);
+    EXPECT_EQ(Point2l(9, 5), p2);
+}
+
+TEST(Drawing, clipLine_Size2l_rejected_after_partial_clipping)
+{
+    Point2l p1(100, -10);
+    Point2l p2(5, 20);
+
+    EXPECT_FALSE(clipLine(Size2l(10, 10), p1, p2));
+    EXPECT_EQ(Point2l(69, 0), p1);
+    EXPECT_EQ(Point2l(40, 9), p2);
 }
 
 
