@@ -1311,6 +1311,7 @@ public:
 protected:
     virtual void generate_test_data();
     virtual float get_success_error_level(int _interpolation, int _depth) const;
+    virtual void validate_results() const;
 
     virtual void run_func();
     virtual void run_reference_func();
@@ -1364,7 +1365,56 @@ void CV_WarpAffine_Test::run_func()
 
 float CV_WarpAffine_Test::get_success_error_level(int _interpolation, int _depth) const
 {
-    return _depth == CV_8U ? 2.f : CV_ImageWarpBaseTest::get_success_error_level(_interpolation, _depth);
+    return (_depth == CV_8U && _interpolation != INTER_NEAREST) ? 2.f : CV_ImageWarpBaseTest::get_success_error_level(_interpolation, _depth);
+}
+
+void CV_WarpAffine_Test::validate_results() const
+{
+    if ((interpolation & INTER_MAX) != INTER_NEAREST)
+    {
+        CV_ImageWarpBaseTest::validate_results();
+        return;
+    }
+
+    Mat _dst;
+    dst.convertTo(_dst, reference_dst.depth());
+
+    Mat tM;
+    M.convertTo(tM, CV_64F);
+    if (!(interpolation & cv::WARP_INVERSE_MAP))
+        invertAffineTransform(tM.clone(), tM);
+    const double* data_tM = tM.ptr<double>(0);
+
+    Size dsize = dst.size();
+    int cn = _dst.channels();
+    const double tieEps = 2e-3;
+
+    for (int dy = 0; dy < dsize.height; ++dy)
+    {
+        const float* rD = reference_dst.ptr<float>(dy);
+        const float* D = _dst.ptr<float>(dy);
+        for (int dx = 0; dx < dsize.width; ++dx)
+        {
+            double sx = data_tM[0] * dx + data_tM[1] * dy + data_tM[2];
+            double sy = data_tM[3] * dx + data_tM[4] * dy + data_tM[5];
+            bool near_tie = std::abs(std::abs(sx - std::floor(sx)) - 0.5) <= tieEps ||
+                            std::abs(std::abs(sy - std::floor(sy)) - 0.5) <= tieEps;
+            if (near_tie)
+                continue;
+
+            for (int c = 0; c < cn; ++c)
+            {
+                int idx = dx * cn + c;
+                if (std::abs(rD[idx] - D[idx]) > 0.0f)
+                {
+                    PRINT_TO_LOG("\nError in (dx, dy): (%d, %d)\n", dx + 1, dy + 1);
+                    PRINT_TO_LOG("Tuple (rD, D): (%f, %f)\n", rD[idx], D[idx]);
+                    ts->set_failed_test_info(cvtest::TS::FAIL_BAD_ACCURACY);
+                    return;
+                }
+            }
+        }
+    }
 }
 
 void CV_WarpAffine_Test::run_reference_func()
@@ -1560,6 +1610,7 @@ public:
 protected:
     virtual void generate_test_data();
     virtual float get_success_error_level(int _interpolation, int _depth) const;
+    virtual void validate_results() const;
 
     virtual void run_func();
     virtual void run_reference_func();
@@ -1608,6 +1659,12 @@ void CV_WarpPerspective_Test::run_func()
 float CV_WarpPerspective_Test::get_success_error_level(int _interpolation, int _depth) const
 {
     return CV_ImageWarpBaseTest::get_success_error_level(_interpolation, _depth);
+}
+
+void CV_WarpPerspective_Test::validate_results() const
+{
+    // Keep base validation; CV_WarpPerspective_Test inherits from CV_WarpAffine_Test.
+    CV_ImageWarpBaseTest::validate_results();
 }
 
 void CV_WarpPerspective_Test::run_reference_func()
