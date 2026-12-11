@@ -67,6 +67,11 @@ void resizeNN1_vbmi(const Mat& src, Mat& dst, const int* x_ofs, const int* y_ofs
 void resizeLinear2xRow8u(const uchar* F, const uchar* M, uchar* D, int sw, int cn);
 // Whether resizeLinear2xRow8u is faster here than the separable kernel for cn channels.
 bool useLinear2xUp8u(int cn);
+// One dst row of 2x2 INTER_AREA. Returns how many elements it wrote.
+int resizeArea2x2Row(const uchar* S, uchar* D, int w, int step, int cn);
+int resizeArea2x2Row(const ushort* S, ushort* D, int w, int step, int cn);
+int resizeArea2x2Row(const short* S, short* D, int w, int step, int cn);
+int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn);
 
 #ifndef CV_CPU_OPTIMIZATION_DECLARATIONS_ONLY
 
@@ -557,6 +562,253 @@ void resizeNN1_vbmi(const Mat& src, Mat& dst, const int* x_ofs, const int* y_ofs
 #else
     CV_UNUSED(src); CV_UNUSED(dst); CV_UNUSED(x_ofs); CV_UNUSED(y_ofs);
     CV_UNUSED(base); CV_UNUSED(idx); CV_UNUSED(range);
+#endif
+}
+
+#if CV_SIMD
+// the 2x2 sums of n = nlanes(WT) dst pixels of 3 channels, transposed to planar b, g, r
+template<typename WT, typename ET>
+static CV_ALWAYS_INLINE void areaSum2x2C3(const ET* S0, const ET* S1, WT& b, WT& g, WT& r)
+{
+    const int n = VTraits<WT>::nlanes;
+    WT s[6], t[6];
+    for (int i = 0; i < 6; i++)
+    {
+        if constexpr (sizeof(WT) == 16)
+            s[i] = v_add(v_load_expand(S0 + i*n), v_load_expand(S1 + i*n));
+        else
+            s[i] = v_add(vx_load_expand(S0 + i*n), vx_load_expand(S1 + i*n));
+    }
+    for (int k = 1; k < n; k *= 2)
+    {
+        v_zip(s[0], s[3], t[0], t[1]); v_zip(s[1], s[4], t[2], t[3]); v_zip(s[2], s[5], t[4], t[5]);
+        for (int i = 0; i < 6; i++)
+            s[i] = t[i];
+    }
+    b = v_add(s[0], s[3]); g = v_add(s[1], s[4]); r = v_add(s[2], s[5]);
+}
+
+template<typename WT, typename ET>
+static CV_ALWAYS_INLINE int resizeArea2x2C3(const ET* S0, const ET* S1, ET* D, int w)
+{
+    const int n = VTraits<WT>::nlanes;
+    int dx = 0;
+    for ( ; dx <= w - 6*n; dx += 6*n, S0 += 12*n, S1 += 12*n, D += 6*n)
+    {
+        WT bl, gl, rl, bh, gh, rh;
+        areaSum2x2C3(S0, S1, bl, gl, rl);
+        areaSum2x2C3(S0 + 6*n, S1 + 6*n, bh, gh, rh);
+        v_store_interleave(D, v_rshr_pack<2>(bl, bh), v_rshr_pack<2>(gl, gh), v_rshr_pack<2>(rl, rh));
+    }
+    return dx;
+}
+#endif
+
+int resizeArea2x2Row(const uchar* S, uchar* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    const int n = VTraits<v_uint16>::nlanes;
+    int dx = 0;
+    const uchar* S0 = S;
+    const uchar* S1 = S0 + step;
+
+    if (cn == 1)
+    {
+        const v_uint16 masklow = vx_setall_u16(0x00ff);
+        for ( ; dx <= w - n; dx += n, S0 += 2*n, S1 += 2*n, D += n)
+        {
+            v_uint16 r0 = v_reinterpret_as_u16(vx_load(S0));
+            v_uint16 r1 = v_reinterpret_as_u16(vx_load(S1));
+            v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_shr<8>(r0), v_and(r0, masklow)), v_shr<8>(r1)), v_and(r1, masklow)));
+        }
+    }
+    else if (cn == 3)
+    {
+        // the 256-bit transpose is slower than the 128-bit one on cores with 128-bit SIMD units
+#if CV_SIMD_WIDTH == 64
+        dx = resizeArea2x2C3<v_uint16>(S0, S1, D, w);
+#else
+        dx = resizeArea2x2C3<v_uint16x8>(S0, S1, D, w);
+#endif
+    }
+    else
+    {
+        CV_Assert(cn == 4);
+        for ( ; dx <= w - 2*n; dx += 2*n, S0 += 4*n, S1 += 4*n, D += 2*n)
+        {
+            v_uint32 r00, r01, r10, r11;
+            v_load_deinterleave((const unsigned*)S0, r00, r01);
+            v_load_deinterleave((const unsigned*)S1, r10, r11);
+
+            v_uint16 r00l, r01l, r10l, r11l, r00h, r01h, r10h, r11h;
+            v_expand(v_reinterpret_as_u8(r00), r00l, r00h);
+            v_expand(v_reinterpret_as_u8(r01), r01l, r01h);
+            v_expand(v_reinterpret_as_u8(r10), r10l, r10h);
+            v_expand(v_reinterpret_as_u8(r11), r11l, r11h);
+            v_store(D, v_rshr_pack<2>(v_add(r00l, r01l, r10l, r11l), v_add(r00h, r01h, r10h, r11h)));
+        }
+    }
+    vx_cleanup();
+    return dx;
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
+#endif
+}
+
+#if CV_SIMD
+static inline v_uint32 areaAs32(const v_uint16& v) { return v_reinterpret_as_u32(v); }
+static inline v_int32 areaAs32(const v_int16& v) { return v_reinterpret_as_s32(v); }
+#if CV_SIMD_WIDTH >= 64
+static inline v_uint16 areaAs16(const v_uint64& v) { return v_reinterpret_as_u16(v); }
+static inline v_int16 areaAs16(const v_int64& v) { return v_reinterpret_as_s16(v); }
+#endif
+// the low 16 bits of every 32-bit lane, zero- or sign-extended
+static inline v_uint32 areaLow16(const v_uint32& v) { return v_and(v, vx_setall_u32(0xffff)); }
+static inline v_int32 areaLow16(const v_int32& v) { return v_shr<16>(v_shl<16>(v)); }
+
+// 16U and 16S: VT is v_uint16 or v_int16
+template<typename VT, typename T>
+static int resizeArea2x2Row16(const T* S, T* D, int w, int step, int cn)
+{
+    typedef typename V_RegTraits<VT>::w_reg WT;
+    const int n = VTraits<WT>::nlanes;
+    int dx = 0;
+    const T* S0 = S;
+    const T* S1 = (const T*)((const uchar*)S + step);
+
+    if (cn == 1)
+    {
+        for ( ; dx <= w - n; dx += n, S0 += 2*n, S1 += 2*n, D += n)
+        {
+            WT r0 = areaAs32(vx_load(S0)), r1 = areaAs32(vx_load(S1));
+            v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_shr<16>(r0), areaLow16(r0)), v_shr<16>(r1)), areaLow16(r1)));
+        }
+    }
+    else if (cn == 3)
+    {
+#if CV_SIMD_WIDTH < 64
+        for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
+            v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_load_expand(S0), v_load_expand(S0 + 3)), v_load_expand(S1)), v_load_expand(S1 + 3)));
+#else
+        dx = resizeArea2x2C3<WT>(S0, S1, D, w);
+#endif
+    }
+    else
+    {
+        CV_Assert(cn == 4);
+        for ( ; dx <= w - 2*n; dx += 2*n, S0 += 4*n, S1 += 4*n, D += 2*n)
+        {
+#if CV_SIMD_WIDTH >= 64
+            typedef typename V_RegTraits<WT>::w_reg QT;
+            typedef typename VTraits<QT>::lane_type QLT;
+            QT r00, r01, r10, r11;
+            v_load_deinterleave((const QLT*)S0, r00, r01);
+            v_load_deinterleave((const QLT*)S1, r10, r11);
+
+            WT r00l, r01l, r10l, r11l, r00h, r01h, r10h, r11h;
+            v_expand(areaAs16(r00), r00l, r00h);
+            v_expand(areaAs16(r01), r01l, r01h);
+            v_expand(areaAs16(r10), r10l, r10h);
+            v_expand(areaAs16(r11), r11l, r11h);
+            v_store(D, v_rshr_pack<2>(v_add(r00l, r01l, r10l, r11l), v_add(r00h, r01h, r10h, r11h)));
+#else
+            WT r0 = v_add(vx_load_expand(S0), vx_load_expand(S1));
+            WT r1 = v_add(vx_load_expand(S0 + n), vx_load_expand(S1 + n));
+            WT r2 = v_add(vx_load_expand(S0 + 2*n), vx_load_expand(S1 + 2*n));
+            WT r3 = v_add(vx_load_expand(S0 + 3*n), vx_load_expand(S1 + 3*n));
+#if CV_SIMD_WIDTH == 32
+            WT t0, t1, t2, t3;
+            v_recombine(r0, r1, t0, t1); v_recombine(r2, r3, t2, t3);
+            r0 = t0; r1 = t1; r2 = t2; r3 = t3;
+#endif
+            v_store(D, v_rshr_pack<2>(v_add(r0, r1), v_add(r2, r3)));
+#endif
+        }
+    }
+    vx_cleanup();
+    return dx;
+}
+#endif
+
+int resizeArea2x2Row(const ushort* S, ushort* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    return resizeArea2x2Row16<v_uint16>(S, D, w, step, cn);
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
+#endif
+}
+
+int resizeArea2x2Row(const short* S, short* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    return resizeArea2x2Row16<v_int16>(S, D, w, step, cn);
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
+#endif
+}
+
+// For 1 and 4 channels the four floats of a cell are added as (a + b) + (c + d), a and b from the
+// first row, at every vector width, so the result does not depend on the dispatched width.
+int resizeArea2x2Row(const float* S, float* D, int w, int step, int cn)
+{
+#if CV_SIMD
+    const float* S0 = S, * S1 = (const float*)((const uchar*)(S0) + step);
+    int dx = 0;
+    const v_float32x4 q = v_setall_f32(0.25f);
+
+    if (cn == 1)
+    {
+        // 256-bit deinterleaves are slower than 128-bit ones on cores with 128-bit SIMD units
+#if CV_SIMD_WIDTH == 64
+        const int n = VTraits<v_float32>::nlanes;
+        const v_float32 v_025 = vx_setall_f32(0.25f);
+        for ( ; dx <= w - n; dx += n, S0 += 2*n, S1 += 2*n, D += n)
+        {
+            v_float32 r00, r01, r10, r11;
+            v_load_deinterleave(S0, r00, r01);
+            v_load_deinterleave(S1, r10, r11);
+            v_store(D, v_mul(v_add(v_add(r00, r01), v_add(r10, r11)), v_025));
+        }
+#endif
+        for ( ; dx <= w - 4; dx += 4, S0 += 8, S1 += 8, D += 4)
+        {
+            v_float32x4 r00, r01, r10, r11;
+            v_load_deinterleave(S0, r00, r01);
+            v_load_deinterleave(S1, r10, r11);
+            v_store(D, v_mul(v_add(v_add(r00, r01), v_add(r10, r11)), q));
+        }
+    }
+    else if (cn == 4)
+    {
+#if CV_SIMD256
+        const v_float32x8 v_025 = v256_setall_f32(0.25f);
+        for ( ; dx <= w - 8; dx += 8, S0 += 16, S1 += 16, D += 8)
+        {
+            v_float32x8 a0, b0, a1, b1;
+            v_recombine(v256_load(S0), v256_load(S0 + 8), a0, b0);
+            v_recombine(v256_load(S1), v256_load(S1 + 8), a1, b1);
+            v_store(D, v_mul(v_add(v_add(a0, b0), v_add(a1, b1)), v_025));
+        }
+#endif
+        for ( ; dx <= w - 4; dx += 4, S0 += 8, S1 += 8, D += 4)
+            v_store(D, v_mul(v_add(v_add(v_load(S0), v_load(S0 + 4)), v_add(v_load(S1), v_load(S1 + 4))), q));
+    }
+    else if (cn == 3)
+    {
+        // ((a + b) + c) + d added to zero, as the scalar loop of resizeAreaFast_Invoker does
+        const v_float32x4 z = v_setzero_f32();
+        for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
+            v_store(D, v_mul(v_add(z, v_add(v_add(v_add(v_load(S0), v_load(S0 + 3)), v_load(S1)), v_load(S1 + 3))), q));
+    }
+    vx_cleanup();
+    return dx;
+#else
+    CV_UNUSED(S); CV_UNUSED(D); CV_UNUSED(w); CV_UNUSED(step); CV_UNUSED(cn);
+    return 0;
 #endif
 }
 

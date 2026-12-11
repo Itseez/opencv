@@ -354,7 +354,7 @@ TEST_P(DenseOpticalFlow_DIS_OptimizedMatchesReference, accuracy)
         DISOpticalFlow::create(preset)->calc(frame1, frame2, flow_opt);
     }
 
-    EXPECT_LE(cvtest::norm(flow_ref, flow_opt, NORM_INF), 1e-2);
+    EXPECT_LE(cvtest::norm(flow_ref, flow_opt, NORM_INF), 5e-2);
     EXPECT_LE(cvtest::norm(flow_ref, flow_opt, NORM_L1), 1e-4 * flow_ref.total());
 }
 

@@ -2161,397 +2161,37 @@ private:
 
 #elif CV_SIMD
 
-class ResizeAreaFastVec_SIMD_8u
+template<typename T>
+static int resizeArea2x2Row(const T* S, T* D, int w, int step, int cn)
 {
-public:
-    ResizeAreaFastVec_SIMD_8u(int _cn, int _step) :
-        cn(_cn), step(_step) {}
-
-    int operator() (const uchar* S, uchar* D, int w) const
-    {
-        int dx = 0;
-        const uchar* S0 = S;
-        const uchar* S1 = S0 + step;
-
-        if (cn == 1)
-        {
-            v_uint16 masklow = vx_setall_u16(0x00ff);
-            for ( ; dx <= w - VTraits<v_uint16>::vlanes(); dx += VTraits<v_uint16>::vlanes(), S0 += VTraits<v_uint8>::vlanes(), S1 += VTraits<v_uint8>::vlanes(), D += VTraits<v_uint16>::vlanes())
-            {
-                v_uint16 r0 = v_reinterpret_as_u16(vx_load(S0));
-                v_uint16 r1 = v_reinterpret_as_u16(vx_load(S1));
-                v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_shr<8>(r0), v_and(r0, masklow)), v_shr<8>(r1)), v_and(r1, masklow)));
-            }
-        }
-        else if (cn == 3)
-        {
-            if (CV_SIMD_WIDTH > 64)
-                return 0;
-            for ( ; dx <= w - 3*VTraits<v_uint8>::vlanes(); dx += 3*VTraits<v_uint8>::vlanes(), S0 += 6*VTraits<v_uint8>::vlanes(), S1 += 6*VTraits<v_uint8>::vlanes(), D += 3*VTraits<v_uint8>::vlanes())
-            {
-                v_uint16 t0, t1, t2, t3, t4, t5;
-                v_uint16 s0, s1, s2, s3, s4, s5;
-                s0 = v_add(vx_load_expand(S0), vx_load_expand(S1));
-                s1 = v_add(vx_load_expand(S0 + VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + VTraits<v_uint16>::vlanes()));
-                s2 = v_add(vx_load_expand(S0 + 2 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 2 * VTraits<v_uint16>::vlanes()));
-                s3 = v_add(vx_load_expand(S0 + 3 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 3 * VTraits<v_uint16>::vlanes()));
-                s4 = v_add(vx_load_expand(S0 + 4 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 4 * VTraits<v_uint16>::vlanes()));
-                s5 = v_add(vx_load_expand(S0 + 5 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 5 * VTraits<v_uint16>::vlanes()));
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                v_uint16 bl, gl, rl;
-#if CV_SIMD_WIDTH == 16
-                bl = v_add(t0, t3); gl = v_add(t1, t4); rl = v_add(t2, t5);
-#elif CV_SIMD_WIDTH == 32
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                bl = v_add(s0, s3); gl = v_add(s1, s4); rl = v_add(s2, s5);
-#elif CV_SIMD_WIDTH == 64
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                bl = v_add(t0, t3); gl = v_add(t1, t4); rl = v_add(t2, t5);
-#endif
-                s0 = v_add(vx_load_expand(S0 + 6 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 6 * VTraits<v_uint16>::vlanes()));
-                s1 = v_add(vx_load_expand(S0 + 7 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 7 * VTraits<v_uint16>::vlanes()));
-                s2 = v_add(vx_load_expand(S0 + 8 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 8 * VTraits<v_uint16>::vlanes()));
-                s3 = v_add(vx_load_expand(S0 + 9 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 9 * VTraits<v_uint16>::vlanes()));
-                s4 = v_add(vx_load_expand(S0 + 10 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 10 * VTraits<v_uint16>::vlanes()));
-                s5 = v_add(vx_load_expand(S0 + 11 * VTraits<v_uint16>::vlanes()), vx_load_expand(S1 + 11 * VTraits<v_uint16>::vlanes()));
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                v_uint16 bh, gh, rh;
-#if CV_SIMD_WIDTH == 16
-                bh = v_add(t0, t3); gh = v_add(t1, t4); rh = v_add(t2, t5);
-#elif CV_SIMD_WIDTH == 32
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                bh = v_add(s0, s3); gh = v_add(s1, s4); rh = v_add(s2, s5);
-#elif CV_SIMD_WIDTH == 64
-                v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-                v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-                bh = v_add(t0, t3); gh = v_add(t1, t4); rh = v_add(t2, t5);
-#endif
-                v_store_interleave(D, v_rshr_pack<2>(bl, bh), v_rshr_pack<2>(gl, gh), v_rshr_pack<2>(rl, rh));
-            }
-        }
-        else
-        {
-            CV_Assert(cn == 4);
-            for ( ; dx <= w - VTraits<v_uint8>::vlanes(); dx += VTraits<v_uint8>::vlanes(), S0 += 2*VTraits<v_uint8>::vlanes(), S1 += 2*VTraits<v_uint8>::vlanes(), D += VTraits<v_uint8>::vlanes())
-            {
-                v_uint32 r00, r01, r10, r11;
-                v_load_deinterleave((uint32_t*)S0, r00, r01);
-                v_load_deinterleave((uint32_t*)S1, r10, r11);
-
-                v_uint16 r00l, r01l, r10l, r11l, r00h, r01h, r10h, r11h;
-                v_expand(v_reinterpret_as_u8(r00), r00l, r00h);
-                v_expand(v_reinterpret_as_u8(r01), r01l, r01h);
-                v_expand(v_reinterpret_as_u8(r10), r10l, r10h);
-                v_expand(v_reinterpret_as_u8(r11), r11l, r11h);
-                v_store(D, v_rshr_pack<2>(v_add(v_add(v_add(r00l, r01l), r10l), r11l), v_add(v_add(v_add(r00h, r01h), r10h), r11h)));
-            }
-        }
-
-        return dx;
-    }
-
-private:
-    int cn;
-    int step;
-};
-
-#if CV_SIMD_WIDTH == 32 || CV_SIMD_WIDTH == 64
-// Shared cn==3 wide-vector area-fast kernel for the 16u/16s twins (CV_SIMD_WIDTH 32/64): pure type
-// substitution over {element-vector VT, accumulator WT, element ET}, force-inlined so each caller's codegen is unchanged.
-template <typename VT, typename WT, typename ET>
-static CV_ALWAYS_INLINE void resizeAreaFast_cn3_wide(int& dx, const ET* S0, const ET* S1, ET* D, int w)
-{
-    for ( ; dx <= w - 3*VTraits<VT>::vlanes(); dx += 3*VTraits<VT>::vlanes(), S0 += 6*VTraits<VT>::vlanes(), S1 += 6*VTraits<VT>::vlanes(), D += 3*VTraits<VT>::vlanes())
-    {
-        WT t0, t1, t2, t3, t4, t5;
-        WT s0, s1, s2, s3, s4, s5;
-        s0 = v_add(vx_load_expand(S0), vx_load_expand(S1));
-        s1 = v_add(vx_load_expand(S0 + VTraits<WT>::vlanes()), vx_load_expand(S1 + VTraits<WT>::vlanes()));
-        s2 = v_add(vx_load_expand(S0 + 2 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 2 * VTraits<WT>::vlanes()));
-        s3 = v_add(vx_load_expand(S0 + 3 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 3 * VTraits<WT>::vlanes()));
-        s4 = v_add(vx_load_expand(S0 + 4 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 4 * VTraits<WT>::vlanes()));
-        s5 = v_add(vx_load_expand(S0 + 5 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 5 * VTraits<WT>::vlanes()));
-        v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-        v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-        WT bl, gl, rl;
-        v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-#if CV_SIMD_WIDTH == 32
-        bl = v_add(t0, t3); gl = v_add(t1, t4); rl = v_add(t2, t5);
-#else //CV_SIMD_WIDTH == 64
-        v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-        bl = v_add(s0, s3); gl = v_add(s1, s4); rl = v_add(s2, s5);
-#endif
-        s0 = v_add(vx_load_expand(S0 + 6 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 6 * VTraits<WT>::vlanes()));
-        s1 = v_add(vx_load_expand(S0 + 7 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 7 * VTraits<WT>::vlanes()));
-        s2 = v_add(vx_load_expand(S0 + 8 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 8 * VTraits<WT>::vlanes()));
-        s3 = v_add(vx_load_expand(S0 + 9 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 9 * VTraits<WT>::vlanes()));
-        s4 = v_add(vx_load_expand(S0 + 10 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 10 * VTraits<WT>::vlanes()));
-        s5 = v_add(vx_load_expand(S0 + 11 * VTraits<WT>::vlanes()), vx_load_expand(S1 + 11 * VTraits<WT>::vlanes()));
-        v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-        v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-        WT bh, gh, rh;
-        v_zip(s0, s3, t0, t1); v_zip(s1, s4, t2, t3); v_zip(s2, s5, t4, t5);
-#if CV_SIMD_WIDTH == 32
-        bh = v_add(t0, t3); gh = v_add(t1, t4); rh = v_add(t2, t5);
-#else //CV_SIMD_WIDTH == 64
-        v_zip(t0, t3, s0, s1); v_zip(t1, t4, s2, s3); v_zip(t2, t5, s4, s5);
-        bh = v_add(s0, s3); gh = v_add(s1, s4); rh = v_add(s2, s5);
-#endif
-        v_store_interleave(D, v_rshr_pack<2>(bl, bh), v_rshr_pack<2>(gl, gh), v_rshr_pack<2>(rl, rh));
-    }
+    CV_CPU_DISPATCH(resizeArea2x2Row, (S, D, w, step, cn), CV_CPU_DISPATCH_MODES_ALL);
 }
-#endif
 
-class ResizeAreaFastVec_SIMD_16u
+// 32F is not wrapped by ResizeAreaFastVec, so it checks the 2x2 scale itself
+template<typename T>
+class ResizeAreaFastVec_SIMD
 {
 public:
-    ResizeAreaFastVec_SIMD_16u(int _cn, int _step) :
-        cn(_cn), step(_step) {}
+    ResizeAreaFastVec_SIMD(int _cn, int _step) :
+        cn(_cn), step(_step), fast_mode(true) {}
+    ResizeAreaFastVec_SIMD(int scale_x, int scale_y, int _cn, int _step) :
+        cn(_cn), step(_step), fast_mode(scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 3 || cn == 4)) {}
 
-    int operator() (const ushort* S, ushort* D, int w) const
+    int operator() (const T* S, T* D, int w) const
     {
-        int dx = 0;
-        const ushort* S0 = (const ushort*)S;
-        const ushort* S1 = (const ushort*)((const uchar*)(S) + step);
-
-        if (cn == 1)
-        {
-            v_uint32 masklow = vx_setall_u32(0x0000ffff);
-            for (; dx <= w - VTraits<v_uint32>::vlanes(); dx += VTraits<v_uint32>::vlanes(), S0 += VTraits<v_uint16>::vlanes(), S1 += VTraits<v_uint16>::vlanes(), D += VTraits<v_uint32>::vlanes())
-            {
-                v_uint32 r0 = v_reinterpret_as_u32(vx_load(S0));
-                v_uint32 r1 = v_reinterpret_as_u32(vx_load(S1));
-                v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_shr<16>(r0), v_and(r0, masklow)), v_shr<16>(r1)), v_and(r1, masklow)));
-            }
-        }
-        else if (cn == 3)
-        {
-#if CV_SIMD_WIDTH == 16
-            for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
-#if CV_SSE4_1
-            {
-                v_uint32 r0, r1, r2, r3;
-                v_expand(vx_load(S0), r0, r1);
-                v_expand(vx_load(S1), r2, r3);
-                r0 = v_add(r0, r2); r1 = v_add(r1, r3);
-                v_rshr_pack_store<2>(D, v_add(r0, v_rotate_left<1>(r1, r0)));
-            }
-#else
-                v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_load_expand(S0), v_load_expand(S0 + 3)), v_load_expand(S1)), v_load_expand(S1 + 3)));
-#endif
-#elif CV_SIMD_WIDTH == 32 || CV_SIMD_WIDTH == 64
-            resizeAreaFast_cn3_wide<v_uint16, v_uint32>(dx, S0, S1, D, w);
-#elif CV_SIMD_WIDTH >= 64
-            v_uint32 masklow = vx_setall_u32(0x0000ffff);
-            for ( ; dx <= w - 3*VTraits<v_uint16>::vlanes(); dx += 3*VTraits<v_uint16>::vlanes(), S0 += 6*VTraits<v_uint16>::vlanes(), S1 += 6*VTraits<v_uint16>::vlanes(), D += 3*VTraits<v_uint16>::vlanes())
-            {
-                v_uint16 b0, g0, r0, b1, g1, r1;
-                v_load_deinterleave(S0, b0, g0, r0);
-                v_load_deinterleave(S1, b1, g1, r1);
-                v_uint32 bl = (v_reinterpret_as_u32(b0) >> 16) + (v_reinterpret_as_u32(b0) & masklow) + (v_reinterpret_as_u32(b1) >> 16) + (v_reinterpret_as_u32(b1) & masklow);
-                v_uint32 gl = (v_reinterpret_as_u32(g0) >> 16) + (v_reinterpret_as_u32(g0) & masklow) + (v_reinterpret_as_u32(g1) >> 16) + (v_reinterpret_as_u32(g1) & masklow);
-                v_uint32 rl = (v_reinterpret_as_u32(r0) >> 16) + (v_reinterpret_as_u32(r0) & masklow) + (v_reinterpret_as_u32(r1) >> 16) + (v_reinterpret_as_u32(r1) & masklow);
-                v_load_deinterleave(S0 + 3*VTraits<v_uint16>::vlanes(), b0, g0, r0);
-                v_load_deinterleave(S1 + 3*VTraits<v_uint16>::vlanes(), b1, g1, r1);
-                v_uint32 bh = (v_reinterpret_as_u32(b0) >> 16) + (v_reinterpret_as_u32(b0) & masklow) + (v_reinterpret_as_u32(b1) >> 16) + (v_reinterpret_as_u32(b1) & masklow);
-                v_uint32 gh = (v_reinterpret_as_u32(g0) >> 16) + (v_reinterpret_as_u32(g0) & masklow) + (v_reinterpret_as_u32(g1) >> 16) + (v_reinterpret_as_u32(g1) & masklow);
-                v_uint32 rh = (v_reinterpret_as_u32(r0) >> 16) + (v_reinterpret_as_u32(r0) & masklow) + (v_reinterpret_as_u32(r1) >> 16) + (v_reinterpret_as_u32(r1) & masklow);
-                v_store_interleave(D, v_rshr_pack<2>(bl, bh), v_rshr_pack<2>(gl, gh), v_rshr_pack<2>(rl, rh));
-            }
-#endif
-        }
-        else
-        {
-            CV_Assert(cn == 4);
-#if CV_SIMD_WIDTH >= 64
-            for ( ; dx <= w - VTraits<v_uint16>::vlanes(); dx += VTraits<v_uint16>::vlanes(), S0 += 2*VTraits<v_uint16>::vlanes(), S1 += 2*VTraits<v_uint16>::vlanes(), D += VTraits<v_uint16>::vlanes())
-            {
-                v_uint64 r00, r01, r10, r11;
-                v_load_deinterleave((uint64_t*)S0, r00, r01);
-                v_load_deinterleave((uint64_t*)S1, r10, r11);
-
-                v_uint32 r00l, r01l, r10l, r11l, r00h, r01h, r10h, r11h;
-                v_expand(v_reinterpret_as_u16(r00), r00l, r00h);
-                v_expand(v_reinterpret_as_u16(r01), r01l, r01h);
-                v_expand(v_reinterpret_as_u16(r10), r10l, r10h);
-                v_expand(v_reinterpret_as_u16(r11), r11l, r11h);
-                v_store(D, v_rshr_pack<2>(v_add(r00l, r01l, r10l, r11l), v_add(r00h, r01h, r10h, r11h)));
-            }
-#else
-            for ( ; dx <= w - VTraits<v_uint32>::vlanes(); dx += VTraits<v_uint32>::vlanes(), S0 += VTraits<v_uint16>::vlanes(), S1 += VTraits<v_uint16>::vlanes(), D += VTraits<v_uint32>::vlanes())
-            {
-                v_uint32 r0, r1, r2, r3;
-                v_expand(vx_load(S0), r0, r1);
-                v_expand(vx_load(S1), r2, r3);
-                r0 = v_add(r0, r2); r1 = v_add(r1, r3);
-                v_uint32 v_d;
-#if CV_SIMD_WIDTH == 16
-                v_d = v_add(r0, r1);
-#elif CV_SIMD_WIDTH == 32
-                v_uint32 t0, t1;
-                v_recombine(r0, r1, t0, t1);
-                v_d = v_add(t0, t1);
-#endif
-                v_rshr_pack_store<2>(D, v_d);
-            }
-#endif
-        }
-
-        return dx;
+        return fast_mode ? resizeArea2x2Row(S, D, w, step, cn) : 0;
     }
 
 private:
     int cn;
     int step;
-};
-
-class ResizeAreaFastVec_SIMD_16s
-{
-public:
-    ResizeAreaFastVec_SIMD_16s(int _cn, int _step) :
-        cn(_cn), step(_step) {}
-
-    int operator() (const short* S, short* D, int w) const
-    {
-        int dx = 0;
-        const short* S0 = (const short*)S;
-        const short* S1 = (const short*)((const uchar*)(S) + step);
-
-        if (cn == 1)
-        {
-            v_int32 masklow = vx_setall_s32(0x0000ffff);
-            for (; dx <= w - VTraits<v_int32>::vlanes(); dx += VTraits<v_int32>::vlanes(), S0 += VTraits<v_int16>::vlanes(), S1 += VTraits<v_int16>::vlanes(), D += VTraits<v_int32>::vlanes())
-            {
-                v_int32 r0 = v_reinterpret_as_s32(vx_load(S0));
-                v_int32 r1 = v_reinterpret_as_s32(vx_load(S1));
-                v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_shr<16>(r0), v_shr<16>(v_shl<16>(v_and(r0, masklow)))), v_shr<16>(r1)), v_shr<16>(v_shl<16>(v_and(r1, masklow)))));
-            }
-        }
-        else if (cn == 3)
-        {
-#if CV_SIMD_WIDTH == 16
-            for ( ; dx <= w - 4; dx += 3, S0 += 6, S1 += 6, D += 3)
-                v_rshr_pack_store<2>(D, v_add(v_add(v_add(v_load_expand(S0), v_load_expand(S0 + 3)), v_load_expand(S1)), v_load_expand(S1 + 3)));
-#elif CV_SIMD_WIDTH == 32 || CV_SIMD_WIDTH == 64
-            resizeAreaFast_cn3_wide<v_int16, v_int32>(dx, S0, S1, D, w);
-#elif CV_SIMD_WIDTH >= 64
-            for ( ; dx <= w - 3*VTraits<v_int16>::vlanes(); dx += 3*VTraits<v_int16>::vlanes(), S0 += 6*VTraits<v_int16>::vlanes(), S1 += 6*VTraits<v_int16>::vlanes(), D += 3*VTraits<v_int16>::vlanes())
-            {
-                v_int16 b0, g0, r0, b1, g1, r1;
-                v_load_deinterleave(S0, b0, g0, r0);
-                v_load_deinterleave(S1, b1, g1, r1);
-                v_int32 bl = (v_reinterpret_as_s32(b0) >> 16) + ((v_reinterpret_as_s32(b0) << 16) >> 16) + (v_reinterpret_as_s32(b1) >> 16) + ((v_reinterpret_as_s32(b1) << 16) >> 16);
-                v_int32 gl = (v_reinterpret_as_s32(g0) >> 16) + ((v_reinterpret_as_s32(g0) << 16) >> 16) + (v_reinterpret_as_s32(g1) >> 16) + ((v_reinterpret_as_s32(g1) << 16) >> 16);
-                v_int32 rl = (v_reinterpret_as_s32(r0) >> 16) + ((v_reinterpret_as_s32(r0) << 16) >> 16) + (v_reinterpret_as_s32(r1) >> 16) + ((v_reinterpret_as_s32(r1) << 16) >> 16);
-                v_load_deinterleave(S0 + 3*VTraits<v_int16>::vlanes(), b0, g0, r0);
-                v_load_deinterleave(S1 + 3*VTraits<v_int16>::vlanes(), b1, g1, r1);
-                v_int32 bh = (v_reinterpret_as_s32(b0) >> 16) + ((v_reinterpret_as_s32(b0) << 16) >> 16) + (v_reinterpret_as_s32(b1) >> 16) + ((v_reinterpret_as_s32(b1) << 16) >> 16);
-                v_int32 gh = (v_reinterpret_as_s32(g0) >> 16) + ((v_reinterpret_as_s32(g0) << 16) >> 16) + (v_reinterpret_as_s32(g1) >> 16) + ((v_reinterpret_as_s32(g1) << 16) >> 16);
-                v_int32 rh = (v_reinterpret_as_s32(r0) >> 16) + ((v_reinterpret_as_s32(r0) << 16) >> 16) + (v_reinterpret_as_s32(r1) >> 16) + ((v_reinterpret_as_s32(r1) << 16) >> 16);
-                v_store_interleave(D, v_rshr_pack<2>(bl, bh), v_rshr_pack<2>(gl, gh), v_rshr_pack<2>(rl, rh));
-            }
-#endif
-        }
-        else
-        {
-            CV_Assert(cn == 4);
-            for (; dx <= w - VTraits<v_int16>::vlanes(); dx += VTraits<v_int16>::vlanes(), S0 += 2 * VTraits<v_int16>::vlanes(), S1 += 2 * VTraits<v_int16>::vlanes(), D += VTraits<v_int16>::vlanes())
-            {
-#if CV_SIMD_WIDTH >= 64
-                v_int64 r00, r01, r10, r11;
-                v_load_deinterleave((int64_t*)S0, r00, r01);
-                v_load_deinterleave((int64_t*)S1, r10, r11);
-
-                v_int32 r00l, r01l, r10l, r11l, r00h, r01h, r10h, r11h;
-                v_expand(v_reinterpret_as_s16(r00), r00l, r00h);
-                v_expand(v_reinterpret_as_s16(r01), r01l, r01h);
-                v_expand(v_reinterpret_as_s16(r10), r10l, r10h);
-                v_expand(v_reinterpret_as_s16(r11), r11l, r11h);
-                v_store(D, v_rshr_pack<2>(v_add(r00l, r01l, r10l, r11l), v_add(r00h, r01h, r10h, r11h)));
-#else
-                v_int32 r0, r1, r2, r3;
-                r0 = v_add(vx_load_expand(S0), vx_load_expand(S1));
-                r1 = v_add(vx_load_expand(S0 + VTraits<v_int32>::vlanes()), vx_load_expand(S1 + VTraits<v_int32>::vlanes()));
-                r2 = v_add(vx_load_expand(S0 + 2 * VTraits<v_int32>::vlanes()), vx_load_expand(S1 + 2 * VTraits<v_int32>::vlanes()));
-                r3 = v_add(vx_load_expand(S0 + 3 * VTraits<v_int32>::vlanes()), vx_load_expand(S1 + 3 * VTraits<v_int32>::vlanes()));
-                v_int32 dl, dh;
-#if CV_SIMD_WIDTH == 16
-                dl = v_add(r0, r1); dh = v_add(r2, r3);
-#elif CV_SIMD_WIDTH == 32
-                v_int32 t0, t1, t2, t3;
-                v_recombine(r0, r1, t0, t1); v_recombine(r2, r3, t2, t3);
-                dl = v_add(t0, t1); dh = v_add(t2, t3);
-#endif
-                v_store(D, v_rshr_pack<2>(dl, dh));
-#endif
-            }
-        }
-
-        return dx;
-    }
-
-private:
-    int cn;
-    int step;
-};
-
-struct ResizeAreaFastVec_SIMD_32f
-{
-    ResizeAreaFastVec_SIMD_32f(int _scale_x, int _scale_y, int _cn, int _step) :
-        cn(_cn), step(_step)
-    {
-        fast_mode = _scale_x == 2 && _scale_y == 2 && (cn == 1 || cn == 4);
-    }
-
-    int operator() (const float * S, float * D, int w) const
-    {
-        if (!fast_mode)
-            return 0;
-
-        const float * S0 = S, * S1 = (const float *)((const uchar *)(S0) + step);
-        int dx = 0;
-
-        if (cn == 1)
-        {
-            v_float32 v_025 = vx_setall_f32(0.25f);
-            for ( ; dx <= w - VTraits<v_float32>::vlanes(); dx += VTraits<v_float32>::vlanes(), S0 += 2*VTraits<v_float32>::vlanes(), S1 += 2*VTraits<v_float32>::vlanes(), D += VTraits<v_float32>::vlanes())
-            {
-                v_float32 v_row00, v_row01, v_row10, v_row11;
-                v_load_deinterleave(S0, v_row00, v_row01);
-                v_load_deinterleave(S1, v_row10, v_row11);
-                v_store(D, v_mul(v_add(v_add(v_row00, v_row01), v_add(v_row10, v_row11)), v_025));
-            }
-        }
-        else if (cn == 4)
-        {
-#if CV_SIMD_WIDTH == 16
-            v_float32 v_025 = vx_setall_f32(0.25f);
-            for (; dx <= w - VTraits<v_float32>::vlanes(); dx += VTraits<v_float32>::vlanes(), S0 += 2*VTraits<v_float32>::vlanes(), S1 += 2*VTraits<v_float32>::vlanes(), D += VTraits<v_float32>::vlanes())
-                v_store(D, v_mul(v_add(v_add(vx_load(S0), vx_load(S0 + VTraits<v_float32>::vlanes())), v_add(vx_load(S1), vx_load(S1 + VTraits<v_float32>::vlanes()))), v_025));
-#elif CV_SIMD256
-            v_float32x8 v_025 = v256_setall_f32(0.25f);
-            for (; dx <= w - VTraits<v_float32x8>::vlanes(); dx += VTraits<v_float32x8>::vlanes(), S0 += 2*VTraits<v_float32x8>::vlanes(), S1 += 2*VTraits<v_float32x8>::vlanes(), D += VTraits<v_float32x8>::vlanes())
-            {
-                v_float32x8 dst0, dst1;
-                v_recombine(v_add(v256_load(S0), v256_load(S1)), v_add(v256_load(S0 + VTraits<v_float32x8>::vlanes()), v256_load(S1 + VTraits<v_float32x8>::vlanes())), dst0, dst1);
-                v_store(D, v_mul(v_add(dst0, dst1), v_025));
-            }
-#endif
-        }
-
-        return dx;
-    }
-
-private:
-    int cn;
     bool fast_mode;
-    int step;
 };
+
+typedef ResizeAreaFastVec_SIMD<uchar> ResizeAreaFastVec_SIMD_8u;
+typedef ResizeAreaFastVec_SIMD<ushort> ResizeAreaFastVec_SIMD_16u;
+typedef ResizeAreaFastVec_SIMD<short> ResizeAreaFastVec_SIMD_16s;
+typedef ResizeAreaFastVec_SIMD<float> ResizeAreaFastVec_SIMD_32f;
 
 #else
 
@@ -2680,6 +2320,8 @@ public:
         dsize.width *= cn;
         ssize.width *= cn;
         int dy, dx, k = 0;
+        const int* const aofs = ofs;
+        const int* const axofs = xofs;
 
         VecOp vop(scale_x, scale_y, src.channels(), (int)src.step/*, area_ofs*/);
 
@@ -2696,18 +2338,19 @@ public:
                 continue;
             }
 
-            dx = vop(src.template ptr<T>(sy0), D, w);
+            const T* S0 = src.template ptr<T>(sy0);
+            dx = vop(S0, D, w);
             for( ; dx < w; dx++ )
             {
-                const T* S = src.template ptr<T>(sy0) + xofs[dx];
+                const T* S = S0 + axofs[dx];
                 WT sum = 0;
                 k = 0;
                 #if CV_ENABLE_UNROLLED
                 for( ; k <= area - 4; k += 4 )
-                    sum += S[ofs[k]] + S[ofs[k+1]] + S[ofs[k+2]] + S[ofs[k+3]];
+                    sum += S[aofs[k]] + S[aofs[k+1]] + S[aofs[k+2]] + S[aofs[k+3]];
                 #endif
                 for( ; k < area; k++ )
-                    sum += S[ofs[k]];
+                    sum += S[aofs[k]];
 
                 D[dx] = saturate_cast<T>(sum * scale);
             }
@@ -2866,6 +2509,191 @@ inline void muladd(const WT* buf, int width, WT beta, WT* sum) {
 
 }  // namespace inter_area
 
+// Horizontal INTER_AREA taps, stored tap-major so that neighbouring dst elements load tap t
+// contiguously. Elements with fewer than ntaps taps repeat a valid index with zero weight.
+// With 128-bit SIMD, 3 and 4 channels instead keep the first-channel taps pixel by pixel in pidx,
+// pw and pcnt, and leave idx, w and cnt empty.
+struct AreaXPlan
+{
+    int ntaps = 0, width = 0, vend = 0;
+    std::vector<int> idx, cnt;
+    std::vector<float> w;
+    std::vector<int> pidx, pcnt;
+    std::vector<float> pw;
+};
+
+static void buildAreaXPlan( const DecimateAlpha* xtab, int xtab_size, int swidth, int width, int cn,
+                            AreaXPlan& p )
+{
+#if CV_SIMD128
+    if( cn == 3 || cn == 4 )
+    {
+        const int npix = width / cn;
+        p.pcnt.assign(npix, 0);
+        int* pcnt = p.pcnt.data();
+        for( int k = 0; k < xtab_size; k++ )
+            pcnt[xtab[k].di / cn]++;
+        int ntaps = 0;
+        for( int q = 0; q < npix; q++ )
+            ntaps = std::max(ntaps, pcnt[q]);
+
+        p.pidx.resize((size_t)npix*ntaps);
+        p.pw.resize((size_t)npix*ntaps);
+        int* pidx = p.pidx.data();
+        float* pw = p.pw.data();
+        for( int k = 0, t = 0; k < xtab_size; k++ )
+        {
+            t = k > 0 && xtab[k-1].di == xtab[k].di ? t + 1 : 0;
+            const size_t o = (size_t)(xtab[k].di / cn)*ntaps + t;
+            pidx[o] = xtab[k].si;
+            pw[o] = xtab[k].alpha;
+        }
+
+        // Pixels whose 4-float loads and stores stay inside the rows
+        int q = 0;
+        while( q*cn + 4 <= width && (pcnt[q] == 0 || pidx[(size_t)q*ntaps + pcnt[q] - 1] + 4 <= swidth) )
+            q++;
+        p.ntaps = ntaps;
+        p.width = width;
+        p.vend = q*cn;
+        return;
+    }
+#endif
+    p.cnt.assign(width, 0);
+    int* cnt = p.cnt.data();
+    for( int k = 0; k < xtab_size; k++ )
+        cnt[xtab[k].di]++;
+    int ntaps = 0;
+    for( int e = 0; e < width; e += cn )
+        ntaps = std::max(ntaps, cnt[e]);
+
+    p.idx.resize((size_t)ntaps*width);
+    p.w.assign((size_t)ntaps*width, 0.f);
+    int* idx = p.idx.data();
+    float* w = p.w.data();
+    for( int k = 0, t = 0; k < xtab_size; k++ )
+    {
+        const int e = xtab[k].di;
+        t = k > 0 && xtab[k-1].di == e ? t + 1 : 0;
+        for( int c = 0; c < cn; c++ )
+        {
+            idx[(size_t)t*width + e + c] = xtab[k].si + c;
+            w[(size_t)t*width + e + c] = xtab[k].alpha;
+            if( t == 0 )
+                for( int q = cnt[e]; q < ntaps; q++ )
+                    idx[(size_t)q*width + e + c] = xtab[k].si + c;
+        }
+    }
+    for( int e = 0; e < width; e += cn )
+        for( int c = 1; c < cn; c++ )
+            cnt[e + c] = cnt[e];
+
+    CV_UNUSED(swidth);
+    p.ntaps = ntaps;
+    p.width = width;
+}
+
+static void areaHPass( const float* S, float* D, const AreaXPlan& p, int cn )
+{
+    CV_UNUSED(cn);
+    const int width = p.width;
+#if CV_SIMD128
+    if( cn == 3 || cn == 4 )
+    {
+        const int ntaps = p.ntaps, vend = p.vend;
+        const int* pcnt = p.pcnt.data();
+        const int* pidx = p.pidx.data();
+        const float* pw = p.pw.data();
+        int e = 0;
+        for( ; e < vend; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
+        {
+            v_float32x4 acc = v_setzero_f32();
+            for( int t = 0; t < *pcnt; t++ )
+                acc = v_fma(v_load(S + pidx[t]), v_setall_f32(pw[t]), acc);
+            v_store(D + e, acc);
+        }
+        for( ; e < width; e += cn, pcnt++, pidx += ntaps, pw += ntaps )
+            for( int c = 0; c < cn; c++ )
+            {
+                float acc = 0.f;
+                for( int t = 0; t < *pcnt; t++ )
+                    acc += S[pidx[t] + c]*pw[t];
+                D[e + c] = acc;
+            }
+        return;
+    }
+#endif
+    const int* idx = p.idx.data();
+    const float* w = p.w.data();
+    const int* cnt = p.cnt.data();
+    int e = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    for( ; e <= width - L; e += L )
+    {
+        const v_int32 vcnt = vx_load(cnt + e);
+        v_float32 acc = vx_setzero_f32();
+        for( int t = 0; t < p.ntaps; t++ )
+        {
+            const size_t o = (size_t)t*width + e;
+            const v_float32 m = v_reinterpret_as_f32(v_lt(vx_setall_s32(t), vcnt));
+            acc = v_select(m, v_fma(vx_lut(S, idx + o), vx_load(w + o), acc), acc);
+        }
+        v_store(D + e, acc);
+    }
+#endif
+    for( ; e < width; e++ )
+    {
+        float acc = 0.f;
+        for( int t = 0; t < cnt[e]; t++ )
+            acc += S[idx[(size_t)t*width + e]]*w[(size_t)t*width + e];
+        D[e] = acc;
+    }
+}
+
+static inline const float* areaRowToFloat( const float* S, int, float* ) { return S; }
+
+template<typename T>
+static const float* areaRowToFloat( const T* S, int n, float* buf )
+{
+    int x = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int L = VTraits<v_float32>::vlanes();
+    auto cvt = []( const T* s )
+    {
+        if constexpr (std::is_same<T, uchar>::value)
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand_q(s)));
+        else if constexpr (std::is_same<T, ushort>::value)
+            return v_cvt_f32(v_reinterpret_as_s32(vx_load_expand(s)));
+        else
+            return v_cvt_f32(vx_load_expand(s));
+    };
+    // two vectors per iteration, so that the speed does not depend on where the loop is placed
+    for( ; x <= n - 2*L; x += 2*L )
+    {
+        v_store(buf + x, cvt(S + x));
+        v_store(buf + x + L, cvt(S + x + L));
+    }
+    for( ; x <= n - L; x += L )
+        v_store(buf + x, cvt(S + x));
+#endif
+    for( ; x < n; x++ )
+        buf[x] = (float)S[x];
+    return buf;
+}
+
+template<typename T>
+static bool areaHRow( const T* S, float* D, float* srow, int n, const AreaXPlan& p, int cn )
+{
+    if( p.ntaps == 0 )
+        return false;
+    areaHPass(areaRowToFloat(S, n, srow), D, p, cn);
+    return true;
+}
+
+template<typename T>
+static bool areaHRow( const T*, double*, float*, int, const AreaXPlan&, int ) { return false; }
+
 template<typename T, typename WT> class ResizeArea_Invoker :
     public ParallelLoopBody
 {
@@ -2873,7 +2701,8 @@ public:
     ResizeArea_Invoker( const Mat& _src, Mat& _dst,
                         const DecimateAlpha* _xtab, int _xtab_size,
                         const DecimateAlpha* _ytab, int _ytab_size,
-                        const int* _tabofs )
+                        const int* _tabofs, const AreaXPlan& _xplan ) :
+        xplan(_xplan)
     {
         src = &_src;
         dst = &_dst;
@@ -2890,6 +2719,7 @@ public:
         int cn = dst->channels();
         dsize.width *= cn;
         AutoBuffer<WT> _buffer(dsize.width*2);
+        AutoBuffer<float> _srow(xplan.ntaps > 0 && !std::is_same<T, float>::value ? src->cols*cn : 1);
         const DecimateAlpha* xtab = xtab0;
         int xtab_size = xtab_size0;
         WT *buf = _buffer.data(), *sum = buf + dsize.width;
@@ -2911,61 +2741,64 @@ public:
             {
                 prev_sy = sy;
                 const T* S = src->template ptr<T>(sy);
-                for( dx = 0; dx < dsize.width; dx++ )
-                    buf[dx] = (WT)0;
+                if( !areaHRow(S, buf, _srow.data(), src->cols*cn, xplan, cn) )
+                {
+                    for( dx = 0; dx < dsize.width; dx++ )
+                        buf[dx] = (WT)0;
 
-                if( cn == 1 )
-                    for( k = 0; k < xtab_size; k++ )
+                    if( cn == 1 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            buf[dxn] += S[xtab[k].si]*alpha;
+                        }
+                    else if( cn == 2 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1;
+                        }
+                    else if( cn == 3 )
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            WT t2 = buf[dxn+2] + S[sxn+2]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1; buf[dxn+2] = t2;
+                        }
+                    else if( cn == 4 )
                     {
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        buf[dxn] += S[xtab[k].si]*alpha;
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            WT t0 = buf[dxn] + S[sxn]*alpha;
+                            WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
+                            buf[dxn] = t0; buf[dxn+1] = t1;
+                            t0 = buf[dxn+2] + S[sxn+2]*alpha;
+                            t1 = buf[dxn+3] + S[sxn+3]*alpha;
+                            buf[dxn+2] = t0; buf[dxn+3] = t1;
+                        }
                     }
-                else if( cn == 2 )
-                    for( k = 0; k < xtab_size; k++ )
+                    else
                     {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                    }
-                else if( cn == 3 )
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        WT t2 = buf[dxn+2] + S[sxn+2]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1; buf[dxn+2] = t2;
-                    }
-                else if( cn == 4 )
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        WT t0 = buf[dxn] + S[sxn]*alpha;
-                        WT t1 = buf[dxn+1] + S[sxn+1]*alpha;
-                        buf[dxn] = t0; buf[dxn+1] = t1;
-                        t0 = buf[dxn+2] + S[sxn+2]*alpha;
-                        t1 = buf[dxn+3] + S[sxn+3]*alpha;
-                        buf[dxn+2] = t0; buf[dxn+3] = t1;
-                    }
-                }
-                else
-                {
-                    for( k = 0; k < xtab_size; k++ )
-                    {
-                        int sxn = xtab[k].si;
-                        int dxn = xtab[k].di;
-                        WT alpha = xtab[k].alpha;
-                        for( int c = 0; c < cn; c++ )
-                            buf[dxn + c] += S[sxn + c]*alpha;
+                        for( k = 0; k < xtab_size; k++ )
+                        {
+                            int sxn = xtab[k].si;
+                            int dxn = xtab[k].di;
+                            WT alpha = xtab[k].alpha;
+                            for( int c = 0; c < cn; c++ )
+                                buf[dxn + c] += S[sxn + c]*alpha;
+                        }
                     }
                 }
             }
@@ -2992,6 +2825,7 @@ private:
     const DecimateAlpha* ytab;
     int xtab_size0, ytab_size;
     const int* tabofs;
+    const AreaXPlan& xplan;
 };
 
 
@@ -2999,9 +2833,9 @@ template <typename T, typename WT>
 static void resizeArea_( const Mat& src, Mat& dst,
                          const DecimateAlpha* xtab, int xtab_size,
                          const DecimateAlpha* ytab, int ytab_size,
-                         const int* tabofs, const Range& range )
+                         const int* tabofs, const AreaXPlan& xplan, const Range& range )
 {
-    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs);
+    ResizeArea_Invoker<T, WT> invoker(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, xplan);
     invoker(range);
 }
 
@@ -3018,7 +2852,7 @@ typedef void (*ResizeAreaFastFunc)( const Mat& src, Mat& dst,
 typedef void (*ResizeAreaFunc)( const Mat& src, Mat& dst,
                                 const DecimateAlpha* xtab, int xtab_size,
                                 const DecimateAlpha* ytab, int ytab_size,
-                                const int* yofs, const Range& range);
+                                const int* yofs, const AreaXPlan& xplan, const Range& range);
 
 
 // Shared resize-area coefficient-table math for the CPU and OpenCL callers; the
@@ -3686,12 +3520,15 @@ public:
             }
         }
         tabofs[dy] = ytab_size;
+        // the gather used for other channel counts is slower than the scalar loop
+        if( CV_MAT_DEPTH(type) != CV_64F && (cn == 1 || cn == 3 || cn == 4) && cv::useOptimized() )
+            buildAreaXPlan(xtab, xtab_size, ssize.width*cn, dsize.width*cn, cn, xplan);
     }
 
 protected:
     void apply(const Mat& src, Mat& dst, const Range& rows) const CV_OVERRIDE
     {
-        func(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, rows);
+        func(src, dst, xtab, xtab_size, ytab, ytab_size, tabofs, xplan, rows);
     }
 
 private:
@@ -3701,6 +3538,7 @@ private:
     DecimateAlpha *xtab, *ytab;
     int xtab_size, ytab_size;
     int* tabofs;
+    AreaXPlan xplan;
 };
 
 // Taps per axis of a separable kernel; INTER_AREA upscales with linear taps.

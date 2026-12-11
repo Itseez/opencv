@@ -852,6 +852,82 @@ TEST(Resize, Area_fractional_shared_rows)
     EXPECT_EQ(0.0, cv::norm(dst, expected, NORM_INF));
 }
 
+TEST(Resize, Area_2x2)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const int widths[] = {1, 7, 33, 67, 131};
+    RNG& rng = theRNG();
+    for (int depth : depths)
+        for (int cn : {1, 3, 4})
+            for (int dw : widths)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d dw=%d", depth, cn, dw));
+                const int dh = 3, type = CV_MAKETYPE(depth, cn);
+                Mat storage(dh*2 + 2, dw*2 + 5, type);
+                Mat src = storage(Rect(1, 1, dw*2, dh*2));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat src64, expected(dh, dw, CV_64FC(cn));
+                src.convertTo(src64, CV_64F);
+                for (int y = 0; y < dh; y++)
+                    for (int x = 0; x < dw*cn; x++)
+                    {
+                        const int x0 = (x/cn*2)*cn + x%cn;
+                        const double* S0 = src64.ptr<double>(y*2);
+                        const double* S1 = src64.ptr<double>(y*2 + 1);
+                        const double sum = S0[x0] + S0[x0 + cn] + S1[x0] + S1[x0 + cn];
+                        expected.ptr<double>(y)[x] = depth == CV_32F ? sum*0.25 : std::floor((sum + 2)/4);
+                    }
+
+                Mat dst, dst64;
+                resize(src, dst, Size(dw, dh), 0, 0, INTER_AREA);
+                dst.convertTo(dst64, CV_64F);
+                EXPECT_LE(cvtest::norm(dst64, expected, NORM_INF), depth == CV_32F ? 1e-3 : 0);
+            }
+}
+
+TEST(Resize, Area_fractional)
+{
+    const int depths[] = {CV_8U, CV_16U, CV_16S, CV_32F};
+    const Size sizes[][2] = {{Size(101, 37), Size(61, 23)}, {Size(640, 9), Size(213, 4)},
+                             {Size(97, 31), Size(13, 5)}, {Size(19, 7), Size(18, 6)}};
+    RNG& rng = theRNG();
+    struct UseOptimizedGuard
+    {
+        const bool saved = cv::useOptimized();
+        ~UseOptimizedGuard() { cv::setUseOptimized(saved); }
+    } guard;
+    for (int depth : depths)
+        for (int cn = 1; cn <= 5; cn++)
+            for (const auto& sz : sizes)
+            {
+                SCOPED_TRACE(cv::format("depth=%d cn=%d %dx%d -> %dx%d", depth, cn,
+                                        sz[0].width, sz[0].height, sz[1].width, sz[1].height));
+                Mat storage(sz[0].height + 2, sz[0].width + 3, CV_MAKETYPE(depth, cn));
+                Mat src = storage(Rect(1, 1, sz[0].width, sz[0].height));
+                if (depth == CV_32F)
+                    rng.fill(src, RNG::UNIFORM, -1000, 1000);
+                else
+                    rng.fill(src, RNG::UNIFORM, depth == CV_16S ? -32768 : 0, depth == CV_8U ? 256 : 65536);
+
+                Mat dst, dstRef, src64, dst64;
+                cv::setUseOptimized(false);
+                resize(src, dstRef, sz[1], 0, 0, INTER_AREA);
+                cv::setUseOptimized(guard.saved);
+                resize(src, dst, sz[1], 0, 0, INTER_AREA);
+                // the compiler may contract the scalar loop into FMA; 2.5e-4 is about 4 ulps at 1000
+                EXPECT_LE(cvtest::norm(dst, dstRef, NORM_INF), depth == CV_32F ? 2.5e-4 : 1);
+
+                src.convertTo(src64, CV_64F);
+                resize(src64, dst64, sz[1], 0, 0, INTER_AREA);
+                dst.convertTo(dst, CV_64F);
+                EXPECT_LE(cvtest::norm(dst, dst64, NORM_INF), depth == CV_32F ? 1e-3 : 1);
+            }
+}
+
 TEST(Resize, Area_half)
 {
     const Size size(258, 130);
