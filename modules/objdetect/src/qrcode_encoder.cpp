@@ -338,74 +338,132 @@ bool QRCodeEncoderImpl::estimateVersion(const int input_length, EncodeMode mode,
 
 int QRCodeEncoderImpl::versionAuto(const std::string& input_str)
 {
+    auto encodeForCurrentVersion = [&](vector<uint8_t>& out, EncodeMode& out_mode) -> bool {
+        out.clear();
+        out_mode = mode_type;
+        switch (mode_type)
+        {
+            case MODE_NUMERIC:
+                return encodeNumeric(input_str, out);
+            case MODE_ALPHANUMERIC:
+                return encodeAlpha(input_str, out);
+            case MODE_BYTE:
+                return encodeByte(input_str, out);
+            case MODE_ECI:
+                out_mode = MODE_BYTE;
+                return encodeECI(input_str, out);
+            case MODE_KANJI:
+                return encodeKanji(input_str, out);
+            case MODE_STRUCTURED_APPEND:
+            case MODE_AUTO:
+            default:
+                return encodeAuto(input_str, out, &out_mode);
+        }
+    };
+
     vector<uint8_t> payload_tmp;
-    EncodeMode mode;
-    encodeAuto(input_str, payload_tmp, &mode);
+    EncodeMode mode = mode_type;
+    if (!encodeForCurrentVersion(payload_tmp, mode))
+        CV_Error(Error::StsBadArg, "The given input cannot be encoded with the selected encoding mode");
+
+    int est_length = static_cast<int>(input_str.length());
+    if (mode_type == MODE_KANJI)
+        est_length /= 2;
 
     vector<int> possible_version;
-    if (!estimateVersion((int)input_str.length(), mode, possible_version)) {
+    if (!estimateVersion(est_length, mode, possible_version)) {
         return -1;
     }
 
-    int nbits = static_cast<int>(payload_tmp.size());
+    if (!possible_version.empty() && possible_version.back() < MAX_VERSION)
+        possible_version.push_back(possible_version.back() + 1);
 
-    // Extra info for structure's position, total and parity + mode of final message
-    if (mode_type == MODE_STRUCTURED_APPEND)
-        nbits += 4 + 4 + 8 + 4;
+    const int saved_version = version_level;
+    int selected_version = -1;
+    for (int cand : possible_version)
+    {
+        version_level = cand;
+        EncodeMode cand_mode = mode_type;
+        if (!encodeForCurrentVersion(payload_tmp, cand_mode))
+        {
+            version_level = saved_version;
+            CV_Error(Error::StsBadArg, "The given input cannot be encoded with the selected encoding mode");
+        }
+        int nbits = static_cast<int>(payload_tmp.size());
+        if (mode_type == MODE_STRUCTURED_APPEND)
+            nbits += 4 + 4 + 8 + 4;
 
-    const auto tmp_version = findVersionCapacity(nbits, ecc_level, possible_version);
-
-    return tmp_version;
+        const auto& tmp_ecc_params = version_info_database[cand].ecc[ecc_level];
+        const int data_codewords = tmp_ecc_params.data_codewords_in_G1 * tmp_ecc_params.num_blocks_in_G1 +
+                                   tmp_ecc_params.data_codewords_in_G2 * tmp_ecc_params.num_blocks_in_G2;
+        if (data_codewords * 8 >= nbits)
+        {
+            selected_version = cand;
+            break;
+        }
+    }
+    version_level = saved_version;
+    return selected_version;
 }
 
 void QRCodeEncoderImpl::generateQR(const std::string &input)
 {
-    if (struct_num > 1)
+    final_qrcodes.clear();
+    parity = 0;
+    try
     {
-        for (size_t i = 0; i < input.length(); i++)
+        if (struct_num > 1)
         {
-            parity ^= input[i];
+            for (size_t i = 0; i < input.length(); i++)
+            {
+                parity ^= input[i];
+            }
+            if (struct_num > 16)
+            {
+                struct_num = 16;
+            }
+            total_num = (uint8_t) struct_num - 1;
         }
-        if (struct_num > 16)
+
+        auto string_itr = input.begin();
+        for (int i = struct_num; i > 0; --i)
         {
-            struct_num = 16;
+            sequence_num = (uint8_t) (struct_num - i);
+            size_t segment_begin = string_itr - input.begin();
+            size_t segment_end = (input.end() - string_itr) / i;
+
+            std::string input_info = input.substr(segment_begin, segment_end);
+            string_itr += segment_end;
+
+            int detected_version = versionAuto(input_info);
+            int tmp_version_level = version_level;
+            if (detected_version == -1)
+                CV_Error(Error::StsBadArg, "The given input exceeds the maximum capacity of a QR code with the selected encoding mode and error correction level " );
+            else if (tmp_version_level == 0)
+                tmp_version_level = detected_version;
+            else if (tmp_version_level < detected_version)
+                CV_Error(Error::StsBadArg, "The given version is not suitable for the given input string length ");
+
+            payload.clear();
+            payload.reserve(MAX_PAYLOAD_LEN);
+            format = vector<uint8_t> (15, 255);
+            version_reserved = vector<uint8_t> (18, 255);
+            version_size = (21 + (tmp_version_level - 1) * 4);
+            version_info = &version_info_database[tmp_version_level];
+            cur_ecc_params = &version_info->ecc[ecc_level];
+            original = Mat(Size(version_size, version_size), CV_8UC1, Scalar(255));
+            masked_data = original.clone();
+            Mat qrcode = masked_data.clone();
+            std::swap(version_level, tmp_version_level);
+            generatingProcess(input_info, qrcode);
+            std::swap(version_level, tmp_version_level);
+            final_qrcodes.push_back(qrcode);
         }
-        total_num = (uint8_t) struct_num - 1;
     }
-
-    auto string_itr = input.begin();
-    for (int i = struct_num; i > 0; --i)
+    catch (...)
     {
-        sequence_num = (uint8_t) (struct_num - i);
-        size_t segment_begin = string_itr - input.begin();
-        size_t segment_end = (input.end() - string_itr) / i;
-
-        std::string input_info = input.substr(segment_begin, segment_end);
-        string_itr += segment_end;
-
-        int detected_version = versionAuto(input_info);
-        int tmp_version_level = version_level;
-        if (detected_version == -1)
-            CV_Error(Error::StsBadArg, "The given input exceeds the maximum capacity of a QR code with the selected encoding mode and error correction level " );
-        else if (tmp_version_level == 0)
-            tmp_version_level = detected_version;
-        else if (tmp_version_level < detected_version)
-            CV_Error(Error::StsBadArg, "The given version is not suitable for the given input string length ");
-
-        payload.clear();
-        payload.reserve(MAX_PAYLOAD_LEN);
-        format = vector<uint8_t> (15, 255);
-        version_reserved = vector<uint8_t> (18, 255);
-        version_size = (21 + (tmp_version_level - 1) * 4);
-        version_info = &version_info_database[tmp_version_level];
-        cur_ecc_params = &version_info->ecc[ecc_level];
-        original = Mat(Size(version_size, version_size), CV_8UC1, Scalar(255));
-        masked_data = original.clone();
-        Mat qrcode = masked_data.clone();
-        std::swap(version_level, tmp_version_level);
-        generatingProcess(input_info, qrcode);
-        std::swap(version_level, tmp_version_level);
-        final_qrcodes.push_back(qrcode);
+        final_qrcodes.clear();
+        throw;
     }
 }
 
@@ -717,8 +775,7 @@ void QRCodeEncoderImpl::padBitStream()
         return;
     else if (pad_num <= 4)
     {
-        int payload_size = (int)payload.size();
-        payload.insert(payload.end(), payload_size, 0);
+        payload.insert(payload.end(), pad_num, 0);
     }
     else
     {
@@ -1277,7 +1334,7 @@ void QRCodeEncoderImpl::generatingProcess(const std::string& input, Mat& final_r
     vector<vector<uint8_t> > data_blocks, ecc_blocks;
     if (!stringToBits(input))
     {
-        return;
+        CV_Error(Error::StsBadArg, "Failed to encode input string with the selected encoding mode");
     }
     padBitStream();
     eccGenerate(data_blocks, ecc_blocks);
@@ -1304,8 +1361,18 @@ void QRCodeEncoderImpl::encodeStructuredAppend(const String& input, OutputArrayO
 {
     if (output.kind() != _InputArray::STD_VECTOR_MAT)
         CV_Error(Error::StsBadArg, "Output should be vector of cv::Mat");
+    const EncodeMode prev_mode = mode_type;
     mode_type = MODE_STRUCTURED_APPEND;
-    generateQR(input);
+    try
+    {
+        generateQR(input);
+    }
+    catch (...)
+    {
+        mode_type = prev_mode;
+        throw;
+    }
+    mode_type = prev_mode;
     CV_Assert(!final_qrcodes.empty());
     output.create((int)final_qrcodes.size(), 1, final_qrcodes[0].type());
     vector<Mat> dst;
@@ -1351,6 +1418,12 @@ private:
 
         bool empty() {
             return idx >= data.size();
+        }
+
+        void reset() {
+            data.clear();
+            actualBits = 8;
+            idx = 0;
         }
 
         std::vector<uint8_t> data;
@@ -1459,6 +1532,7 @@ bool QRCodeDecoderImpl::run(const Mat& straight, String& decoded_info) {
     version = (straight.rows - 21) / 4 + 1;
 
     decoded_info = "";
+    bitstream.reset();
     mode = static_cast<QRCodeEncoder::EncodeMode>(0);
     eci = static_cast<QRCodeEncoder::ECIEncodings>(0);
 

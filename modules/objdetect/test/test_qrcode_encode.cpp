@@ -651,4 +651,156 @@ TEST(Objdetect_QRCode_Encode_Params, valid_parameter_limits)
     }
 }
 
+static std::string decodeEncodedQR(const Mat& qrcode)
+{
+    const int scale = 4;
+    std::vector<Point2f> corners = {
+        Point2f(border_width * scale, border_width * scale),
+        Point2f((qrcode.cols - border_width) * (float)scale, border_width * scale),
+        Point2f((qrcode.cols - border_width) * (float)scale, (qrcode.rows - border_width) * (float)scale),
+        Point2f(border_width * scale, (qrcode.rows - border_width) * (float)scale)
+    };
+
+    Mat resized_src;
+    resize(qrcode, resized_src, Size(qrcode.cols * scale, qrcode.rows * scale), 0, 0, INTER_NEAREST);
+
+    Mat straight_barcode;
+    return QRCodeDetector().decode(resized_src, corners, straight_barcode);
+}
+
+typedef testing::TestWithParam< std::pair<QRCodeEncoder::EncodeMode, std::string> > Objdetect_QRCode_Encode_Modes;
+
+TEST_P(Objdetect_QRCode_Encode_Modes, version_auto_respects_explicit_mode)
+{
+    const auto& param = GetParam();
+    QRCodeEncoder::Params params;
+    params.version = 0;
+    params.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params.mode = param.first;
+
+    Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create(params);
+    Mat qrcode;
+    ASSERT_NO_THROW(encoder->encode(param.second, qrcode));
+    ASSERT_FALSE(qrcode.empty());
+    EXPECT_GT(qrcode.rows, 21 + 4); // must promote past Version 1 (21 + 4 quiet border)
+    EXPECT_EQ(param.second, decodeEncodedQR(qrcode));
+}
+
+INSTANTIATE_TEST_CASE_P(Objdetect_QRCode_Encode, Objdetect_QRCode_Encode_Modes,
+    testing::Values(
+        std::make_pair(QRCodeEncoder::MODE_BYTE, std::string("12345678901234567890")),
+        std::make_pair(QRCodeEncoder::MODE_ALPHANUMERIC, std::string("12345678901234567890123456")),
+        std::make_pair(QRCodeEncoder::MODE_ECI, std::string("abcdefghijklmnopq")),
+        std::make_pair(QRCodeEncoder::MODE_ECI, std::string(271, 'a'))
+    ));
+
+TEST(Objdetect_QRCode_Encode_Fixes, pad_bitstream_1_to_4_bits_roundtrip)
+{
+    // Version 1-L Byte capacity is 17 bytes (152 data bits; 4+8+17*8 = 148 bits -> pad_num = 4)
+    QRCodeEncoder::Params params;
+    params.version = 1;
+    params.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params.mode = QRCodeEncoder::MODE_BYTE;
+
+    const std::string input = "12345678901234567";
+    Mat qrcode;
+    QRCodeEncoder::create(params)->encode(input, qrcode);
+    ASSERT_FALSE(qrcode.empty());
+    EXPECT_EQ(input, decodeEncodedQR(qrcode));
+}
+
+TEST(Objdetect_QRCode_Encode_Fixes, invalid_chars_for_explicit_mode_throws)
+{
+    QRCodeEncoder::Params params;
+    params.version = 0;
+    params.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+
+    Mat qrcode;
+    params.mode = QRCodeEncoder::MODE_NUMERIC;
+    EXPECT_THROW(QRCodeEncoder::create(params)->encode("abc", qrcode), cv::Exception);
+
+    params.mode = QRCodeEncoder::MODE_ALPHANUMERIC;
+    EXPECT_THROW(QRCodeEncoder::create(params)->encode("lowercase", qrcode), cv::Exception);
+}
+
+TEST(Objdetect_QRCode_Encode_Fixes, structured_append_reuse_resets_parity)
+{
+    QRCodeEncoder::Params params;
+    params.version = 0;
+    params.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params.structure_number = 2;
+
+    Ptr<QRCodeEncoder> encoder = QRCodeEncoder::create(params);
+    const std::string msg1 = "FIRST_PART_ALPHA_1234";
+    const std::string msg2 = "SECOND_PART_BETA_5678";
+
+    std::vector<Mat> qr1, qr2;
+    ASSERT_NO_THROW(encoder->encodeStructuredAppend(msg1, qr1));
+    ASSERT_NO_THROW(encoder->encodeStructuredAppend(msg2, qr2));
+    ASSERT_EQ(2u, qr1.size());
+    ASSERT_EQ(2u, qr2.size());
+
+    auto decodePair = [](const std::vector<Mat>& pair) -> std::string {
+        const int cell = 6;
+        const int margin = 20;
+        const int s = pair[0].rows * cell;
+        Mat canvas(s + 2 * margin, 2 * s + 3 * margin, CV_8UC1, Scalar(255));
+        for (size_t idx = 0; idx < 2; ++idx)
+        {
+            Mat big;
+            resize(pair[idx], big, Size(s, s), 0, 0, INTER_NEAREST);
+            big.copyTo(canvas(Rect(margin + (int)idx * (s + margin), margin, s, s)));
+        }
+        std::vector<String> decoded;
+        QRCodeDetector().detectAndDecodeMulti(canvas, decoded);
+        std::string combined;
+        for (const auto& d : decoded)
+            combined += d;
+        return combined;
+    };
+
+    EXPECT_EQ(msg1, decodePair(qr1));
+    EXPECT_EQ(msg2, decodePair(qr2));
+
+    // Verify parity matches a fresh encoder bit-for-bit (fails if parity was not reset)
+    std::vector<Mat> freshQr2;
+    QRCodeEncoder::create(params)->encodeStructuredAppend(msg2, freshQr2);
+    ASSERT_EQ(2u, freshQr2.size());
+    EXPECT_EQ(0.0, cvtest::norm(qr2[0], freshQr2[0], NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(qr2[1], freshQr2[1], NORM_INF));
+}
+
+TEST(Objdetect_QRCode_Encode_Fixes, encode_after_structured_append_and_after_failure)
+{
+    // structure_number == 1: encode() must succeed after encodeStructuredAppend()
+    QRCodeEncoder::Params params1;
+    params1.version = 0;
+    params1.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params1.structure_number = 1;
+    Ptr<QRCodeEncoder> enc1 = QRCodeEncoder::create(params1);
+
+    std::vector<Mat> saQrs;
+    ASSERT_NO_THROW(enc1->encodeStructuredAppend("PART", saQrs));
+    ASSERT_EQ(1u, saQrs.size());
+
+    Mat singleQr;
+    ASSERT_NO_THROW(enc1->encode("PART", singleQr));
+    EXPECT_EQ("PART", decodeEncodedQR(singleQr));
+
+    // Failed structured append on part 2 must discard partial symbols from part 1
+    QRCodeEncoder::Params params2;
+    params2.version = 1;
+    params2.correction_level = QRCodeEncoder::CORRECT_LEVEL_L;
+    params2.structure_number = 2;
+    Ptr<QRCodeEncoder> enc2 = QRCodeEncoder::create(params2);
+
+    std::vector<Mat> failedQrs;
+    // 18 digits + 18 lowercase: first half fits V1-L (numeric), second half overflows V1-L (byte)
+    EXPECT_THROW(enc2->encodeStructuredAppend(std::string(18, '1') + std::string(18, 'b'), failedQrs), cv::Exception);
+
+    std::vector<Mat> validQrs;
+    ASSERT_NO_THROW(enc2->encodeStructuredAppend("HELLO_WORLD!", validQrs));
+    EXPECT_EQ(2u, validQrs.size());
+}
+
 }} // namespace
