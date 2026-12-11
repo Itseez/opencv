@@ -8,8 +8,11 @@
 #include "../../op_cuda.hpp"
 
 #include "../csl/cudnn.hpp"
+#include "../csl/stream.hpp"
 #include "../csl/tensor.hpp"
 #include "../csl/tensor_ops.hpp"
+
+#include "../kernels/eltwise_ops.hpp"
 
 #include <opencv2/core.hpp>
 
@@ -66,8 +69,8 @@ namespace cv { namespace dnn { namespace cuda4dnn {
     public:
         using wrapper_type = GetCUDABackendWrapperType<T>;
 
-        PoolingOp(csl::cudnn::Handle handle, const PoolingConfiguration& config)
-            : cudnnHandle(std::move(handle))
+        PoolingOp(csl::Stream stream_, csl::cudnn::Handle handle, const PoolingConfiguration& config)
+            : stream(std::move(stream_)), cudnnHandle(std::move(handle))
         {
             const auto& window_size = config.window_size;
 
@@ -161,16 +164,26 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             }
 
             auto is_not_zero = [](std::size_t i) { return i != 0; };
-            if (std::any_of(std::begin(padding_left), std::end(padding_left), is_not_zero) ||
-                std::any_of(std::begin(padding_right), std::end(padding_right), is_not_zero))
+            const bool has_left_padding =
+                std::any_of(std::begin(padding_left), std::end(padding_left), is_not_zero);
+            const bool has_right_padding =
+                std::any_of(std::begin(padding_right), std::end(padding_right), is_not_zero);
+            const bool exclude_padding =
+                config.poolMode == PoolingConfiguration::PoolingMode::AVERAGE_EXCLUDE_PADDING;
+            if (has_left_padding || has_right_padding)
             {
                 /* csl::Pooling does not fully support asymmetric padding; hence, we deal with asymmetric padding by
                  * copying the input to a bigger tensor and padding the ends manually
                  *
                  * But we first try to avoid the transformation using cuDNN's flexibility. cuDNN can accept a smaller or
                  * a bigger output shape. This effectively allows us to have arbitrary padding at the right.
+                 *
+                 * Average pooling that excludes padding cannot use that flexibility: the divisor
+                 * cuDNN applies is derived from the padding declared in the pooling descriptor, so
+                 * asymmetric padding has to be materialised by the transform (and then corrected
+                 * for, see below) instead of being left implicit in the output shape.
                  */
-                if (std::any_of(std::begin(padding_left), std::end(padding_left), is_not_zero))
+                if (has_left_padding || exclude_padding)
                 {
                     /* there is padding on the left and we are forced to transform */
                     auto transformed_input_shape = input_shape;
@@ -199,7 +212,11 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             for (int i = 2; i < rank; i++)
             {
                 auto total_padding = common_padding[i] * 2 + padding_left[i] + padding_right[i];
-                output_shape[i] = (params.input_shape[i] + total_padding - window_size[i - 2]) / strides[i - 2] + 1;
+                /* use the original input shape here, not params.input_shape: when the input is
+                 * transformed, params.input_shape already includes padding_left/padding_right,
+                 * so adding total_padding to it would count the asymmetric padding twice
+                 */
+                output_shape[i] = (input_shape[i] + total_padding - window_size[i - 2]) / strides[i - 2] + 1;
             }
 
             params.output_shape.assign(std::begin(output_shape), std::end(output_shape));
@@ -221,6 +238,74 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             }
 
             pooler = csl::Pooling<T>(cudnnHandle, params);
+
+            if (exclude_padding && !transformedInput.empty())
+            {
+                /* The transform materialises the asymmetric padding as zeros in the input, so
+                 * cuDNN cannot tell those zeros apart from real data: with
+                 * AVERAGE_EXCLUDE_PADDING it only excludes the symmetric common padding declared
+                 * in the pooling descriptor, and the divisor it applies counts the materialised
+                 * padding as well. The correct divisor counts only the window cells that overlap
+                 * the original input. Both counts are known statically for every output
+                 * position, so precompute their ratio and scale the pooled output by it.
+                 *
+                 * The correction depends only on the spatial position, hence the tensor holds
+                 * just the spatial output shape and broadcasts over batch and channel axes.
+                 */
+                std::vector<std::vector<float>> axis_correction(pooling_order);
+                std::vector<int> correction_shape(pooling_order);
+                for (int j = 0; j < pooling_order; j++)
+                {
+                    const auto i = j + 2;
+                    const auto in = static_cast<std::int64_t>(input_shape[i]);
+                    const auto kernel = static_cast<std::int64_t>(window_size[j]);
+                    const auto stride = static_cast<std::int64_t>(strides[j]);
+                    const auto common = static_cast<std::int64_t>(common_padding[i]);
+                    const auto left = static_cast<std::int64_t>(padding_left[i]);
+                    const auto right = static_cast<std::int64_t>(padding_right[i]);
+
+                    correction_shape[j] = static_cast<int>(output_shape[i]);
+                    axis_correction[j].resize(output_shape[i]);
+                    for (std::size_t idx = 0; idx < output_shape[i]; idx++)
+                    {
+                        /* window extent in original input coordinates */
+                        const auto start = static_cast<std::int64_t>(idx) * stride - (common + left);
+                        const auto valid = std::max<std::int64_t>(0,
+                            std::min(start + kernel, in) - std::max<std::int64_t>(start, 0));
+
+                        /* window extent in transformed input coordinates; this is the count
+                         * cuDNN uses for this axis, as it excludes only the common padding
+                         */
+                        const auto start_transformed = static_cast<std::int64_t>(idx) * stride - common;
+                        const auto counted = std::max<std::int64_t>(0,
+                            std::min(start_transformed + kernel, in + left + right) -
+                                std::max<std::int64_t>(start_transformed, 0));
+
+                        axis_correction[j][idx] = valid > 0
+                            ? static_cast<float>(counted) / static_cast<float>(valid)
+                            : 1.0f;
+                    }
+                }
+
+                Mat correction(static_cast<int>(correction_shape.size()), correction_shape.data(), CV_32F);
+                auto* correction_data = correction.ptr<float>();
+                std::vector<std::size_t> index(pooling_order, 0);
+                for (std::size_t flat = 0; flat < correction.total(); flat++)
+                {
+                    auto remainder = flat;
+                    float scale = 1.0f;
+                    for (int j = static_cast<int>(pooling_order) - 1; j >= 0; j--)
+                    {
+                        index[j] = remainder % output_shape[j + 2];
+                        remainder /= output_shape[j + 2];
+                        scale *= axis_correction[j][index[j]];
+                    }
+                    correction_data[flat] = scale;
+                }
+
+                divisorCorrection.resize(std::begin(output_shape) + 2, std::end(output_shape));
+                csl::copyMatToTensor<T>(correction, divisorCorrection, stream);
+            }
         }
 
         void forward(
@@ -235,6 +320,17 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             if (!transformedInput.empty())
             {
+                /* 1D pooling is promoted to 2D in the configuration (a unit axis is
+                 * inserted before the last axis, see PoolingLayer::initCUDA), so the
+                 * transformed tensor has one more axis than the input view. Express the
+                 * input in the same axes before transforming: the cuDNN tensor descriptor
+                 * for a rank-3 view is promoted to [N, C, W, 1], while the transform
+                 * descriptor and the transformed tensor use [N, C, 1, W], and
+                 * cudnnTransformTensorEx rejects the mismatch with CUDNN_STATUS_BAD_PARAM.
+                 */
+                if (input.rank() < transformedInput.rank())
+                    input.unsqueeze(static_cast<int>(input.rank()) - 1);
+
                 inputTransformer.transform(input, transformedInput);
                 input = csl::TensorView<T>(transformedInput);
             }
@@ -243,14 +339,28 @@ namespace cv { namespace dnn { namespace cuda4dnn {
             auto output = output_wrapper->getSpan();
 
             pooler.pool(input, output);
+
+            if (!divisorCorrection.empty())
+            {
+                /* undo the divisor overcount from the materialised asymmetric padding;
+                 * the correction broadcasts over the batch and channel axes
+                 */
+                kernels::eltwise_prod_2<T>(stream, output, output, csl::TensorView<T>(divisorCorrection));
+            }
         }
 
     private:
+        csl::Stream stream;
         csl::cudnn::Handle cudnnHandle;
         csl::Pooling<T> pooler;
 
         csl::Tensor<T> transformedInput;
         csl::TensorTransform<T> inputTransformer;
+
+        /* per-spatial-position divisor correction for average pooling that excludes
+         * asymmetric padding; empty when no correction is needed
+         */
+        csl::Tensor<T> divisorCorrection;
     };
 
 }}} /* namespace cv::dnn::cuda4dnn */

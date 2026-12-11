@@ -301,6 +301,17 @@ namespace cv { namespace dnn { namespace cuda4dnn {
 
             if (!transformed_shape.empty())
             {
+                /* 1D convolution is promoted to 2D in the configuration (a unit axis is
+                 * inserted before the last axis, see ConvolutionLayer::initCUDA), so the
+                 * transformed shape has one more axis than the input view. Express the
+                 * input in the same axes before transforming: the cuDNN tensor descriptor
+                 * for a rank-3 view is promoted to [N, C, W, 1], while the transform
+                 * descriptor and the transformed tensor use [N, C, 1, W], and
+                 * cudnnTransformTensorEx rejects the mismatch with CUDNN_STATUS_BAD_PARAM.
+                 */
+                if (input.rank() < transformed_shape.size())
+                    input.unsqueeze(static_cast<int>(input.rank()) - 1);
+
                 auto& shape = transformed_shape;
                 auto transformed_input = allocator.get_tensor_span<T>(std::begin(shape), std::end(shape));
                 inputTransformer.transform(input, transformed_input);
