@@ -62,10 +62,8 @@ public:
 
         std::vector<Mat> images;
         src.getMatVector(images);
-        Mat times = _times.getMat();
-
-        CV_Assert(images.size() == times.total());
         checkImageDimensions(images);
+        Mat times = validateExposureTimes(_times, images.size(), true);
         int depth = images[0].depth();
         CV_Assert(depth == CV_8U || depth == CV_16U || depth == CV_32F);
 
@@ -100,7 +98,7 @@ public:
 
         if(response.empty()) {
             response = linearResponse(channels, lutLength);
-            response.at<Vec3f>(0) = response.at<Vec3f>(1);
+            response.row(1).copyTo(response.row(0));
         }
 
         Mat log_response;
@@ -108,10 +106,10 @@ public:
         CV_Assert(log_response.rows == lutLength && log_response.cols == 1 &&
                   log_response.channels() == channels);
 
-        Mat exp_values(times.clone());
-        log(exp_values, exp_values);
+        Mat exp_values;
+        log(times, exp_values);
 
-        result = Mat::zeros(size, CV_32FCC);
+        result.setTo(0);
         std::vector<Mat> result_split;
         split(result, result_split);
         Mat weight_sum = Mat::zeros(size, CV_32F);
@@ -191,7 +189,6 @@ public:
         checkImageDimensions(images);
 
         int channels = images[0].channels();
-        CV_Assert(channels == 1 || channels == 3);
         Size size = images[0].size();
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
 
@@ -349,14 +346,13 @@ public:
 
         std::vector<Mat> images;
         src.getMatVector(images);
-        Mat times = _times.getMat();
-
-        CV_Assert(images.size() == times.total());
         checkImageDimensions(images);
+        Mat times = validateExposureTimes(_times, images.size(), true);
         int depth = images[0].depth();
         CV_Assert(depth == CV_8U || depth == CV_16U || depth == CV_32F);
 
         int channels = images[0].channels();
+        CV_Assert(channels == 1 || channels == 3);
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
 
         const bool use16bitLUT = (depth == CV_16U || depth == CV_32F);
@@ -388,11 +384,11 @@ public:
         CV_Assert(response.rows == lutLength && response.cols == 1 &&
                   response.channels() == channels);
 
-        result = Mat::zeros(images[0].size(), CV_32FCC);
+        result.setTo(0);
         Mat wsum = Mat::zeros(images[0].size(), CV_32FCC);
 
-        Mat weight_lut = use16bitLUT
-            ? RobertsonWeights(lutLength)
+        Mat weight_lut = (use16bitLUT || channels != 3)
+            ? RobertsonWeights(lutLength, channels)
             : weight;
 
         for(size_t i = 0; i < images.size(); i++) {
@@ -400,10 +396,11 @@ public:
             LUT(lutImages[i], weight_lut, w);
             LUT(lutImages[i], response, im);
 
-            result += times.at<float>((int)i) * w.mul(im);
-            wsum += times.at<float>((int)i) * times.at<float>((int)i) * w;
+            float t = times.at<float>((int)i);
+            result += t * w.mul(im);
+            wsum += t * t * w;
         }
-        result = result.mul(1 / (wsum + Scalar::all(DBL_EPSILON)));
+        multiply(result, 1 / (wsum + Scalar::all(DBL_EPSILON)), result);
     }
 
     void process(InputArrayOfArrays src, OutputArray dst, InputArray times) CV_OVERRIDE

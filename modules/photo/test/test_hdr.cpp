@@ -386,4 +386,174 @@ TEST(Photo_CalibrateDebevec, bug_24966)
     double max_diff = cvtest::norm(response.rowRange(15, 240), response_ext.rowRange(15, 240), NORM_INF);
     EXPECT_LT(max_diff, 0.5);
 }
+
+static void makeSyntheticExposureSeq(Size sz, int depth, int channels,
+                                     std::vector<Mat>& images, std::vector<float>& times)
+{
+    Mat rad(sz, CV_32FC1);
+    theRNG().fill(rad, RNG::UNIFORM, 0.05f, 4.0f);
+    times = { 0.25f, 1.0f, 4.0f };
+    images.resize(times.size());
+
+    for (size_t i = 0; i < times.size(); ++i)
+    {
+        Mat ldr32;
+        cv::min(rad * times[i], 1.0f, ldr32);
+        Mat chImg;
+        if (depth == CV_8U)
+            ldr32.convertTo(chImg, CV_8UC1, 255.0);
+        else if (depth == CV_16U)
+            ldr32.convertTo(chImg, CV_16UC1, 65535.0);
+        else
+            chImg = ldr32;
+
+        if (channels == 1)
+        {
+            images[i] = chImg;
+        }
+        else
+        {
+            std::vector<Mat> ch(channels, chImg);
+            cv::merge(ch, images[i]);
+        }
+    }
+}
+
+typedef testing::TestWithParam<int> Photo_HDR_SingleChannel;
+
+TEST_P(Photo_HDR_SingleChannel, merge_debevec_and_robertson_1ch_matches_3ch)
+{
+    const int depth = GetParam();
+    const Size sz(20, 16);
+    std::vector<Mat> imgs1, imgs3;
+    std::vector<float> times;
+    makeSyntheticExposureSeq(sz, depth, 1, imgs1, times);
+
+    imgs3.resize(imgs1.size());
+    for (size_t i = 0; i < imgs1.size(); ++i)
+    {
+        std::vector<Mat> ch(3, imgs1[i]);
+        cv::merge(ch, imgs3[i]);
+    }
+
+    Ptr<MergeDebevec> debevec = createMergeDebevec();
+    Mat hdrDeb1(sz, CV_32FC1, Scalar::all(-999.f)), hdrDeb3;
+    debevec->process(imgs1, hdrDeb1, times);
+    debevec->process(imgs3, hdrDeb3, times);
+    ASSERT_EQ(CV_32FC1, hdrDeb1.type());
+    ASSERT_EQ(sz, hdrDeb1.size());
+    EXPECT_TRUE(cv::checkRange(hdrDeb1));
+
+    std::vector<Mat> deb3Ch;
+    cv::split(hdrDeb3, deb3Ch);
+    EXPECT_LE(cvtest::norm(hdrDeb1, deb3Ch[0], NORM_INF), 1e-4);
+
+    Ptr<MergeRobertson> robertson = createMergeRobertson();
+    Mat hdrRob1(sz, CV_32FC1, Scalar::all(-999.f)), hdrRob3;
+    robertson->process(imgs1, hdrRob1, times);
+    robertson->process(imgs3, hdrRob3, times);
+    ASSERT_EQ(CV_32FC1, hdrRob1.type());
+    ASSERT_EQ(sz, hdrRob1.size());
+    EXPECT_TRUE(cv::checkRange(hdrRob1));
+
+    std::vector<Mat> rob3Ch;
+    cv::split(hdrRob3, rob3Ch);
+    EXPECT_LE(cvtest::norm(hdrRob1, rob3Ch[0], NORM_INF), 1e-4);
+}
+
+INSTANTIATE_TEST_CASE_P(Photo_HDR, Photo_HDR_SingleChannel,
+    testing::Values(CV_8U, CV_16U, CV_32F));
+
+TEST(Photo_HDR_SingleChannel, calibrate_1ch_noncontinuous_roi_no_nans)
+{
+    const Size parentSz(40, 36);
+    const Rect roiRect(5, 4, 24, 24);
+    std::vector<Mat> parent1, rois1, rois3;
+    std::vector<float> times;
+    makeSyntheticExposureSeq(parentSz, CV_8U, 1, parent1, times);
+
+    for (size_t i = 0; i < parent1.size(); ++i)
+    {
+        Mat r1 = parent1[i](roiRect);
+        ASSERT_FALSE(r1.isContinuous());
+        rois1.push_back(r1);
+        std::vector<Mat> ch(3, r1);
+        Mat r3;
+        cv::merge(ch, r3);
+        rois3.push_back(r3);
+    }
+
+    Ptr<CalibrateRobertson> calRob = createCalibrateRobertson(5, 0.01f);
+    Mat respRob1(256, 1, CV_32FC1, Scalar::all(-999.f)), respRob3;
+    ASSERT_NO_THROW(calRob->process(rois1, respRob1, times));
+    calRob->process(rois3, respRob3, times);
+
+    ASSERT_EQ(CV_32FC1, respRob1.type());
+    ASSERT_EQ(Size(1, 256), respRob1.size());
+    EXPECT_TRUE(cv::checkRange(respRob1));
+
+    std::vector<Mat> robCh;
+    cv::split(respRob3, robCh);
+    EXPECT_LE(cvtest::norm(respRob1, robCh[0], NORM_INF), 1e-4);
+
+    Ptr<CalibrateDebevec> calDeb = createCalibrateDebevec(30, 10.f, false);
+    Mat respDeb1;
+    ASSERT_NO_THROW(calDeb->process(parent1, respDeb1, times));
+    ASSERT_EQ(CV_32FC1, respDeb1.type());
+    ASSERT_EQ(Size(1, 256), respDeb1.size());
+    EXPECT_TRUE(cv::checkRange(respDeb1));
+}
+
+TEST(Photo_HDR_TimesValidation, accepts_double_times_and_rejects_invalid_times)
+{
+    const Size sz(16, 16);
+    std::vector<Mat> imgs;
+    std::vector<float> timesF;
+    makeSyntheticExposureSeq(sz, CV_8U, 1, imgs, timesF);
+    std::vector<double> timesD(timesF.begin(), timesF.end());
+
+    Mat debF, debD, robF, robD, calRobF, calRobD, calDebF, calDebD;
+    createMergeDebevec()->process(imgs, debF, timesF);
+    createMergeDebevec()->process(imgs, debD, timesD);
+    EXPECT_LE(cvtest::norm(debF, debD, NORM_INF), 1e-5);
+
+    createMergeRobertson()->process(imgs, robF, timesF);
+    createMergeRobertson()->process(imgs, robD, timesD);
+    EXPECT_LE(cvtest::norm(robF, robD, NORM_INF), 1e-5);
+
+    createCalibrateRobertson(3, 0.01f)->process(imgs, calRobF, timesF);
+    createCalibrateRobertson(3, 0.01f)->process(imgs, calRobD, timesD);
+    EXPECT_LE(cvtest::norm(calRobF, calRobD, NORM_INF), 1e-5);
+
+    createCalibrateDebevec(20, 10.f, false)->process(imgs, calDebF, timesF);
+    createCalibrateDebevec(20, 10.f, false)->process(imgs, calDebD, timesD);
+    EXPECT_LE(cvtest::norm(calDebF, calDebD, NORM_INF), 1e-5);
+
+    std::vector<float> zeroTimes = { 0.0f, 1.0f, 2.0f };
+    Mat out;
+    EXPECT_THROW(createMergeDebevec()->process(imgs, out, zeroTimes), cv::Exception);
+    EXPECT_THROW(createMergeRobertson()->process(imgs, out, zeroTimes), cv::Exception);
+    EXPECT_THROW(createCalibrateDebevec()->process(imgs, out, zeroTimes), cv::Exception);
+    EXPECT_THROW(createCalibrateRobertson()->process(imgs, out, zeroTimes), cv::Exception);
+
+    std::vector<float> negTimes = { -1.0f, 1.0f, 2.0f };
+    EXPECT_THROW(createMergeRobertson()->process(imgs, out, negTimes), cv::Exception);
+
+    // Preserve 2-channel and 4-channel support in Debevec merge/calibrate
+    for (int chCount : { 2, 4 })
+    {
+        std::vector<Mat> multiImgs;
+        std::vector<float> multiTimes;
+        makeSyntheticExposureSeq(sz, CV_8U, chCount, multiImgs, multiTimes);
+
+        Mat multiResp, multiHdr;
+        ASSERT_NO_THROW(createCalibrateDebevec(20, 10.f, false)->process(multiImgs, multiResp, multiTimes));
+        EXPECT_EQ(CV_MAKETYPE(CV_32F, chCount), multiResp.type());
+        EXPECT_TRUE(cv::checkRange(multiResp));
+
+        ASSERT_NO_THROW(createMergeDebevec()->process(multiImgs, multiHdr, multiTimes, multiResp));
+        EXPECT_EQ(CV_MAKETYPE(CV_32F, chCount), multiHdr.type());
+        EXPECT_TRUE(cv::checkRange(multiHdr));
+    }
+}
 }} // namespace

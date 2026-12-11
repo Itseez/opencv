@@ -77,10 +77,11 @@ Mat triangleWeights(int length)
     return w;
 }
 
-Mat RobertsonWeights(int length)
+Mat RobertsonWeights(int length, int channels)
 {
     CV_Assert(length >= 1);
-    Mat weight(length, 1, CV_32FC3);
+    CV_Assert(channels == 1 || channels == 3);
+    Mat weight(length, 1, CV_MAKETYPE(CV_32F, channels));
     float q = (length - 1) / 4.0f;
     float e4 = std::exp(4.f);
     float scale = e4/(e4 - 1.f);
@@ -89,9 +90,27 @@ Mat RobertsonWeights(int length)
     for(int i = 0; i < length; i++) {
         float value = i / q - 2.0f;
         value = scale*std::exp(-value * value) + shift;
-        weight.at<Vec3f>(i) = Vec3f::all(value);
+        float* rowPtr = weight.ptr<float>(i);
+        for(int c = 0; c < channels; c++) {
+            rowPtr[c] = value;
+        }
     }
     return weight;
+}
+
+Mat validateExposureTimes(InputArray _times, size_t expectedCount, bool requirePositive)
+{
+    Mat timesMat = _times.getMat();
+    CV_Assert(!timesMat.empty());
+    CV_Assert(timesMat.channels() == 1);
+    CV_Assert(timesMat.total() == expectedCount);
+
+    Mat timesF;
+    timesMat.convertTo(timesF, CV_32F);
+    timesF = timesF.reshape(1, (int)expectedCount);
+    const double minVal = requirePositive ? (double)std::numeric_limits<float>::min() : 0.0;
+    CV_Assert(cv::checkRange(timesF, true, NULL, minVal, std::numeric_limits<double>::max()));
+    return timesF;
 }
 
 void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation)

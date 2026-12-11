@@ -67,12 +67,9 @@ public:
         // check inputs
         std::vector<Mat> images;
         src.getMatVector(images);
-        Mat times = _times.getMat();
-
-        CV_Assert(images.size() == times.total());
         checkImageDimensions(images);
+        Mat times = validateExposureTimes(_times, images.size(), true);
         CV_Assert(images[0].depth() == CV_8U);
-        CV_Assert(times.type() == CV_32FC1);
 
         // create output
         int channels = images[0].channels();
@@ -220,30 +217,38 @@ public:
 
         std::vector<Mat> images;
         src.getMatVector(images);
-        Mat times = _times.getMat();
-
-        CV_Assert(images.size() == times.total());
         checkImageDimensions(images);
+        Mat times = validateExposureTimes(_times, images.size(), true);
         CV_Assert(images[0].depth() == CV_8U);
 
         int channels = images[0].channels();
         int CV_32FCC = CV_MAKETYPE(CV_32F, channels);
-        CV_Assert(channels >= 1 && channels <= 3);
+        CV_Assert(channels == 1 || channels == 3);
 
         dst.create(LDR_SIZE, 1, CV_32FCC);
         Mat response = dst.getMat();
-        response = linearResponse(3) / (static_cast<float>(LDR_SIZE) / 2.0f);
+        Mat initResponse = linearResponse(channels) / (static_cast<float>(LDR_SIZE) / 2.0f);
+        initResponse.copyTo(response);
 
+        const int rows = images[0].rows;
+        const int cols = images[0].cols;
         Mat card = Mat::zeros(LDR_SIZE, 1, CV_32FCC);
         for(size_t i = 0; i < images.size(); i++) {
-           uchar *ptr = images[i].ptr();
-           for(size_t pos = 0; pos < images[i].total(); pos++) {
-               for(int c = 0; c < channels; c++, ptr++) {
-                   card.at<Vec3f>(*ptr)[c] += 1;
-               }
-           }
+            for(int y = 0; y < rows; y++) {
+                const uchar* ptr = images[i].ptr<uchar>(y);
+                for(int x = 0; x < cols; x++) {
+                    for(int c = 0; c < channels; c++, ptr++) {
+                        card.ptr<float>(*ptr)[c] += 1.0f;
+                    }
+                }
+            }
         }
-        card = 1.0 / card;
+        float* cardPtr = card.ptr<float>();
+        for(int idx = 0; idx < LDR_SIZE * channels; idx++) {
+            if(cardPtr[idx] > 0.0f) {
+                cardPtr[idx] = 1.0f / cardPtr[idx];
+            }
+        }
 
         Ptr<MergeRobertson> merge = createMergeRobertson();
         for(int iter = 0; iter < max_iter; iter++) {
@@ -251,21 +256,26 @@ public:
             radiance = Mat::zeros(images[0].size(), CV_32FCC);
             merge->process(images, radiance, times, response);
 
-            Mat new_response = Mat::zeros(LDR_SIZE, 1, CV_32FC3);
+            Mat new_response = Mat::zeros(LDR_SIZE, 1, CV_32FCC);
             for(size_t i = 0; i < images.size(); i++) {
-                uchar *ptr = images[i].ptr();
-                float* rad_ptr = radiance.ptr<float>();
-                for(size_t pos = 0; pos < images[i].total(); pos++) {
-                    for(int c = 0; c < channels; c++, ptr++, rad_ptr++) {
-                        new_response.at<Vec3f>(*ptr)[c] += times.at<float>((int)i) * *rad_ptr;
+                const float t_i = times.at<float>((int)i);
+                for(int y = 0; y < rows; y++) {
+                    const uchar* ptr = images[i].ptr<uchar>(y);
+                    const float* rad_ptr = radiance.ptr<float>(y);
+                    for(int x = 0; x < cols; x++) {
+                        for(int c = 0; c < channels; c++, ptr++, rad_ptr++) {
+                            new_response.ptr<float>(*ptr)[c] += t_i * (*rad_ptr);
+                        }
                     }
                 }
             }
             new_response = new_response.mul(card);
-            for(int c = 0; c < 3; c++) {
-                float middle = new_response.at<Vec3f>(LDR_SIZE / 2)[c];
-                for(int i = 0; i < LDR_SIZE; i++) {
-                    new_response.at<Vec3f>(i)[c] /= middle;
+            for(int c = 0; c < channels; c++) {
+                float middle = new_response.ptr<float>(LDR_SIZE / 2)[c];
+                if(middle > 0.0f) {
+                    for(int i = 0; i < LDR_SIZE; i++) {
+                        new_response.ptr<float>(i)[c] /= middle;
+                    }
                 }
             }
             float diff = static_cast<float>(sum(sum(abs(new_response - response)))[0] / channels);
