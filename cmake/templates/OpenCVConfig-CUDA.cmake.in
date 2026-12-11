@@ -3,6 +3,7 @@ set(OpenCV_COMPUTE_CAPABILITIES "@OpenCV_CUDA_CC@")
 
 set(OpenCV_CUDA_VERSION "@CUDA_VERSION_STRING@")
 set(OpenCV_USE_CUBLAS   "@HAVE_CUBLAS@")
+set(OpenCV_USE_CUBLASLT "@HAVE_CUBLASLT@")
 set(OpenCV_USE_CUFFT    "@HAVE_CUFFT@")
 set(OpenCV_USE_NVCUVID  "@HAVE_NVCUVID@")
 set(OpenCV_USE_NVCUVENC "@HAVE_NVCUVENC@")
@@ -30,6 +31,13 @@ endif()
 
 if(OpenCV_USE_CUBLAS)
   list(APPEND OpenCV_CUDA_LIBS_ABSPATH ${CUDA_CUBLAS_LIBRARIES})
+endif()
+
+if(OpenCV_USE_CUBLASLT)
+  find_cuda_helper_libs(cublasLt)
+  if(CUDA_cublasLt_LIBRARY)
+    list(APPEND OpenCV_CUDA_LIBS_ABSPATH ${CUDA_cublasLt_LIBRARY})
+  endif()
 endif()
 
 if(OpenCV_USE_CUFFT)

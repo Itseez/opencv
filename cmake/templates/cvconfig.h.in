@@ -36,6 +36,7 @@
 
 /* NVIDIA CUDA Basic Linear Algebra Subprograms (BLAS) API*/
 #cmakedefine HAVE_CUBLAS
+#cmakedefine HAVE_CUBLASLT
 
 /* NVIDIA CUDA Deep Neural Network (cuDNN) API*/
 #cmakedefine HAVE_CUDNN

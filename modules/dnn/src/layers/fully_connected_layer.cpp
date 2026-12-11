@@ -634,7 +634,8 @@ public:
         }
 
         auto flatten_start_axis = normalize_axis(axis, input_wrapper->getRank());
-        return make_cuda_node<cuda4dnn::InnerProductOp>(preferableTarget, std::move(context->stream), std::move(context->cublas_handle), flatten_start_axis, weightsMat, biasMat_);
+        const auto batch_size = total(input_wrapper->getShape(), 0, flatten_start_axis);
+        return make_cuda_node<cuda4dnn::InnerProductOp>(preferableTarget, std::move(context->stream), std::move(context->cublas_handle), flatten_start_axis, weightsMat, biasMat_, batch_size);
     }
 #endif
 
