@@ -288,11 +288,60 @@ static Mat extractConstant(const Ptr<ImportGraphWrapper>& net, int node_id, int 
     {
         const Ptr<ImportNodeWrapper> node = net->getNode(node_id);
         int constant_id = Subgraph::getInputNodeId(net, node, input_id);
+        if (constant_id < 0)
+            return Mat();
         Ptr<ImportNodeWrapper> constant_ptr = net->getNode(constant_id);
+        if (constant_ptr->getType() != "Constant")
+            return Mat();
         opencv_onnx::NodeProto* constant_node = constant_ptr.dynamicCast<ONNXNodeWrapper>()->node;
-        opencv_onnx::TensorProto constant_proto = constant_node->attribute(0).t();
-        return getMatFromTensor(constant_proto, false, onnx_net->basePath);
+        for (int i = 0; i < constant_node->attribute_size(); ++i)
+        {
+            const opencv_onnx::AttributeProto& attr = constant_node->attribute(i);
+            if (attr.name() == "value")
+                return getMatFromTensor(attr.t(), false, onnx_net->basePath);
+            if (attr.name() == "value_float")
+                return Mat(std::vector<int>(), CV_32F, Scalar(attr.f()));  // a scalar, rank 0
+        }
+        return Mat();
     }
+}
+
+// Reads a one-element constant of rank 0 or 1 as float. A one-element tensor of higher
+// rank, e.g. [1,1,1], broadcasts the other operand to that rank, so a fused layer that
+// keeps the input shape would be wrong; such constants are rejected.
+static bool extractScalar(Mat m, float& value)
+{
+    if (m.total() != 1 || m.dims > 1)
+        return false;
+    m.convertTo(m, CV_32F);
+    value = m.at<float>(0);
+    return true;
+}
+
+// Reads a scalar constant operand of a binary node as float. `other_id` is the matched
+// producer of the non-constant operand, so commutative operands may come in either order.
+static bool extractScalarOperand(const Ptr<ImportGraphWrapper>& net, int node_id, int other_id, float& value)
+{
+    int input_id = Subgraph::getInputNodeId(net, net->getNode(node_id), 0) == other_id ? 1 : 0;
+    return extractScalar(extractConstant(net, node_id, input_id), value);
+}
+
+// Reads the `axes` attribute of a reduction node; false unless it holds exactly one axis.
+static bool getSingleAxisAttr(const Ptr<ImportNodeWrapper>& node, int& axis)
+{
+    const opencv_onnx::NodeProto* proto = node.dynamicCast<ONNXNodeWrapper>()->node;
+    for (int i = 0; i < proto->attribute_size(); i++)
+    {
+        const opencv_onnx::AttributeProto& attr = proto->attribute(i);
+        if (attr.name() == "axes")
+        {
+            if (attr.ints_size() != 1)
+                return false;
+            axis = (int)attr.ints(0);
+            return true;
+        }
+    }
+    return false;
 }
 
 static std::string getInputName(const Ptr<ImportGraphWrapper>& net, int node_id, int input_id) {
@@ -766,9 +815,9 @@ public:
     {
         int input = addNodeToMatch("");
         div = addNodeToMatch("Div", input, addNodeToMatch("") /* B=sqrt(2) */ );
-        int erf = addNodeToMatch("Erf", div);
+        erf = addNodeToMatch("Erf", div);
         add = addNodeToMatch("Add", erf, addNodeToMatch("") /* B=1 */ );
-        int mul = addNodeToMatch("Mul", input, add);
+        mul = addNodeToMatch("Mul", input, add);
         mul2 = addNodeToMatch("Mul", mul, addNodeToMatch("") /* B=0.5 */) ;
 
         setFusedNode("Gelu", input);
@@ -779,28 +828,22 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Div[B=sqrt(2)]
-            float divisor = extractConstant(net, matchedNodesIds[div], 1).at<float>(0);
-            if (std::fabs(divisor - M_SQRT2) >= std::numeric_limits<float>::epsilon())
+            float divisor, add_const, mul_const;
+            if (!extractScalar(extractConstant(net, matchedNodesIds[div], 1), divisor) ||
+                !extractScalarOperand(net, matchedNodesIds[add], matchedNodesIds[erf], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul], mul_const))
                 return false;
 
-            // Check Add[B=1]
-            float add_const = extractConstant(net, matchedNodesIds[add], 1).at<float>(0);
-            if (std::fabs(add_const - 1.f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            // Check Mul[B=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul2], 1).at<float>(0);
-            if (std::fabs(mul_const - 0.5f) >= std::numeric_limits<float>::epsilon())
-                return false;
-
-            return true;
+            // Check Div[B=sqrt(2)], Add[B=1], Mul[B=0.5]
+            return std::fabs(divisor - M_SQRT2) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(add_const - 1.f) < std::numeric_limits<float>::epsilon() &&
+                   std::fabs(mul_const - 0.5f) < std::numeric_limits<float>::epsilon();
         }
         return false;
     }
 
 private:
-    int div, add, mul2;
+    int div, erf, add, mul, mul2;
 };
 
 /*  Fusion for GeluApproximation.
@@ -823,13 +866,13 @@ public:
     {
         int input = addNodeToMatch("");
         int mul0 = addNodeToMatch("Mul", input, input);
-        int mul1 = addNodeToMatch("Mul", input, mul0);
+        mul1 = addNodeToMatch("Mul", input, mul0);
         mul2 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.044714998453855515 */, mul1);
-        int add0 = addNodeToMatch("Add", input, mul2);
+        add0 = addNodeToMatch("Add", input, mul2);
         mul3 = addNodeToMatch("Mul", addNodeToMatch("") /* A=sqrt(2/pie) */, add0);
-        int tanh = addNodeToMatch("Tanh", mul3);
-        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh);
-        int mul4 = addNodeToMatch("Mul", input, add1);
+        tanh0 = addNodeToMatch("Tanh", mul3);
+        add1 = addNodeToMatch("Add", addNodeToMatch("") /* A=1 */, tanh0);
+        mul4 = addNodeToMatch("Mul", input, add1);
         mul5 = addNodeToMatch("Mul", addNodeToMatch("") /* A=0.5 */, mul4);
 
         setFusedNode("GeluApproximation", input);
@@ -840,33 +883,24 @@ public:
     {
         if (Subgraph::match(net, nodeId, matchedNodesIds))
         {
-            // Check Mul[A=0.044714998453855515]
-            float coef = extractConstant(net, matchedNodesIds[mul2], 0).at<float>(0);
-            if (coef - 0.044714998453855515 >= 1e-6)
+            float coef, sqrt_2_pie, add_const, mul_const;
+            if (!extractScalarOperand(net, matchedNodesIds[mul2], matchedNodesIds[mul1], coef) ||
+                !extractScalarOperand(net, matchedNodesIds[mul3], matchedNodesIds[add0], sqrt_2_pie) ||
+                !extractScalarOperand(net, matchedNodesIds[add1], matchedNodesIds[tanh0], add_const) ||
+                !extractScalarOperand(net, matchedNodesIds[mul5], matchedNodesIds[mul4], mul_const))
                 return false;
 
-            // Check Mul[A=sqrt(2/pie)]
-            float sqrt_2_pie = extractConstant(net, matchedNodesIds[mul3], 0).at<float>(0);
-            if (sqrt_2_pie - 0.7978845834732056 >= 1e-6)
-                return false;
-
-            // Check Add[A=1]
-            float add_const = extractConstant(net, matchedNodesIds[add1], 0).at<float>(0);
-            if (add_const - 1.f >= 1e-6)
-                return false;
-
-            // Check Mul[A=0.5]
-            float mul_const = extractConstant(net, matchedNodesIds[mul5], 0).at<float>(0);
-            if (mul_const - 0.5f >= 1e-6)
-                return false;
-
-            return true;
+            // Check Mul[A=0.044714998453855515], Mul[A=sqrt(2/pie)], Add[A=1], Mul[A=0.5]
+            return std::fabs(coef - 0.044714998453855515) < 1e-6 &&
+                   std::fabs(sqrt_2_pie - 0.7978845834732056) < 1e-6 &&
+                   std::fabs(add_const - 1.f) < 1e-6 &&
+                   std::fabs(mul_const - 0.5f) < 1e-6;
         }
         return false;
     }
 
 private:
-    int mul2, mul3, add1, mul5;
+    int mul1, mul2, add0, mul3, tanh0, add1, mul4, mul5;
 };
 
 /*  Fusion for LayerNormalization.
@@ -1026,30 +1060,25 @@ protected:
 class SoftMaxSubgraphBase : public Subgraph
 {
 public:
-    SoftMaxSubgraphBase() : axis(1), id(-1) {}
+    SoftMaxSubgraphBase() : axis(1), id(-1), sumId(-1) {}
 
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
-        if (Subgraph::match(net, nodeId, matchedNodesIds))
-        {
-            CV_Assert(id >= 0 && id < matchedNodesIds.size());
-            Ptr<ImportNodeWrapper> sum = net->getNode(matchedNodesIds[id]);
-            opencv_onnx::NodeProto* node = sum.dynamicCast<ONNXNodeWrapper>()->node;
-
-            for (int i = 0; i < node->attribute_size(); i++)
-            {
-                opencv_onnx::AttributeProto attr = node->attribute(i);
-                if (attr.name() != "axes")
-                    continue;
-                if (attr.ints_size() != 1)
-                    CV_Error(Error::StsNotImplemented, format("Unexpected number of axes: %d", attr.ints_size()));
-                axis = attr.ints(0);
-                return true;
-            }
-            CV_Error(Error::StsNotImplemented, "Missed axes attribute");
-        }
-        return false;
+        if (!Subgraph::match(net, nodeId, matchedNodesIds))
+            return false;
+        CV_Assert(id >= 0 && id < matchedNodesIds.size());
+        // Softmax normalizes along one axis: a reduction over all or several axes is not fused.
+        if (!getSingleAxisAttr(net->getNode(matchedNodesIds[id]), axis))
+            return false;
+        if (sumId < 0)
+            return true;
+        // The ReduceSum (axes as input since opset 13) must reduce the same axis as ReduceMax.
+        Mat sumAxes = extractConstant(net, matchedNodesIds[sumId], 1);
+        if (sumAxes.total() != 1)
+            return false;
+        sumAxes.convertTo(sumAxes, CV_32S);
+        return sumAxes.at<int>(0) == axis;
     }
 
     virtual void finalize(const Ptr<ImportGraphWrapper>&,
@@ -1073,7 +1102,7 @@ public:
 
 protected:
     int axis;
-    int id;
+    int id, sumId;
 };
 
 class SoftMaxSubgraph : public SoftMaxSubgraphBase
@@ -1103,6 +1132,7 @@ public:
         int sub = addNodeToMatch("Sub", input, reducemax);
         int exp = addNodeToMatch("Exp", sub);
         int reducesum = addNodeToMatch("ReduceSum", exp, addNodeToMatch(""));
+        sumId = reducesum;
         addNodeToMatch("Div", exp, reducesum);
         setFusedNode("Softmax", input);
     }
@@ -1121,6 +1151,7 @@ public:
         int sub_1 = addNodeToMatch("Sub", input, reducemax);
         int exp = addNodeToMatch("Exp", sub_1);
         int reducesum = addNodeToMatch("ReduceSum", exp, addNodeToMatch(""));
+        sumId = reducesum;
         int log = addNodeToMatch("Log", reducesum);
         addNodeToMatch("Sub", sub_1, log);
         setFusedNode("LogSoftmax", input);
@@ -1274,24 +1305,9 @@ public:
     virtual bool match(const Ptr<ImportGraphWrapper>& net, int nodeId,
                        std::vector<int>& matchedNodesIds) CV_OVERRIDE
     {
-        if (Subgraph::match(net, nodeId, matchedNodesIds))
-        {
-            Ptr<ImportNodeWrapper> norm = net->getNode(matchedNodesIds[normNodeOrder]);
-            opencv_onnx::NodeProto* node = norm.dynamicCast<ONNXNodeWrapper>()->node;
-
-            for (int i = 0; i < node->attribute_size(); i++)
-            {
-                opencv_onnx::AttributeProto attr = node->attribute(i);
-                if (attr.name() != "axes")
-                    continue;
-                if (attr.ints_size() != 1)
-                    CV_Error(Error::StsNotImplemented, format("Unexpected number of axes: %d", attr.ints_size()));
-                axis = attr.ints(0);
-                return true;
-            }
-            CV_Error(Error::StsNotImplemented, "Missed axes attribute");
-        }
-        return false;
+        // Only a reduction over a single axis is fused; others run as separate layers.
+        return Subgraph::match(net, nodeId, matchedNodesIds) &&
+               getSingleAxisAttr(net->getNode(matchedNodesIds[normNodeOrder]), axis);
     }
 
     virtual void finalize(const Ptr<ImportGraphWrapper>&,

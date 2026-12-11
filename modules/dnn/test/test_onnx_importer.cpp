@@ -3871,6 +3871,21 @@ TEST_P(Test_ONNX_layers, Gelu)
 {
     testONNXModels("gelu");
     testONNXModels("gelu_approximation");
+    testONNXModels("gelu_value_float_swapped");
+    testONNXModels("gelu_approximation_swapped");
+    testONNXModels("gelu_approximation_not_gelu");
+    // A [1,1,1] constant broadcasts [2,3] to [1,2,3], so these must not be fused.
+    testONNXModels("gelu_rank3_constant");
+    testONNXModels("gelu_approximation_rank3_constant");
+}
+
+// Reductions over all or several axes, or over different axes, must not be fused into Softmax or Normalize.
+TEST_P(Test_ONNX_layers, FusionReduceAxes)
+{
+    testONNXModels("softmax_all_axes_no_fusion");
+    testONNXModels("normalize_two_axes_no_fusion");
+    testONNXModels("softmax_axes_mismatch_no_fusion");
+    testONNXModels("log_softmax_axes_mismatch_no_fusion");
 }
 
 TEST_P(Test_ONNX_layers, OpenAI_CLIP_head)
