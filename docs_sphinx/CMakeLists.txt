@@ -20,7 +20,8 @@ if(NOT DOT_EXECUTABLE)
   message(WARNING
     "docs_sphinx: graphviz `dot` not found — API class-page collaboration "
     "diagrams will be skipped. Install graphviz (e.g. `sudo apt-get install "
-    "graphviz`) and re-run cmake so the Doxygen HTML build enables HAVE_DOT.")
+    "graphviz` on Debian/Ubuntu or `sudo zypper install graphviz` on openSUSE) "
+    "and re-run cmake so the Doxygen HTML build enables HAVE_DOT.")
 else()
   message(STATUS
     "docs_sphinx: graphviz dot found (${DOT_EXECUTABLE}) — "
