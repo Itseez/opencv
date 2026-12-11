@@ -39,6 +39,20 @@ bool smeEnabled()
 #endif
 }
 
+#if defined(CV_GEMM_HAVE_SME)
+// True when the SME2 kernels are built and the CPU has SME2. OPENCV_CORE_GEMM_SME2=0 turns them off;
+// it is read on every call, so tests can compare both kernel sets in one process.
+static bool sme2Enabled()
+{
+#if defined(CV_GEMM_HAVE_SME2)
+    static const bool supported = smeEnabled() && checkHardwareSupport(CPU_SME2);
+    return supported && utils::getConfigurationParameterBool("OPENCV_CORE_GEMM_SME2", true);
+#else
+    return false;
+#endif
+}
+#endif
+
 int smeVectorLength()
 {
 #if defined(CV_GEMM_HAVE_SME)
@@ -335,6 +349,7 @@ static void gemmSME(const Problem& P)
     // ZA holds the whole k unless both sides are large, where k blocks keep the panels in cache.
     const int KC = k <= 3 * SME_KC || m < SME_BIG || n < SME_BIG ? k : (int)SME_KC;
     const bool direct = P.B.panelWidth == W;
+    const bool sme2 = sme2Enabled();
 
     const int rowUnits = (m + R - 1) / R, colUnits = (n + colUnit - 1) / colUnit;
     const int target = P.nthreads > 1 ? 2 * P.nthreads : 1;
@@ -414,7 +429,7 @@ static void gemmSME(const Problem& P)
                     bp = bbuf;
                 }
                 sme::gemmPanels(mc, nc, kc, R, ap, (size_t)R * kc, bp, bStride, P.alpha, beta,
-                                P.C + P.cOfs[b] + i0 * P.ldc + j0, P.ldc);
+                                P.C + P.cOfs[b] + i0 * P.ldc + j0, P.ldc, sme2);
             }
         });
     }
