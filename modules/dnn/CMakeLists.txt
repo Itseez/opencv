@@ -9,7 +9,6 @@ ocv_add_dispatched_file_force_all("int8layers/layers_common" AVX2 AVX512_SKX RVV
 ocv_add_dispatched_file_force_all("layers/cpu_kernels/conv_block" AVX AVX2 NEON NEON_FP16)
 ocv_add_dispatched_file_force_all("layers/cpu_kernels/conv_depthwise" AVX AVX2 RVV LASX)
 ocv_add_dispatched_file_force_all("layers/cpu_kernels/conv_winograd_f63" AVX AVX2 NEON NEON_FP16 RVV)
-ocv_add_dispatched_file_force_all("layers/cpu_kernels/fast_gemm_kernels" AVX AVX2 NEON LASX RVV)
 ocv_add_dispatched_file("layers/cpu_kernels/conv2_depthwise" AVX AVX2 NEON NEON_FP16)
 ocv_add_dispatched_file("layers/cpu_kernels/conv2_kernels" AVX AVX2 NEON NEON_FP16)
 ocv_add_dispatched_file("layers/cpu_kernels/conv2_deconv" AVX AVX2 NEON)
@@ -17,8 +16,6 @@ ocv_add_dispatched_file("int8layers/conv2_int8_kernels" AVX2 RVV AVX_VNNI AVX512
 ocv_add_dispatched_file("int8layers/matmul_int8_kernels" AVX2 AVX_VNNI AVX512_CLX NEON_DOTPROD)
 ocv_add_dispatched_file("layers/cpu_kernels/activation_kernels" AVX AVX2 NEON NEON_FP16)
 ocv_add_dispatched_file("layers/cpu_kernels/flash_attention" AVX2)
-# no AVX: below AVX2 the intrinsics are 128-bit and the baseline copy runs faster
-ocv_add_dispatched_file("layers/cpu_kernels/fast_gemm_thin" AVX2 NEON RVV LASX)
 ocv_add_dispatched_file("layers/cpu_kernels/matmulnbits_kernels" AVX2 AVX512_SKX NEON)
 ocv_add_dispatched_file_force_all("layers/cpu_kernels/gridsample_kernels" AVX AVX2 NEON RVV LASX)
 ocv_add_dispatched_file_force_all("dnn_utils" AVX AVX2 AVX512_SKX AVX512_ICL NEON RVV LASX)

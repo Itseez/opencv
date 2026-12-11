@@ -5,7 +5,7 @@
 #include "../precomp.hpp"
 #include "layers_common.hpp"
 #include "conv2_common.hpp"
-#include "cpu_kernels/fast_gemm.hpp"
+#include "cpu_kernels/gemm_dispatch.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 
 // ONNX operator: DeformConv
@@ -258,7 +258,7 @@ public:
                 const float* wg = wdata + (size_t)g * oCg * Kg;
                 const float* cg = cdata + (size_t)g * Kg * L;
                 float* yg = ydata + ((size_t)n * oC + (size_t)g * oCg) * L;
-                fastGemm(false, false, oCg, Kg, Kg, L, 1.f, wg, Kg, 1, cg, L, 1, 0.f, yg, L, gemmOpt);
+                dispatchGemm(false, false, oCg, Kg, Kg, L, 1.f, wg, Kg, 1, cg, L, 1, 0.f, yg, L, gemmOpt);
             }
 
             if (bdata)

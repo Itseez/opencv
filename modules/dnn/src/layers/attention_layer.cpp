@@ -5,7 +5,8 @@
 #include "../precomp.hpp"
 #include "../net_impl.hpp"
 #include "../op_cuda.hpp"
-#include "cpu_kernels/fast_gemm.hpp"
+#include "cpu_kernels/gemm_dispatch.hpp"
+#include "opencv2/core/hal/intrin.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
 #include "cpu_kernels/gemm_select.hpp"
 #include "cpu_kernels/flash_attention.hpp"
@@ -21,9 +22,9 @@ namespace cv { namespace dnn {
 static void packWeight(size_t num_heads, size_t head_size, size_t input_hidden_size,
                        const float *weight_data, size_t hidden_size, float *packed_weight_data, const FastGemmOpt &opt) {
     // num_heads * pack(head_size, input_hidden_size)
-    size_t pack_size = fastGemmPackBSize(head_size, input_hidden_size, opt);
+    size_t pack_size = hal::fastGemmPackBSize(head_size, input_hidden_size, opt);
     for (size_t i = 0; i < num_heads; i++) {
-        fastGemmPackB(false, head_size, input_hidden_size, weight_data, hidden_size, packed_weight_data, opt);
+        hal::fastGemmPackB(false, head_size, input_hidden_size, weight_data, hidden_size, packed_weight_data, opt);
         packed_weight_data += pack_size;
         weight_data += head_size;
     }
@@ -389,7 +390,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
         size_t total = 0;
         for (int t = 0; t < 3; t++) {
             packed_weight_ofs[t] = total;
-            packed_weight_step[t] = fastGemmPackBSize(qkv_head_sizes[t], input_hidden_size, opt);
+            packed_weight_step[t] = hal::fastGemmPackBSize(qkv_head_sizes[t], input_hidden_size, opt);
             total += packed_weight_step[t] * num_heads;
         }
         packed_weight.resize(total, 0.f);
@@ -561,7 +562,7 @@ class AttentionLayerImpl CV_FINAL : public AttentionLayer {
                         C.push_back(taskOutput(i) - Q);
                     }
                     const int N = (int)qkv_head_sizes[t];
-                    fastGemmBatch(A.size(), A.data(), B.data(), C.data(), (int)seq_len, N, (int)input_hidden_size, 1.f,
+                    hal::fastGemmBatch(A.size(), A.data(), B.data(), C.data(), (int)seq_len, N, (int)input_hidden_size, 1.f,
                                   input_data, (int)input_hidden_size, 1, packed_weight.data(), 1.f, Q, N, opt);
                 }
             }
