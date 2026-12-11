@@ -52,27 +52,43 @@ PyObject* failmsgp(const char *fmt, ...)
     return 0;
 }
 
+// Error texts can contain bytes that are not valid UTF-8 (for example a file name
+// or an operator name read from a broken model file). Decoding them strictly
+// returns NULL, so replace the bad bytes instead. With "replace" the decoding can
+// only fail on MemoryError, in which case NULL is returned with the error set.
+static PyObject* pyStringFromUtf8Lossy(const std::string& s)
+{
+#if PY_MAJOR_VERSION >= 3
+    return PyUnicode_DecodeUTF8(s.c_str(), (Py_ssize_t)strlen(s.c_str()), "replace");
+#else
+    return PyString_FromString(s.c_str());
+#endif
+}
+
+static void setCVErrorAttr(const char* name, PyObject* value)
+{
+    if (!value)
+    {
+        PyErr_Clear();
+        return;
+    }
+    PyObject_SetAttrString(opencv_error, name, value);
+    Py_DECREF(value);
+}
+
 void pyRaiseCVException(const cv::Exception &e)
 {
-    PyObject* temp_obj = PyString_FromString(e.file.c_str());
-    PyObject_SetAttrString(opencv_error, "file", temp_obj);
-    Py_DECREF(temp_obj);
-    temp_obj = PyString_FromString(e.func.c_str());
-    PyObject_SetAttrString(opencv_error, "func", temp_obj);
-    Py_DECREF(temp_obj);
-    temp_obj = PyInt_FromLong(e.line);
-    PyObject_SetAttrString(opencv_error, "line", temp_obj);
-    Py_DECREF(temp_obj);
-    temp_obj = PyInt_FromLong(e.code);
-    PyObject_SetAttrString(opencv_error, "code", temp_obj);
-    Py_DECREF(temp_obj);
-    temp_obj = PyString_FromString(e.msg.c_str());
-    PyObject_SetAttrString(opencv_error, "msg", temp_obj);
-    Py_DECREF(temp_obj);
-    temp_obj = PyString_FromString(e.err.c_str());
-    PyObject_SetAttrString(opencv_error, "err", temp_obj);
-    Py_DECREF(temp_obj);
-    PyErr_SetString(opencv_error, e.what());
+    setCVErrorAttr("file", pyStringFromUtf8Lossy(e.file));
+    setCVErrorAttr("func", pyStringFromUtf8Lossy(e.func));
+    setCVErrorAttr("line", PyInt_FromLong(e.line));
+    setCVErrorAttr("code", PyInt_FromLong(e.code));
+    setCVErrorAttr("msg", pyStringFromUtf8Lossy(e.msg));
+    setCVErrorAttr("err", pyStringFromUtf8Lossy(e.err));
+    PyObject* what = pyStringFromUtf8Lossy(e.what());
+    if (!what)
+        return;  // MemoryError is already set
+    PyErr_SetObject(opencv_error, what);
+    Py_DECREF(what);
 }
 
 //======================================================================================================================
