@@ -33,9 +33,12 @@ namespace dnn
 */
 class UnsqueezeLayerImpl CV_FINAL : public UnsqueezeLayer
 {
+    int legacyBroadcastAxis;
+
 public:
     UnsqueezeLayerImpl(const LayerParams& params)
     {
+        legacyBroadcastAxis = params.get<int>("legacy_broadcast_axis", -1);
         setParamsFrom(params);
         axes = params.getVector<int>("axes");
     }
@@ -43,7 +46,7 @@ public:
     virtual bool dynamicOutputShapes() const CV_OVERRIDE
     {
         Net::Impl* netimpl_ = getNetImpl(this);
-        return inputs.size() == 2 && !netimpl_->isConstArg(inputs[1]);
+        return legacyBroadcastAxis < 0 && inputs.size() == 2 && !netimpl_->isConstArg(inputs[1]);
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
@@ -81,6 +84,20 @@ public:
         return inpShape.unsqueeze(axes_);
     }
 
+    // The second operand supplies the target rank, including for intermediate tensors.
+    MatShape legacyBroadcastShape(const MatShape& rhs, const MatShape& lhs) const
+    {
+        if (rhs.total() == 1)
+            return MatShape::scalar();
+        CV_CheckLE(rhs.dims, lhs.dims, "Legacy broadcast operand rank");
+        CV_CheckLE(legacyBroadcastAxis, lhs.dims - rhs.dims, "Legacy broadcast axis");
+        std::vector<int> inserted;
+        for (int d = 0; d < lhs.dims; ++d)
+            if (d < legacyBroadcastAxis || d >= legacyBroadcastAxis + rhs.dims)
+                inserted.push_back(d);
+        return inserted.empty() ? rhs : rhs.unsqueeze(inserted);
+    }
+
     bool isDataShuffling() const CV_OVERRIDE { return true; }
 
     bool getMemoryShapes(const std::vector<MatShape> &inputs,
@@ -90,6 +107,13 @@ public:
     {
         CV_Assert((inputs.size() == 1 && !axes.empty()) ||
                   (inputs.size() == 2 && axes.empty()));
+        if (legacyBroadcastAxis >= 0)
+        {
+            CV_Assert(inputs.size() == 2);
+            outputs.assign(1, legacyBroadcastShape(inputs[0], inputs[1]));
+            internals.clear();
+            return true;
+        }
         MatShape outShape;
         std::vector<int> tempAxes;
         const std::vector<int>* axes_ = &axes;
@@ -136,6 +160,12 @@ public:
                   (ninputs == 2 && axes.empty()));
 
         MatShape inpShape = inputs_arr.shape(0);
+        if (legacyBroadcastAxis >= 0)
+        {
+            CV_Assert(ninputs == 2);
+            reshapeAndCopyFirst(inputs_arr, outputs_arr, legacyBroadcastShape(inpShape, inputs_arr.shape(1)));
+            return;
+        }
         std::vector<int> tempAxes;
         const std::vector<int>* axes_ = &axes;
 

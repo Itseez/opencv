@@ -4369,6 +4369,72 @@ TEST_P(Test_ONNX_layers, getUnconnectedOutLayers)
     ASSERT_TRUE(layer);
 }
 
+TEST_P(Test_ONNX_layers, legacy_arithmetic_broadcast_axis)
+{
+    if (!((backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+          (backend == DNN_BACKEND_CUDA && target == DNN_TARGET_CUDA)))
+        throw SkipTestException("Requires CPU or CUDA FP32");
+    const int shape[] = {2, 3, 2};
+    Mat x(3, shape, CV_32F, Scalar(8));
+    const int wShape[] = {2};
+    float values[] = {2.f, 4.f};
+    Mat w(1, wShape, CV_32F, values);
+    struct Case { const char* op; float first, second; };
+    const Case cases[] = {{"add", 10, 12}, {"sub", 6, 4}, {"mul", 16, 32}, {"div", 4, 2}};
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.op);
+        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
+                                  cv::dnn::ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(x, "x");
+        net.setInput(w, "w");
+        Mat out = net.forward();
+        ASSERT_EQ(x.size, out.size);
+        ASSERT_EQ(CV_32F, out.type());
+        for (int i = 0; i < 12; ++i)
+            EXPECT_EQ(i < 6 ? c.first : c.second, out.ptr<float>()[i]);
+    }
+    for (const char* kind : {"scalar", "singleton"})
+    {
+        SCOPED_TRACE(kind);
+        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + kind + ".onnx"),
+                                  cv::dnn::ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+        net.setInput(x);
+        Mat out = net.forward();
+        ASSERT_EQ(x.size, out.size);
+        ASSERT_EQ(CV_32F, out.type());
+        EXPECT_EQ(0., cvtest::norm(out, x + 2.f, NORM_INF));
+    }
+}
+
+TEST(Test_ONNX_importer, legacy_binary_broadcast_axis)
+{
+    const int shape[] = {2, 3, 2};
+    struct Case { const char* op; int type; double x; int first, second; };
+    const Case cases[] = {{"pow", CV_32F, 2, 4, 16}, {"equal", CV_32S, 2, 1, 0},
+                          {"greater", CV_32F, 3, 1, 0}, {"less", CV_32F, 3, 0, 1},
+                          {"and", CV_Bool, 1, 0, 1}, {"or", CV_Bool, 0, 0, 1},
+                          {"xor", CV_Bool, 1, 1, 0}};
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.op);
+        Mat x(3, shape, c.type, Scalar(c.x));
+        Net net = readNetFromONNX(_tf(std::string("models/legacy_broadcast_axis_") + c.op + ".onnx"),
+                                  cv::dnn::ENGINE_OPENCV);
+        net.setInput(x);
+        Mat y = net.forward();
+        ASSERT_EQ(x.size, y.size);
+        ASSERT_EQ(std::string(c.op) == "pow" ? CV_32F : CV_Bool, y.type());
+        for (int i = 0; i < 12; ++i)
+            EXPECT_EQ(i < 6 ? c.first : c.second,
+                      y.type() == CV_32F ? y.ptr<float>()[i] : y.ptr<bool>()[i]);
+    }
+}
+
 // A Resize node that carries only its data input makes the importer pick input
 // index 2 for "scales" (opset-11 layout) although the node holds index 0 only,
 // reading past the node's input list. roi/scales/sizes are optional in the
