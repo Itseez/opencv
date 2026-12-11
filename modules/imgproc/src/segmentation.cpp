@@ -41,6 +41,9 @@
 //M*/
 
 #include "precomp.hpp"
+#include "opencv2/core/hal/intrin.hpp"
+#include <algorithm>
+#include <cmath>
 
 /****************************************************************************************\
 *                                       Watershed                                        *
@@ -330,6 +333,134 @@ void cv::watershed( InputArray _src, InputOutputArray _markers )
 \****************************************************************************************/
 
 
+#if CV_SIMD || CV_SIMD_SCALABLE
+namespace cv
+{
+
+static inline v_uint16 meanShiftColorMask(const v_uint16& color0, const v_uint16& color1,
+                                         const v_uint16& color2, const v_uint16& center0,
+                                         const v_uint16& center1, const v_uint16& center2,
+                                         const v_uint16& threshold)
+{
+    // Wrapped difference squares are exact for 8-bit colors.
+    v_uint16 delta = v_sub_wrap(color0, center0);
+    v_uint16 distance = v_mul_wrap(delta, delta);
+    delta = v_sub_wrap(color1, center1);
+    distance = v_add(distance, v_mul_wrap(delta, delta));
+    delta = v_sub_wrap(color2, center2);
+    distance = v_add(distance, v_mul_wrap(delta, delta));
+    return v_lt(distance, threshold);
+}
+
+static void scanMeanShiftWindow(const Mat& planarSource, int planeWidth, int lanes,
+                                const ushort* laneIndices, const Rect& window,
+                                const Vec3i& center, int isr2,
+                                int& count, int& s0, int& s1, int& s2, int& sx, int& sy)
+{
+    const v_uint16 offsets = vx_load(laneIndices);
+    const v_uint16 center0 = vx_setall_u16((ushort)center[0]);
+    const v_uint16 center1 = vx_setall_u16((ushort)center[1]);
+    const v_uint16 center2 = vx_setall_u16((ushort)center[2]);
+    // Use an exclusive upper bound to materialize the threshold before broadcasting.
+    const v_uint16 threshold = vx_setall_u16((ushort)(isr2 + 1));
+    v_uint16 sum0 = vx_setzero_u16(), sum1 = vx_setzero_u16(), sum2 = vx_setzero_u16();
+    v_uint16 sumX = vx_setzero_u16(), sumY = vx_setzero_u16(), sumCount = vx_setzero_u16();
+    const int rowEnd = window.y + window.height;
+
+    if (window.width >= lanes)
+    {
+        const int lastStart = window.x + window.width - lanes;
+        for (int row = window.y; row < rowEnd; ++row)
+        {
+            const uchar* blue = planarSource.ptr<uchar>(row);
+            const uchar* green = blue + planeWidth;
+            const uchar* red = green + planeWidth;
+            const v_uint16 relativeY = vx_setall_u16((ushort)(row - window.y));
+            for (int next = window.x; ; next += lanes)
+            {
+                const int start = std::min(next, lastStart);
+                const v_uint16 color0 = vx_load_expand(blue + start);
+                const v_uint16 color1 = vx_load_expand(green + start);
+                const v_uint16 color2 = vx_load_expand(red + start);
+                v_uint16 selected = meanShiftColorMask(color0, color1, color2,
+                                                       center0, center1, center2, threshold);
+                const v_uint16 relativeX = v_add_wrap(offsets, vx_setall_u16((ushort)(start - window.x)));
+                if (start != next)
+                {
+                    // Exclude pixels already counted by the preceding block.
+                    selected = v_and(selected, v_ge(relativeX, vx_setall_u16((ushort)(next - window.x))));
+                }
+                sum0 = v_add_wrap(sum0, v_and(color0, selected));
+                sum1 = v_add_wrap(sum1, v_and(color1, selected));
+                sum2 = v_add_wrap(sum2, v_and(color2, selected));
+                sumX = v_add_wrap(sumX, v_and(relativeX, selected));
+                sumY = v_add_wrap(sumY, v_and(relativeY, selected));
+                sumCount = v_sub_wrap(sumCount, selected);
+                if (start == lastStart)
+                    break;
+            }
+        }
+    }
+    else
+    {
+        // Use both halves of a wide vector when two rows fit.
+        const int half = lanes / 2;
+        const bool pairRows = window.width <= half && lanes % 2 == 0;
+        const int rowStep = pairRows ? 2 : 1;
+        v_uint16 columnOffsets = offsets;
+        v_uint16 lowerHalf = vx_setzero_u16();
+        v_uint16 nextRowOffsets = vx_setzero_u16();
+        if (pairRows)
+        {
+            const v_uint16 halfWidth = vx_setall_u16((ushort)half);
+            lowerHalf = v_lt(offsets, halfWidth);
+            const v_uint16 upperHalf = v_not(lowerHalf);
+            columnOffsets = v_sub_wrap(offsets, v_and(upperHalf, halfWidth));
+            nextRowOffsets = v_and(upperHalf, vx_setall_u16(1));
+        }
+        const v_uint16 validColumns = v_lt(columnOffsets, vx_setall_u16((ushort)window.width));
+        for (int row = window.y; row < rowEnd; row += rowStep)
+        {
+            const uchar* blue = planarSource.ptr<uchar>(row) + window.x;
+            const uchar* green = blue + planeWidth;
+            const uchar* red = green + planeWidth;
+            const bool hasSecondRow = pairRows && row + 1 < rowEnd;
+            const uchar* secondBlue = hasSecondRow ? planarSource.ptr<uchar>(row + 1) + window.x : blue;
+            const v_uint16 rowOffset = vx_setall_u16((ushort)(row - window.y));
+            const v_uint16 relativeY = pairRows ? v_add_wrap(rowOffset, nextRowOffsets) : rowOffset;
+            const v_uint16 blueRow = vx_load_expand(blue);
+            const v_uint16 greenRow = vx_load_expand(green);
+            const v_uint16 redRow = vx_load_expand(red);
+            const v_uint16 color0 = pairRows ? v_combine_low(blueRow, vx_load_expand(secondBlue)) : blueRow;
+            const v_uint16 color1 = pairRows ? v_combine_low(greenRow, vx_load_expand(secondBlue + planeWidth)) : greenRow;
+            const v_uint16 color2 = pairRows ? v_combine_low(redRow, vx_load_expand(secondBlue + 2 * planeWidth)) : redRow;
+            v_uint16 selected = meanShiftColorMask(color0, color1, color2,
+                                                   center0, center1, center2, threshold);
+            // Exclude padding and the unused upper half of an odd last row.
+            selected = v_and(selected, validColumns);
+            if (pairRows && !hasSecondRow)
+                selected = v_and(selected, lowerHalf);
+            sum0 = v_add_wrap(sum0, v_and(color0, selected));
+            sum1 = v_add_wrap(sum1, v_and(color1, selected));
+            sum2 = v_add_wrap(sum2, v_and(color2, selected));
+            sumX = v_add_wrap(sumX, v_and(columnOffsets, selected));
+            sumY = v_add_wrap(sumY, v_and(relativeY, selected));
+            sumCount = v_sub_wrap(sumCount, selected);
+        }
+    }
+
+    count = (int)v_reduce_sum(sumCount);
+    s0 = (int)v_reduce_sum(sum0);
+    s1 = (int)v_reduce_sum(sum1);
+    s2 = (int)v_reduce_sum(sum2);
+    sx = window.x * count + (int)v_reduce_sum(sumX);
+    sy = window.y * count + (int)v_reduce_sum(sumY);
+}
+
+} // namespace cv
+#endif
+
+
 void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
                                 double sp0, double sr, int max_level,
                                 TermCriteria termcrit )
@@ -445,6 +576,41 @@ void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
         dptr = dst_pyramid[level].ptr();
         dstep = (int)dst_pyramid[level].step;
 
+#if CV_SIMD || CV_SIMD_SCALABLE
+        const int lanes = VTraits<v_uint16>::vlanes();
+        const int minVectorWidth = std::min(lanes, 16);
+        const double diameter = std::isfinite(sp) ? 2.0 * std::ceil((double)sp) + 1.0 : 0.0;
+        const int maxWidth = (int)std::min((double)size.width, diameter);
+        const int maxHeight = (int)std::min((double)size.height, diameter);
+        const int maxValue = std::max(255, std::max(size.width - 1, size.height - 1));
+        const int maxTerm = std::max(255, std::max(maxWidth - 1, maxHeight - 1));
+        const int64 maxLaneCount = maxWidth > 0 ? (int64)((maxWidth - 1) / lanes + 1) * maxHeight : 0;
+        const int planeWidth = size.width + lanes - 1;
+        Mat planarSource;
+        AutoBuffer<ushort> laneIndices;
+        // Saturated distances preserve the comparison only below 65535.
+        // Bound every lane sum and keep absolute-coordinate totals within int.
+        if (isr2 >= 0 && isr2 < USHRT_MAX && maxWidth >= minVectorWidth &&
+            maxValue <= (1 << 24) && maxLaneCount <= USHRT_MAX / maxTerm &&
+            (int64)maxWidth * maxHeight <= INT_MAX / maxValue)
+        {
+            laneIndices.allocate(lanes);
+            for (int lane = 0; lane < lanes; ++lane)
+                laneIndices[lane] = (ushort)lane;
+            // Pad each 8-bit plane so full-width loads are safe at the right edge.
+            planarSource.create(size.height, planeWidth * 3, CV_8UC1);
+            Mat channels[3];
+            for (int channel = 0; channel < 3; ++channel)
+            {
+                const int start = channel * planeWidth;
+                channels[channel] = planarSource.colRange(start, start + size.width);
+                if (planeWidth > size.width)
+                    planarSource.colRange(start + size.width, start + planeWidth).setTo(0);
+            }
+            cv::split(src, channels);
+        }
+#endif
+
         const uchar* sptr_base = sptr;
         uchar* dptr_base = dptr;
         parallel_for_(Range(0, size.height), [&](const Range& range) {
@@ -478,50 +644,62 @@ void cv::pyrMeanShiftFiltering( InputArray _src, OutputArray _dst,
                         maxy = cvRound(y0 + sp); maxy = MIN(maxy, size.height-1);
                         ptr = psptr + (miny - py)*sstep + (minx - px)*3;
 
-                        for( y = miny; y <= maxy; y++, ptr += sstep - (maxx-minx+1)*3 )
+#if CV_SIMD || CV_SIMD_SCALABLE
+                        const int windowWidth = maxx - minx + 1;
+                        if (!planarSource.empty() && windowWidth >= minVectorWidth)
                         {
-                            int row_count = 0;
-                            x = minx;
-                            #if CV_ENABLE_UNROLLED
-                            for( ; x + 3 <= maxx; x += 4, ptr += 12 )
+                            const Rect window(minx, miny, windowWidth, maxy - miny + 1);
+                            scanMeanShiftWindow(planarSource, planeWidth, lanes, laneIndices.data(), window,
+                                                Vec3i(c0, c1, c2), isr2, count, s0, s1, s2, sx, sy);
+                        }
+                        else
+#endif
+                        {
+                            for( y = miny; y <= maxy; y++, ptr += sstep - (maxx-minx+1)*3 )
                             {
-                                int t0 = ptr[0], t1 = ptr[1], t2 = ptr[2];
-                                if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                int row_count = 0;
+                                x = minx;
+                                #if CV_ENABLE_UNROLLED
+                                for( ; x + 3 <= maxx; x += 4, ptr += 12 )
                                 {
-                                    s0 += t0; s1 += t1; s2 += t2;
-                                    sx += x; row_count++;
+                                    int t0 = ptr[0], t1 = ptr[1], t2 = ptr[2];
+                                    if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                    {
+                                        s0 += t0; s1 += t1; s2 += t2;
+                                        sx += x; row_count++;
+                                    }
+                                    t0 = ptr[3], t1 = ptr[4], t2 = ptr[5];
+                                    if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                    {
+                                        s0 += t0; s1 += t1; s2 += t2;
+                                        sx += x+1; row_count++;
+                                    }
+                                    t0 = ptr[6], t1 = ptr[7], t2 = ptr[8];
+                                    if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                    {
+                                        s0 += t0; s1 += t1; s2 += t2;
+                                        sx += x+2; row_count++;
+                                    }
+                                    t0 = ptr[9], t1 = ptr[10], t2 = ptr[11];
+                                    if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                    {
+                                        s0 += t0; s1 += t1; s2 += t2;
+                                        sx += x+3; row_count++;
+                                    }
                                 }
-                                t0 = ptr[3], t1 = ptr[4], t2 = ptr[5];
-                                if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                #endif
+                                for( ; x <= maxx; x++, ptr += 3 )
                                 {
-                                    s0 += t0; s1 += t1; s2 += t2;
-                                    sx += x+1; row_count++;
+                                    int t0 = ptr[0], t1 = ptr[1], t2 = ptr[2];
+                                    if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
+                                    {
+                                        s0 += t0; s1 += t1; s2 += t2;
+                                        sx += x; row_count++;
+                                    }
                                 }
-                                t0 = ptr[6], t1 = ptr[7], t2 = ptr[8];
-                                if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
-                                {
-                                    s0 += t0; s1 += t1; s2 += t2;
-                                    sx += x+2; row_count++;
-                                }
-                                t0 = ptr[9], t1 = ptr[10], t2 = ptr[11];
-                                if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
-                                {
-                                    s0 += t0; s1 += t1; s2 += t2;
-                                    sx += x+3; row_count++;
-                                }
+                                count += row_count;
+                                sy += y*row_count;
                             }
-                            #endif
-                            for( ; x <= maxx; x++, ptr += 3 )
-                            {
-                                int t0 = ptr[0], t1 = ptr[1], t2 = ptr[2];
-                                if( tab[t0-c0+255] + tab[t1-c1+255] + tab[t2-c2+255] <= isr2 )
-                                {
-                                    s0 += t0; s1 += t1; s2 += t2;
-                                    sx += x; row_count++;
-                                }
-                            }
-                            count += row_count;
-                            sy += y*row_count;
                         }
 
                         if( count == 0 )
