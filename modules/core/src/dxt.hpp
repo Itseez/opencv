@@ -90,12 +90,11 @@ struct DftPlan
     DftStage stages[DFT_MAX_STAGES];
     // first_radix == 1: 2*nc element indices into the (real-typed) source (re index, im index);
     // first_radix > 1: nc/first_radix output positions (g*first_radix) of the input columns j.
-    // Points into `buf` or into the static tables.
+    // Points into the owner's buffer or into the static tables.
     const int* itab;
-    AutoBuffer<double> buf;     // ONE block: generated tables (type T, 8-byte aligned), itab and,
-                                // when requested, the owner's workspace; the stage/rtw tables of
-                                // 2^k lengths <= 1024 are static and not stored here
-    uchar* workspace;           // ws_bytes inside `buf` when built with with_workspace, else 0
+    const DftPlan* convolution; // smooth inner C2C plan, or 0 for mixed-radix
+    const void* chirp;           // interleaved chirp[nc], then normalized kernel spectrum[convolution->n]
+    uchar* workspace;           // owner's workspace when requested, else 0
     const void* rtw_re;         // W_n^k = exp(-2*pi*i*k/n); R2C/C2R/DCT/IDCT with even n. Only k in
     const void* rtw_im;         // [0, nc/2] may be read: for even nc rtw_im is rtw_re + nc/2 (one table)
     const void* dct_re;         // s*W_4n^k, k in [0, n/2]; DCT/IDCT (s = DCT normalization)
@@ -108,9 +107,27 @@ struct DftPlan
 
     DftPlan() : kind(0), n(0), nc(0), depth(0), vl(0), first_radix(1), real_input(false),
                 pingpong(false), need_tmp(false), fused_last(false), nchunk_stages(0), nstages(0),
-                itab(0), workspace(0), rtw_re(0), rtw_im(0), dct_re(0), dct_im(0), ws_bytes(0),
+                itab(0), convolution(0), chirp(0), workspace(0), rtw_re(0), rtw_im(0), dct_re(0), dct_im(0), ws_bytes(0),
                 im_ofs(0), pair1_ofs(0), scratch_ofs(0) {}
 
+private:
+    friend struct DftPlanOwner;
+    struct Layout
+    {
+        size_t ntw, itab_ofs, ws_ofs;
+        bool static_pow2, need_rtw, dct_kind, static_stages, static_rtw;
+    };
+    int prepare(int kind, int n, int depth, int vl, int vl128, bool allow_bluestein, Layout& layout);
+    void initTables(uchar* base, const Layout& layout);
+    template<typename T> void fillTables(T* dst, size_t ntw, bool need_rtw, bool need_dct, bool static_stages, bool static_rtw);
+    DftPlan(const DftPlan&);
+    DftPlan& operator=(const DftPlan&);
+};
+
+// The outer and inner plan metadata have the same lifetime. All generated tables, chirp,
+// kernel spectrum and the optional owner workspace share a single allocation.
+struct DftPlanOwner : DftPlan
+{
     // Builds the plan for a 1D transform of the given kind (DftKind) and length.
     //
     // IMPORTANT: `vl` and `vl128` (vector lanes of the widest and of the 128-bit vectors) MUST
@@ -121,11 +138,8 @@ struct DftPlan
     void build(int kind, int n, int depth, int vl, int vl128, bool with_workspace = false);
 
 private:
-    // fills the twiddle tables (stage tables, W_n^k, DCT) at `dst`; ntw = total number of T entries
-    template<typename T> void fillTables(T* dst, size_t ntw, bool need_rtw, bool need_dct, bool static_stages, bool static_rtw);
-
-    DftPlan(const DftPlan&);            // tables hold raw pointers into `buf`: no copies
-    DftPlan& operator=(const DftPlan&);
+    AutoBuffer<double> buf;
+    DftPlan inner;
 };
 
 // (plan, src, src_step (in elements), re, im, conj)
