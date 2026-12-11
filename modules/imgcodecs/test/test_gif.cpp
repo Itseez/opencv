@@ -516,6 +516,75 @@ TEST(Imgcodecs_Gif, decode_disposal_method)
     }
 }
 
+// The extreme colours must survive a GIF round trip: white must stay white (it used to become 252 in
+// the red and green channels because the quantization step was truncated to an integer).
+typedef testing::TestWithParam<std::tuple<Vec3b, std::vector<int> > > Imgcodecs_Gif_extreme_colors;
+
+TEST_P(Imgcodecs_Gif_extreme_colors, encode_keeps_color)
+{
+    const Vec3b color = std::get<0>(GetParam());
+    const std::vector<int> params = std::get<1>(GetParam());
+
+    const Mat src(16, 16, CV_8UC3, Scalar(color));
+    std::vector<uchar> buf;
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+    EXPECT_EQ(0, cvtest::norm(src, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/*nothing*/, Imgcodecs_Gif_extreme_colors,
+    testing::Combine(
+        testing::Values(Vec3b(255, 255, 255), Vec3b(0, 0, 0), Vec3b(0, 0, 255),
+                        Vec3b(0, 255, 0), Vec3b(255, 0, 0)),
+        testing::Values(std::vector<int>(),                                          // default: fast, 3:3:2 palette
+                        std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER }),
+                        std::vector<int>({ IMWRITE_GIF_QUALITY, IMWRITE_GIF_COLORTABLE_SIZE_256 })))); // octree palette
+
+// Without dithering every pixel is mapped to the nearest entry of the fast-mode 3:3:2 palette, so the
+// error per channel must not exceed half of the palette step (255/7/2 = 18 for red and green,
+// 255/3/2 = 42 for blue). The palette entry 0x92 (r:g:b = 4:4:2) is reserved for transparency and
+// pixels that would use it are moved to a neighbouring entry, so they are skipped here.
+TEST(Imgcodecs_Gif, encode_fast_no_dither_uses_nearest_palette_color)
+{
+    Mat src(64, 64, CV_8UC3);
+    theRNG().state = 0x1234;
+    randu(src, 0, 256);
+    std::vector<uchar> buf;
+    const std::vector<int> params = { IMWRITE_GIF_QUALITY, IMWRITE_GIF_FAST_NO_DITHER };
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    const Mat dst = imdecode(buf, IMREAD_COLOR);
+    ASSERT_EQ(src.size(), dst.size());
+
+    int checked = 0;
+    for (int y = 0; y < src.rows; y++)
+    {
+        for (int x = 0; x < src.cols; x++)
+        {
+            const Vec3b s = src.at<Vec3b>(y, x);
+            const Vec3b d = dst.at<Vec3b>(y, x);
+            if ((s[2] * 7 + 127) / 255 == 4 && (s[1] * 7 + 127) / 255 == 4 && (s[0] * 3 + 127) / 255 == 2)
+                continue;
+            checked++;
+            EXPECT_LE(std::abs(s[0] - d[0]), 43) << "blue at " << x << "," << y;
+            EXPECT_LE(std::abs(s[1] - d[1]), 19) << "green at " << x << "," << y;
+            EXPECT_LE(std::abs(s[2] - d[2]), 19) << "red at " << x << "," << y;
+        }
+    }
+    EXPECT_GT(checked, src.total() / 2);
+}
+
+// Dithering with fewer than one bit per channel used to divide by zero.
+TEST(Imgcodecs_Gif, encode_low_quality_without_dither_does_not_crash)
+{
+    Mat src(16, 16, CV_8UC3);
+    randu(src, 0, 256);
+    std::vector<uchar> buf;
+    const std::vector<int> params = { IMWRITE_GIF_QUALITY, 3, IMWRITE_GIF_DITHER, -1 };
+    ASSERT_TRUE(imencode(".gif", src, buf, params));
+    EXPECT_EQ(src.size(), imdecode(buf, IMREAD_COLOR).size());
+}
+
 // See https://github.com/opencv/opencv/issues/26970
 typedef testing::TestWithParam<int> Imgcodecs_Gif_loop_count;
 TEST_P(Imgcodecs_Gif_loop_count, imwriteanimation)

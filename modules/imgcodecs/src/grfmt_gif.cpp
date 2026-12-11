@@ -917,6 +917,12 @@ bool GifEncoder::writeHeader(const std::vector<Mat>& img_vec, const int loopCoun
     return true;
 }
 
+// Index of the palette level (0 .. levels, evenly spaced over 0 .. 255) that is nearest to the value.
+// It matches the levels written by getColorTable() and produced by quantizeLevel().
+static inline int nearestLevel(uchar value, int levels) {
+    return (value * levels + 127) / 255;
+}
+
 bool GifEncoder::pixel2code(const Mat &img) {
     if(img.empty()) return false;
     CV_Assert(img.rows == (top + height) && img.cols == (left + width));
@@ -934,9 +940,9 @@ bool GifEncoder::pixel2code(const Mat &img) {
         if (img.type() == CV_8UC3) {
             for (int i = 0; i < height; i++) {
                 for (int j = 0; j < width; j++) {
-                    uchar colorIdx = (img.at<Vec3b>(i, j)[2]       & 0xe0) |
-                                    ((img.at<Vec3b>(i, j)[1] >> 3) & 0x1c) |
-                                    ((img.at<Vec3b>(i, j)[0] >> 6) & 0x03);
+                    uchar colorIdx = (uchar)((nearestLevel(img.at<Vec3b>(i, j)[2], 7) << 5) |
+                                             (nearestLevel(img.at<Vec3b>(i, j)[1], 7) << 2) |
+                                              nearestLevel(img.at<Vec3b>(i, j)[0], 3));
                     if (criticalTransparency && colorIdx == transparentColor) {
                         imgCodeStream[i * width + j] =
                                 transparentColor - 4; // 4 means the minimum color change of green channel
@@ -952,9 +958,9 @@ bool GifEncoder::pixel2code(const Mat &img) {
                         imgCodeStream[i * width + j] = transparentColor;
                         continue;
                     }
-                    uchar colorIdx = (img.at<Vec4b>(i, j)[2]       & 0xe0) |
-                                    ((img.at<Vec4b>(i, j)[1] >> 3) & 0x1c) |
-                                    ((img.at<Vec4b>(i, j)[0] >> 6) & 0x03);
+                    uchar colorIdx = (uchar)((nearestLevel(img.at<Vec4b>(i, j)[2], 7) << 5) |
+                                             (nearestLevel(img.at<Vec4b>(i, j)[1], 7) << 2) |
+                                              nearestLevel(img.at<Vec4b>(i, j)[0], 3));
                     if (criticalTransparency && colorIdx == transparentColor) {
                         imgCodeStream[i * width + j] =
                                 transparentColor - 4; // 4 means the minimum color change of green channel
@@ -1014,8 +1020,8 @@ void GifEncoder::getColorTable(const std::vector<Mat> &img_vec, bool isGlobal) {
     if (fast) {
         globalColorTable.resize(colorNum * 3);
         for (int i = 0; i < 256; i++) {
-            globalColorTable[i * 3]     = ((i >> 5) & 7) * 36;
-            globalColorTable[i * 3 + 1] = ((i >> 2) & 7) * 36;
+            globalColorTable[i * 3]     = (uchar)((((i >> 5) & 7) * 255 + 3) / 7);
+            globalColorTable[i * 3 + 1] = (uchar)((((i >> 2) & 7) * 255 + 3) / 7);
             globalColorTable[i * 3 + 2] =  (i       & 3) * 85;
         }
         globalColorTable[transparentColor * 3]     = transparentRGB[0];
@@ -1036,22 +1042,29 @@ void GifEncoder::getColorTable(const std::vector<Mat> &img_vec, bool isGlobal) {
     }
 }
 
+// Snap a value to the nearest of (levels + 1) evenly spaced levels in [0, 255].
+// The step is kept fractional so that the top level is exactly 255 (e.g. white stays white).
+static inline uchar quantizeLevel(float value, float levels) {
+    const float v = std::min(std::max(value, 0.0f), 255.0f);
+    return (uchar)std::lround(std::lround(v * levels / 255.0f) * 255.0f / levels);
+}
+
 int GifEncoder::ditheringKernel(const Mat &img, Mat &img_, int depth, uchar criticalTransparency) {
     int transparentRGB = -1;
     if (img.empty()) {
         return -1;
     } else if (img.type() == CV_8UC3){
         Mat error = Mat::zeros(img.rows + 2, img.cols + 2, CV_32FC3);
-        int constant_r = 255 / ((1 << ((depth >> 8) & 0xf)) - 1);
-        int constant_g = 255 / ((1 << ((depth >> 4) & 0xf)) - 1);
-        int constant_b = 255 / ((1 << ((depth)      & 0xf)) - 1);
+        const float levels_r = (float)((1 << std::max((depth >> 8) & 0xf, 1)) - 1);
+        const float levels_g = (float)((1 << std::max((depth >> 4) & 0xf, 1)) - 1);
+        const float levels_b = (float)((1 << std::max((depth)      & 0xf, 1)) - 1);
         for (int i = 0; i < img.rows; i++) {
             for (int j = 0; j < img.cols; j++) {
                 Vec3f old_pixel = (Vec3f)img.at<Vec3b>(i, j) + error.at<Vec3f>(i + 1, j + 1);
                 Vec3b new_pixel;
-                new_pixel[0] = (uchar)(std::lround(std::min(std::max(old_pixel[0], 0.0f), 255.0f) / (float)constant_b) * constant_b);
-                new_pixel[1] = (uchar)(std::lround(std::min(std::max(old_pixel[1], 0.0f), 255.0f) / (float)constant_g) * constant_g);
-                new_pixel[2] = (uchar)(std::lround(std::min(std::max(old_pixel[2], 0.0f), 255.0f) / (float)constant_r) * constant_r);
+                new_pixel[0] = quantizeLevel(old_pixel[0], levels_b);
+                new_pixel[1] = quantizeLevel(old_pixel[1], levels_g);
+                new_pixel[2] = quantizeLevel(old_pixel[2], levels_r);
                 img_.at<Vec3b>(i, j) = new_pixel;
                 Vec3f diff = old_pixel - (Vec3f)new_pixel;
                 error.at<Vec3f>(i + 1, j + 2) += diff * 7 / 16; //     (i, j + 1)
@@ -1062,9 +1075,9 @@ int GifEncoder::ditheringKernel(const Mat &img, Mat &img_, int depth, uchar crit
         }
     } else if (img.type() == CV_8UC4) {
         Mat error = Mat::zeros(img.rows + 2, img.cols + 2, CV_32FC4);
-        int constant_r = 255 / ((1 << ((depth >> 8) & 0xf)) - 1);
-        int constant_g = 255 / ((1 << ((depth >> 4) & 0xf)) - 1);
-        int constant_b = 255 / ((1 << ((depth)      & 0xf)) - 1);
+        const float levels_r = (float)((1 << std::max((depth >> 8) & 0xf, 1)) - 1);
+        const float levels_g = (float)((1 << std::max((depth >> 4) & 0xf, 1)) - 1);
+        const float levels_b = (float)((1 << std::max((depth)      & 0xf, 1)) - 1);
         for (int i = 0; i < img.rows; i++) {
             for (int j = 0; j < img.cols; j++) {
                 // transparent color should not be dithered
@@ -1077,9 +1090,9 @@ int GifEncoder::ditheringKernel(const Mat &img, Mat &img_, int depth, uchar crit
                 }
                 Vec4f old_pixel = (Vec4f)img.at<Vec4b>(i, j) + error.at<Vec4f>(i + 1, j + 1);
                 Vec4b new_pixel;
-                new_pixel[0] = (uchar)(std::lround(std::min(std::max(old_pixel[0], 0.0f), 255.0f) / (float)constant_b) * constant_b);
-                new_pixel[1] = (uchar)(std::lround(std::min(std::max(old_pixel[1], 0.0f), 255.0f) / (float)constant_g) * constant_g);
-                new_pixel[2] = (uchar)(std::lround(std::min(std::max(old_pixel[2], 0.0f), 255.0f) / (float)constant_r) * constant_r);
+                new_pixel[0] = quantizeLevel(old_pixel[0], levels_b);
+                new_pixel[1] = quantizeLevel(old_pixel[1], levels_g);
+                new_pixel[2] = quantizeLevel(old_pixel[2], levels_r);
                 new_pixel[3] = img.at<Vec4b>(i, j)[3];
                 img_.at<Vec4b>(i, j) = new_pixel;
                 Vec4f diff = old_pixel - (Vec4f)new_pixel;
