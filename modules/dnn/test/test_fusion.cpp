@@ -6,6 +6,8 @@
 
 #include "test_precomp.hpp"
 #include "npy_blob.hpp"
+#include "../src/precomp.hpp"
+#include "../src/net_impl.hpp"
 #include "../src/adjacency_graph.hpp"
 #include "../src/layers/cpu_kernels/fusion_apply.hpp"
 
@@ -1339,6 +1341,221 @@ TEST(Fusion, SplitAndConcatInBlockLayoutWithZeroBatch)
     EXPECT_EQ(MatShape({0, 32, 5, 24}), outs[2].shape());
     EXPECT_EQ(MatShape({0, 32, 10, 12}), outs[3].shape());
     EXPECT_EQ(2, fusedCount(net, "TransformLayout"));
+}
+
+namespace {
+
+enum class AttentionScaleMode
+{
+    FORWARD_DIV,
+    RECIPROCAL_DIV,
+    ZERO_DIV,
+    VIT_VALID_MUL,
+    VIT_ZERO_MUL,
+    VIT_NAN_MUL
+};
+
+static Net buildThreeProjAttentionNet(AttentionScaleMode mode, float scalarVal,
+                                      bool enableFusion = true)
+{
+    Net net;
+    net.enableFusion(enableFusion);
+    Net::Impl* impl = net.getImpl();
+
+    Arg xArg = impl->newArg("x", DNN_ARG_INPUT);
+    impl->args[xArg.idx].type = CV_32F;
+    impl->args[xArg.idx].shape = MatShape({1, 4, 8});
+    Arg outArg = impl->newArg("y", DNN_ARG_OUTPUT);
+
+    Ptr<Graph> g = impl->newGraph("main", {xArg}, true);
+    g->setOutputs({outArg});
+
+    std::vector<Ptr<LayerInfo>> prog;
+    auto addOp = [&](const std::string& name, const std::string& type,
+                     const std::vector<Arg>& inps, const std::vector<Arg>& outs,
+                     LayerParams lp = LayerParams()) {
+        lp.name = name;
+        lp.type = type;
+        Ptr<LayerInfo> l = LayerFactory::createLayerInstance(type, lp);
+        CV_Assert(l);
+        l->inputs = inps;
+        l->outputs = outs;
+        l->netimpl = impl;
+        prog.push_back(l);
+    };
+
+    auto makeConst4I64 = [&](const std::string& name, std::initializer_list<int64_t> vals) {
+        Mat m(1, (int)vals.size(), CV_64S);
+        int idx = 0;
+        for (int64_t v : vals) m.at<int64_t>(idx++) = v;
+        return impl->newConstArg(name, m);
+    };
+    auto makeConstScalarF32 = [&](const std::string& name, float v) {
+        Mat m(1, 1, CV_32F, Scalar(v));
+        return impl->newConstArg(name, m);
+    };
+
+    const char* projNames[3] = {"q", "k", "v"};
+    Arg projOut[3];
+    for (int p = 0; p < 3; p++) {
+        Mat W = formulaWeights({8, 8}, 10 + p * 7);
+        if (p < 2) {
+            for (int r = 0; r < 8; r++)
+                W.at<float>(r, r) += 0.75f;
+        }
+        LayerParams mp;
+        mp.blobs.push_back(W);
+        Arg mmOut = impl->newArg(std::string(projNames[p]) + "_mm", DNN_ARG_TEMP);
+        addOp(std::string(projNames[p]) + "_proj", "MatMul", {xArg}, {mmOut}, mp);
+
+        Arg shape4d = makeConst4I64(std::string(projNames[p]) + "_shape4d", {1, 4, 2, 4});
+        Arg rsOut = impl->newArg(std::string(projNames[p]) + "_rs", DNN_ARG_TEMP);
+        addOp(std::string(projNames[p]) + "_reshape4d", "Reshape2", {mmOut, shape4d}, {rsOut});
+
+        LayerParams tp;
+        int perm[4] = {0, 2, (p == 1) ? 3 : 1, (p == 1) ? 1 : 3};
+        tp.set("perm", DictValue::arrayInt(perm, 4));
+        projOut[p] = impl->newArg(std::string(projNames[p]) + "_tr", DNN_ARG_TEMP);
+        addOp(std::string(projNames[p]) + "_trans", "Transpose", {rsOut}, {projOut[p]}, tp);
+    }
+
+    Arg qForMM = projOut[0];
+    Arg kForMM = projOut[1];
+    if (mode == AttentionScaleMode::VIT_VALID_MUL ||
+        mode == AttentionScaleMode::VIT_ZERO_MUL ||
+        mode == AttentionScaleMode::VIT_NAN_MUL) {
+        LayerParams mulP;
+        mulP.set("operation", "mul");
+        Arg qScaleArg = makeConstScalarF32("q_scale", 0.5f);
+        qForMM = impl->newArg("q_scaled", DNN_ARG_TEMP);
+        addOp("q_mul", "NaryEltwise", {projOut[0], qScaleArg}, {qForMM}, mulP);
+
+        Arg kScaleArg = makeConstScalarF32("k_scale", scalarVal);
+        kForMM = impl->newArg("k_scaled", DNN_ARG_TEMP);
+        addOp("k_mul", "NaryEltwise", {projOut[1], kScaleArg}, {kForMM}, mulP);
+    }
+
+    Arg qkOut = impl->newArg("qk", DNN_ARG_TEMP);
+    addOp("qk_matmul", "MatMul", {qForMM, kForMM}, {qkOut});
+
+    Arg smIn = qkOut;
+    if (mode == AttentionScaleMode::FORWARD_DIV ||
+        mode == AttentionScaleMode::RECIPROCAL_DIV ||
+        mode == AttentionScaleMode::ZERO_DIV) {
+        LayerParams divP;
+        divP.set("operation", "div");
+        Arg scaleConst = makeConstScalarF32("post_scale", scalarVal);
+        smIn = impl->newArg("qk_div", DNN_ARG_TEMP);
+        if (mode == AttentionScaleMode::RECIPROCAL_DIV)
+            addOp("qk_div", "NaryEltwise", {scaleConst, qkOut}, {smIn}, divP);
+        else
+            addOp("qk_div", "NaryEltwise", {qkOut, scaleConst}, {smIn}, divP);
+    }
+
+    LayerParams smP;
+    smP.set("axis", -1);
+    Arg smOut = impl->newArg("probs", DNN_ARG_TEMP);
+    addOp("softmax", "Softmax", {smIn}, {smOut}, smP);
+
+    Arg avOut = impl->newArg("av", DNN_ARG_TEMP);
+    addOp("av_matmul", "MatMul", {smOut, projOut[2]}, {avOut});
+
+    LayerParams outTp;
+    int outPerm[4] = {0, 2, 1, 3};
+    outTp.set("perm", DictValue::arrayInt(outPerm, 4));
+    Arg outTr = impl->newArg("out_tr", DNN_ARG_TEMP);
+    addOp("out_trans", "Transpose", {avOut}, {outTr}, outTp);
+
+    Arg shape3d = makeConst4I64("out_shape3d", {1, 4, 8});
+    addOp("out_reshape", "Reshape2", {outTr, shape3d}, {outArg});
+
+    g->setProg(prog);
+    return net;
+}
+
+} // namespace
+
+TEST(Fusion, AttentionDivOperandOrderAndScaleGuards)
+{
+    Mat x(std::vector<int>{1, 4, 8}, CV_32F);
+    for (int t = 0; t < 4; t++)
+        for (int c = 0; c < 8; c++)
+            x.at<float>(0, t, c) = 0.25f * (float)(t + 1) + 0.1f * (float)((t + c) % 5 + 1);
+
+    // 1. Non-commutative Div(const, scores) must NOT fuse into Attention(scale=const),
+    //    and its forward output must match the unfused graph.
+    {
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, true);
+        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, false);
+
+        netFused.setInput(x, "x");
+        netRef.setInput(x, "x");
+        Mat out = netFused.forward();
+        Mat ref = netRef.forward();
+
+        EXPECT_EQ(0, fusedCount(netFused, "Attention"))
+            << "Div(const, scores) must not be fused as scores / const";
+        normAssert(ref, out, "reciprocal_div");
+    }
+
+    // 2. Valid Div(scores, const) DOES fuse into Attention and matches unfused output.
+    {
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::FORWARD_DIV, 2.0f, true);
+        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::FORWARD_DIV, 2.0f, false);
+
+        netFused.setInput(x, "x");
+        netRef.setInput(x, "x");
+        Mat out = netFused.forward();
+        Mat ref = netRef.forward();
+
+        EXPECT_EQ(1, fusedCount(netFused, "Attention"));
+        normAssert(ref, out, "forward_div");
+
+        // Sanity check that the test graph separates Div(const, scores) from Div(scores, const).
+        Net netRecip = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, true);
+        netRecip.setInput(x, "x");
+        EXPECT_GT(cvtest::norm(netRecip.forward(), out, NORM_INF), 1e-2);
+    }
+
+    // 3. Zero divisor Div(scores, 0) must NOT fuse into Attention(scale=0 -> inf).
+    {
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::ZERO_DIV, 0.0f, true);
+        netFused.setInput(x, "x");
+        netFused.forward();
+        EXPECT_EQ(0, fusedCount(netFused, "Attention"))
+            << "Div(scores, 0) must not fuse into Attention";
+    }
+
+    // 4. ViT-style Q*s_q, K*s_k: valid non-zero scales fuse; zero, underflowed, and NaN scales do not.
+    {
+        Net netValid = buildThreeProjAttentionNet(AttentionScaleMode::VIT_VALID_MUL, 0.5f, true);
+        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::VIT_VALID_MUL, 0.5f, false);
+        netValid.setInput(x, "x");
+        netRef.setInput(x, "x");
+        Mat out = netValid.forward();
+        Mat ref = netRef.forward();
+        EXPECT_EQ(1, fusedCount(netValid, "Attention"));
+        normAssert(ref, out, "vit_valid_mul");
+
+        Net netZero = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 0.0f, true);
+        netZero.setInput(x, "x");
+        netZero.forward();
+        EXPECT_EQ(0, fusedCount(netZero, "Attention"))
+            << "Mul(K, 0) must not divide by zero in param_scale";
+
+        Net netUnderflow = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 1e-45f, true);
+        netUnderflow.setInput(x, "x");
+        netUnderflow.forward();
+        EXPECT_EQ(0, fusedCount(netUnderflow, "Attention"))
+            << "Underflowing q_scale * k_scale must not fuse into inf param_scale";
+
+        Net netNaN = buildThreeProjAttentionNet(AttentionScaleMode::VIT_NAN_MUL,
+                                                std::numeric_limits<float>::quiet_NaN(), true);
+        netNaN.setInput(x, "x");
+        netNaN.forward();
+        EXPECT_EQ(0, fusedCount(netNaN, "Attention"))
+            << "Non-finite scale must not fuse into Attention";
+    }
 }
 
 }} // namespace opencv_test
