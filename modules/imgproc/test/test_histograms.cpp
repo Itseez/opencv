@@ -372,6 +372,62 @@ TEST(Imgproc_Hist_Compare, intersect_regression_24757)
     EXPECT_DOUBLE_EQ(compareHist(src1, src2, cv::HISTCMP_INTERSECT), 0.0);
 }
 
+TEST(Imgproc_Hist_Compare, intersection_and_bhattacharyya_accuracy)
+{
+    const Mat first = Mat_<float>({1, 11}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0});
+    const SparseMat sparseFirst(first);
+    const struct
+    {
+        const char* name;
+        Mat second;
+        double intersection;
+        double distance;
+    } cases[] = {
+        {"identical", first.clone(), 4, 0},
+        {"disjoint", Mat_<float>({1, 11}, {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3}), 0, 1},
+        // Only bin 0 overlaps. Its square-root product is 2 and the
+        // normalization factor is sqrt(4 * 9) = 6.
+        {"partial", Mat_<float>({1, 11}, {4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4}), 1, std::sqrt(2.0 / 3.0)}
+    };
+
+    for (const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        const SparseMat sparseSecond(c.second);
+        EXPECT_EQ(c.intersection, compareHist(first, c.second, HISTCMP_INTERSECT));
+        EXPECT_EQ(c.intersection, compareHist(sparseFirst, sparseSecond, HISTCMP_INTERSECT));
+        EXPECT_EQ(c.intersection, compareHist(sparseSecond, sparseFirst, HISTCMP_INTERSECT));
+        EXPECT_NEAR(c.distance, compareHist(first, c.second, HISTCMP_BHATTACHARYYA), 1e-6);
+        EXPECT_NEAR(c.distance, compareHist(sparseFirst, sparseSecond, HISTCMP_BHATTACHARYYA), 1e-6);
+        EXPECT_NEAR(c.distance, compareHist(sparseSecond, sparseFirst, HISTCMP_BHATTACHARYYA), 1e-6);
+    }
+}
+
+TEST(Imgproc_Hist_Compare, dense_intersection_and_bhattacharyya_randomized)
+{
+    // Leave three bins after the full SIMD blocks.
+    const int bins = 1027;
+    Mat first(1, bins, CV_32F), second(1, bins, CV_32F);
+    RNG& rng = theRNG();
+    rng.fill(first, RNG::UNIFORM, 1.f, 100.f);
+    rng.fill(second, RNG::UNIFORM, 1.f, 100.f);
+
+    double intersection = 0, coefficient = 0, sumFirst = 0, sumSecond = 0;
+    for (int i = 0; i < bins; ++i)
+    {
+        const double a = first.at<float>(0, i);
+        const double b = second.at<float>(0, i);
+        intersection += std::min(a, b);
+        coefficient += std::sqrt(a * b);
+        sumFirst += a;
+        sumSecond += b;
+    }
+    const double distance = std::sqrt(1.0 - coefficient / std::sqrt(sumFirst * sumSecond));
+
+    EXPECT_DOUBLE_EQ(intersection, compareHist(first, second, HISTCMP_INTERSECT));
+    EXPECT_NEAR(distance, compareHist(first, second, HISTCMP_BHATTACHARYYA), 1e-6);
+}
+
 typedef ::testing::TestWithParam<std::tuple<int, bool>> Imgproc_Hist_CompareSparseChiSquare;
 
 TEST_P(Imgproc_Hist_CompareSparseChiSquare, accuracy)
