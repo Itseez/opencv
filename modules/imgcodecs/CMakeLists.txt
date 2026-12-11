@@ -207,3 +207,4 @@ if(TARGET opencv_test_imgcodecs AND HAVE_PNG AND PNG_VERSION_STRING VERSION_LESS
   ocv_target_compile_definitions(opencv_test_imgcodecs PRIVATE OPENCV_IMGCODECS_PNG_EPS_16BIT_GRAY=9)
 endif()
 ocv_add_perf_tests()
+ocv_add_fuzz_tests()

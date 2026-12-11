@@ -139,17 +139,30 @@ Due to complexity of configuration process resulting `.pc` file can contain inco
 
 ## Build tests, samples and applications {#tutorial_config_reference_general_tests}
 
-There are two kinds of tests: accuracy (`opencv_test_*`) and performance (`opencv_perf_*`). Tests and applications are enabled by default. Examples are not being built by default and should be enabled explicitly.
+There are three kinds of tests: accuracy (`opencv_test_*`), performance (`opencv_perf_*`), and fuzz (`opencv_fuzz_*`). Accuracy and performance tests and applications are enabled by default. Examples and fuzz tests are not being built by default and should be enabled explicitly.
 
 Corresponding _cmake_ options:
 ```.sh
 cmake \
   -DBUILD_TESTS=ON \
   -DBUILD_PERF_TESTS=ON \
+  -DBUILD_FUZZ_TESTS=OFF \
   -DBUILD_EXAMPLES=ON \
   -DBUILD_opencv_apps=ON \
   ../opencv
 ```
+
+Fuzz tests require a native non-Apple/non-Android Unix build with Clang and CMake >= 3.19. By default, `-DBUILD_FUZZ_TESTS=ON` builds FuzzTest targets in unit-test mode (suitable for quick smoke runs via `ctest`). To enable coverage-guided fuzzing with AddressSanitizer across all OpenCV modules, pass `-DFUZZTEST_FUZZING_MODE=ON` and `-DBUILD_SHARED_LIBS=OFF` (static libraries let FuzzTest collect coverage across all modules in a single binary; optionally restrict targets with `-DOPENCV_BUILD_FUZZ_TEST_MODULES_LIST=core,imgcodecs`):
+```.sh
+CC=clang CXX=clang++ cmake \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DBUILD_FUZZ_TESTS=ON \
+  -DFUZZTEST_FUZZING_MODE=ON \
+  ../opencv
+```
+
+@note
+Building fuzz tests requires network access during configuration: OpenCV downloads the FuzzTest archive via `ocv_download` (unless `-DFUZZTEST_SOURCE_PATH=<path>` is provided), and FuzzTest's own `BuildDependencies.cmake` fetches Abseil, RE2, GoogleTest, and ANTLR from the internet.
 
 
 ## Build limited set of modules {#tutorial_config_reference_general_modules}

@@ -461,6 +461,21 @@ OCV_OPTION(BUILD_ANDROID_EXAMPLES   "Build examples for Android platform"       
 OCV_OPTION(BUILD_DOCS               "Create build rules for OpenCV Documentation" OFF  IF (NOT WINRT AND NOT APPLE_FRAMEWORK))
 OCV_OPTION(BUILD_EXAMPLES           "Build all examples"                          OFF )
 OCV_OPTION(BUILD_PACKAGE            "Enables 'make package_source' command"       ON  IF NOT WINRT)
+if(CV_CLANG AND UNIX AND NOT APPLE AND NOT ANDROID AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_VERSION VERSION_LESS 3.19)
+  set(OPENCV_FUZZ_TESTS_SUPPORTED ON)
+else()
+  set(OPENCV_FUZZ_TESTS_SUPPORTED OFF)
+endif()
+OCV_OPTION(BUILD_FUZZ_TESTS         "Build fuzz tests"                            OFF IF OPENCV_FUZZ_TESTS_SUPPORTED )
+if(BUILD_FUZZ_TESTS AND NOT OPENCV_FUZZ_TESTS_SUPPORTED)
+  message(STATUS "BUILD_FUZZ_TESTS requires a native non-Apple/non-Android Unix Clang build with CMake >= 3.19. Disabling BUILD_FUZZ_TESTS.")
+  set(BUILD_FUZZ_TESTS OFF CACHE BOOL "Build fuzz tests" FORCE)
+endif()
+if(BUILD_FUZZ_TESTS AND (FUZZTEST_FUZZING_MODE OR FUZZTEST_COMPATIBILITY_MODE STREQUAL "libfuzzer"))
+  if(NOT DEFINED OPENCV_SKIP_LINK_NO_UNDEFINED)
+    set(OPENCV_SKIP_LINK_NO_UNDEFINED ON)
+  endif()
+endif()
 OCV_OPTION(BUILD_PERF_TESTS         "Build performance tests"                     NOT INSTALL_CREATE_DISTRIB  IF (NOT APPLE_FRAMEWORK) )
 OCV_OPTION(BUILD_TESTS              "Build accuracy & regression tests"           NOT INSTALL_CREATE_DISTRIB  IF (NOT APPLE_FRAMEWORK) )
 OCV_OPTION(BUILD_WITH_DEBUG_INFO    "Include debug info into release binaries ('OFF' means default settings)" OFF )
@@ -816,6 +831,15 @@ if(ANDROID AND WITH_CPUFEATURES)
 endif()
 
 include(cmake/OpenCVFindFrameworks.cmake)
+
+# FuzzTest dependency (added before 3rdparty libraries and OpenCV modules so
+# fuzzing/ASan flags instrument bundled decoders and protobuf as well)
+if(BUILD_FUZZ_TESTS)
+  include(cmake/OpenCVFindFuzzTest.cmake)
+endif()
+if(HAVE_FUZZTEST)
+  fuzztest_setup_fuzzing_flags()
+endif()
 
 include(cmake/OpenCVFindLibsGrfmt.cmake)
 include(cmake/OpenCVFindHarfBuzz.cmake)
@@ -1359,6 +1383,7 @@ status("    Unavailable:"            OPENCV_MODULES_DISABLED_FORCE THEN ${OPENCV
 ocv_build_features_string(apps_status
   IF BUILD_TESTS AND HAVE_opencv_ts THEN "tests"
   IF BUILD_PERF_TESTS AND HAVE_opencv_ts THEN "perf_tests"
+  IF BUILD_FUZZ_TESTS AND HAVE_FUZZTEST AND PYTHON_DEFAULT_AVAILABLE AND HAVE_opencv_ts THEN "fuzz_tests"
   IF BUILD_EXAMPLES THEN "examples"
   IF BUILD_opencv_apps THEN "apps"
   IF BUILD_ANDROID_SERVICE THEN "android_service"

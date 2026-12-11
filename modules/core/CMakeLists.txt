@@ -327,6 +327,7 @@ if(HAVE_CUDA AND ENABLE_CUDA_FIRST_CLASS_LANGUAGE)
 endif()
 ocv_add_accuracy_tests(${test_libs})
 ocv_add_perf_tests()
+ocv_add_fuzz_tests()
 
 if (TARGET opencv_test_core AND HAVE_CUDA)
   ocv_target_compile_definitions(opencv_test_core PRIVATE "HAVE_CUDA=1")
