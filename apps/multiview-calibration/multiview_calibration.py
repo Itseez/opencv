@@ -539,7 +539,8 @@ def visualizeResults(detection_mask, Rs, Ts, Ks, distortions, models,
 
 def visualizeFromFile(file):
     file_read = cv.FileStorage(file, cv.FileStorage_READ)
-    assert file_read.isOpened(), file
+    if not file_read.isOpened():
+        raise OSError("Cannot open calibration results file: {}".format(file))
     read_keys = [
         'Rs', 'distortions', 'Ks', 'Ts', 'rvecs0', 'tvecs0',
         'errors_per_frame', 'output_pairs', 'image_points', 'models',
@@ -932,6 +933,8 @@ def calibrateFromImages(files_with_images, grid_size, pattern_type, models,
             for filename in files_with_intrinsics:
                 print("Reading intrinsics from", filename)
                 storage = cv.FileStorage(filename, cv.FileStorage_READ)
+                if not storage.isOpened():
+                    raise OSError("Cannot open camera intrinsics file: {}".format(filename))
                 camera_matrix = storage.getNode('cameraMatrix').mat()
                 if camera_matrix is None:
                     camera_matrix = storage.getNode('camera_matrix').mat()
