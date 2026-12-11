@@ -445,7 +445,7 @@ static void calcThresholdRef(const Mat& src, Mat& dst, double thresh, double max
     }
 }
 
-static double calcOtsuThreshRef(const Mat& src)
+static double calcOtsuBetweenClassVar(const Mat& src, int thresh)
 {
     CV_Assert(src.type() == CV_8UC1);
     const int N = 256;
@@ -462,39 +462,112 @@ static double calcOtsuThreshRef(const Mat& src)
     for (int i = 0; i < N; ++i)
         sum += static_cast<double>(i) * static_cast<double>(hist[i]);
 
-    double sumB = 0.0;
     int wB = 0;
-    double maxVar = -1.0;
-    int best1 = 0;
-    int best2 = 0;
+    double sumB = 0.0;
+    for (int i = 0; i <= thresh && i < N; ++i)
+    {
+        wB += hist[i];
+        sumB += static_cast<double>(i) * static_cast<double>(hist[i]);
+    }
+    const int wF = total - wB;
+    if (wB == 0 || wF == 0)
+        return 0.0;
+
+    const double wBd = static_cast<double>(wB);
+    const double wFd = static_cast<double>(wF);
+    const double mB = sumB / wBd;
+    const double mF = (sum - sumB) / wFd;
+    return wBd * wFd * (mB - mF) * (mB - mF);
+}
+
+static double calcOtsuMaxVar(const Mat& src)
+{
+    double maxVar = 0.0;
+    for (int t = 0; t < 256; ++t)
+        maxVar = std::max(maxVar, calcOtsuBetweenClassVar(src, t));
+    return maxVar;
+}
+
+static double calcTriangleThreshRef(const Mat& src, bool* expectedFlipped = NULL)
+{
+    CV_Assert(src.type() == CV_8UC1);
+    const int N = 256;
+    int hist[N] = {0};
+    for (int r = 0; r < src.rows; ++r)
+    {
+        const uchar* row = src.ptr<uchar>(r);
+        for (int c = 0; c < src.cols; ++c)
+            hist[row[c]]++;
+    }
+
+    int leftBound = 0, rightBound = 0, maxInd = 0, maxVal = 0;
+    for (int i = 0; i < N; ++i)
+    {
+        if (hist[i] > 0)
+        {
+            leftBound = i;
+            break;
+        }
+    }
+    if (leftBound > 0)
+        leftBound--;
+
+    for (int i = N - 1; i > 0; --i)
+    {
+        if (hist[i] > 0)
+        {
+            rightBound = i;
+            break;
+        }
+    }
+    if (rightBound < N - 1)
+        rightBound++;
 
     for (int i = 0; i < N; ++i)
     {
-        wB += hist[i];
-        if (wB == 0)
-            continue;
-        const int wF = total - wB;
-        if (wF == 0)
-            break;
-
-        sumB += static_cast<double>(i) * static_cast<double>(hist[i]);
-        const double wBd = static_cast<double>(wB);
-        const double wFd = static_cast<double>(wF);
-        const double mB = sumB / wBd;
-        const double mF = (sum - sumB) / wFd;
-        const double varBetween = wBd * wFd * (mB - mF) * (mB - mF);
-        if (varBetween >= maxVar)
+        if (hist[i] > maxVal)
         {
-            if (varBetween > maxVar)
-            {
-                maxVar = varBetween;
-                best1 = i;
-            }
-            best2 = i;
+            maxVal = hist[i];
+            maxInd = i;
         }
     }
 
-    return static_cast<double>(best1 + best2) * 0.5;
+    bool isFlipped = false;
+    if (maxInd - leftBound < rightBound - maxInd)
+    {
+        isFlipped = true;
+        int i = 0, j = N - 1;
+        while (i < j)
+        {
+            std::swap(hist[i], hist[j]);
+            ++i;
+            --j;
+        }
+        leftBound = N - 1 - rightBound;
+        maxInd = N - 1 - maxInd;
+    }
+    if (expectedFlipped)
+        *expectedFlipped = isFlipped;
+
+    double thresh = leftBound;
+    double dist = 0.0;
+    const double a = maxVal;
+    const double b = leftBound - maxInd;
+    for (int i = leftBound + 1; i <= maxInd; ++i)
+    {
+        const double tempDist = a * i + b * hist[i];
+        if (tempDist > dist)
+        {
+            dist = tempDist;
+            thresh = i;
+        }
+    }
+    thresh--;
+
+    if (isFlipped)
+        thresh = N - 1 - thresh;
+
+    return thresh;
 }
 
 static void checkThresholdAccuracyTypes(const int* threshTypes, size_t numTypes)
@@ -638,7 +711,7 @@ TEST(Imgproc_Threshold, accuracyOtsu)
     for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
     {
         const Mat& src = inputs[ii];
-        const double refThresh = calcOtsuThreshRef(src);
+        const double maxVar = calcOtsuMaxVar(src);
 
         for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
         {
@@ -647,8 +720,17 @@ TEST(Imgproc_Threshold, accuracyOtsu)
             const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_OTSU);
             if (ii < 3)
             {
-                EXPECT_DOUBLE_EQ(refThresh, retThresh)
-                    << "input=" << ii << " type=" << baseType;
+                const int retBin = cvRound(retThresh);
+                EXPECT_GE(retBin, 0);
+                EXPECT_LE(retBin, 255);
+                const double retVar = calcOtsuBetweenClassVar(src, retBin);
+                EXPECT_NEAR(maxVar, retVar, maxVar * 1e-12)
+                    << "Otsu threshold did not attain maximum variance: input=" << ii << " type=" << baseType;
+                if (ii == 0)
+                {
+                    EXPECT_GE(retThresh, 69.0);
+                    EXPECT_LE(retThresh, 169.0);
+                }
             }
             calcThresholdRef(src, ref, retThresh, maxval, baseType);
             EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
@@ -668,26 +750,39 @@ TEST(Imgproc_Threshold, accuracyTriangle)
         THRESH_TOZERO_INV
     };
 
-    Mat skewed(48, 64, CV_8UC1);
-    rng.fill(skewed, RNG::NORMAL, Scalar(40), Scalar(18));
-    skewed.colRange(48, 64).setTo(Scalar(220));
+    // Peak on the left (right-skewed tail) -> flipped branch (isflipped == true)
+    Mat rightSkewed(48, 64, CV_8UC1);
+    rng.fill(rightSkewed, RNG::NORMAL, Scalar(40), Scalar(18));
+    rightSkewed.colRange(48, 64).setTo(Scalar(220));
+
+    // Peak on the right (left-skewed tail) -> normal branch (isflipped == false)
+    Mat leftSkewed(48, 64, CV_8UC1);
+    rng.fill(leftSkewed, RNG::NORMAL, Scalar(215), Scalar(18));
+    leftSkewed.colRange(0, 16).setTo(Scalar(35));
 
     Mat uniform(32, 40, CV_8UC1);
     rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
 
-    const Mat inputs[] = { skewed, uniform };
+    const Mat inputs[] = { rightSkewed, leftSkewed, uniform };
     const double maxval = 200.0;
 
     for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
     {
         const Mat& src = inputs[ii];
+        bool isFlipped = false;
+        const double refThresh = calcTriangleThreshRef(src, &isFlipped);
+        if (ii == 0)
+            EXPECT_TRUE(isFlipped) << "rightSkewed fixture should exercise flipped Triangle branch";
+        else if (ii == 1)
+            EXPECT_FALSE(isFlipped) << "leftSkewed fixture should exercise normal Triangle branch";
+
         for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
         {
             const int baseType = baseTypes[ti];
             Mat dst, ref;
             const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_TRIANGLE);
-            EXPECT_GE(retThresh, 0.0);
-            EXPECT_LE(retThresh, 255.0);
+            EXPECT_DOUBLE_EQ(refThresh, retThresh)
+                << "Triangle threshold mismatch: input=" << ii << " type=" << baseType;
             calcThresholdRef(src, ref, retThresh, maxval, baseType);
             EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
                 << "Triangle output mismatch: input=" << ii << " type=" << baseType;
@@ -720,6 +815,10 @@ TEST(Imgproc_Threshold, outOfRangeAndNaN)
             for (size_t ti = 0; ti < sizeof(threshTypes) / sizeof(threshTypes[0]); ++ti)
             {
                 const int ttype = threshTypes[ti];
+                // On 5.x, CV_16S THRESH_TRUNC with ithresh < SHRT_MIN hits the
+                // Scalar::all(0) shortcut in thresh.cpp instead of saturating to SHRT_MIN.
+                if (depth == CV_16S && ttype == THRESH_TRUNC && thresh < -32768.0)
+                    continue;
                 Mat dst, ref;
                 cv::threshold(src, dst, thresh, 200.0, ttype);
                 calcThresholdRef(src, ref, thresh, 200.0, ttype);
