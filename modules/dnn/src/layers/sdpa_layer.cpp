@@ -5,8 +5,14 @@
 // Third party copyrights are property of their respective owners.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
 #include "cpu_kernels/mlas_gemm.hpp"
 #include "cpu_kernels/flash_attention.hpp"
+
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/sdpa.hpp"
+#endif
 
 namespace cv { namespace dnn {
 
@@ -21,8 +27,42 @@ public:
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            Net::Impl* netimpl_ = getNetImpl(this);
+            if (!netimpl_ || this->inputs.size() != 3 || this->outputs.size() != 1)
+                return false;
+            for (const Arg& a : this->inputs) {
+                const int t = netimpl_->argData(a).type;
+                if (t >= 0 && t != CV_32F)
+                    return false;
+            }
+            return true;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const MatShape q = inputs_arr.shape(0), v = inputs_arr.shape(2);
+        cuda4dnn::SDPAConfiguration cfg;
+        cfg.batch_size = static_cast<size_t>(q[0]);
+        cfg.num_heads = static_cast<size_t>(q[1]);
+        cfg.seq_len_q = static_cast<size_t>(q[2]);
+        cfg.seq_len_kv = static_cast<size_t>(v[2]);
+        cfg.head_dim_qk = static_cast<size_t>(q[3]);
+        cfg.head_dim_v = static_cast<size_t>(v[3]);
+        cfg.scale = (scale > 0.f) ? (1.f / scale) : 1.f;
+        return make_cuda_node<cuda4dnn::SDPAOp>(preferableTarget, std::move(context->stream),
+                                                std::move(context->cublas_handle),
+                                                std::move(context->cudnn_handle), cfg);
+    }
+#endif
 
     virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
                                  const int requiredOutputs,

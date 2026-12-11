@@ -1441,4 +1441,63 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_MatMulNBits, Combine(
     Values(1, 16, 128),
     Values("4bit", "4bit_zp", "8bit")));
 
+struct Layer_SDPA : public TestBaseWithParam<tuple<Backend, Target> >
+{
+    void test_self_attention(int H, int S, int D)
+    {
+        const Backend backend = get<0>(GetParam());
+        const Target target = get<1>(GetParam());
+        const bool supported = (backend == DNN_BACKEND_OPENCV && target == DNN_TARGET_CPU) ||
+                               (backend == DNN_BACKEND_CUDA &&
+                                (target == DNN_TARGET_CUDA || target == DNN_TARGET_CUDA_FP16));
+        if (!supported)
+            throw SkipTestException("Backend/target is not supported by the new graph engine");
+
+        const std::string model = findDataFile("dnn/onnx/models/sdpa_perf.onnx", true);
+        Net net = readNetFromONNX(model, ENGINE_OPENCV);
+        net.setPreferableBackend(backend);
+        net.setPreferableTarget(target);
+
+        Mat Q(MatShape{1, H, S, D}, CV_32F), KT(MatShape{1, H, D, S}, CV_32F), V(MatShape{1, H, S, D}, CV_32F);
+        randu(Q, -1.f, 1.f);
+        randu(KT, -1.f, 1.f);
+        randu(V, -1.f, 1.f);
+
+        net.setInput(Q, "Q");
+        net.setInput(KT, "KT");
+        net.setInput(V, "V");
+        net.forward(); // eager warmup
+        net.forward(); // CUDA Graph capture warmup
+
+        TEST_CYCLE()
+        {
+            net.forward();
+        }
+        SANITY_CHECK_NOTHING();
+    }
+};
+
+PERF_TEST_P_(Layer_SDPA, SelfAttention_12x512x64)
+{
+    test_self_attention(12, 512, 64);
+}
+
+PERF_TEST_P_(Layer_SDPA, SelfAttention_12x1024x64)
+{
+    const Target target = get<1>(GetParam());
+    if (target != DNN_TARGET_CUDA && target != DNN_TARGET_CUDA_FP16)
+        applyTestTag(CV_TEST_TAG_DEBUG_VERYLONG);
+    test_self_attention(12, 1024, 64);
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_SDPA,
+                        dnnBackendsAndTargets(/* withInferenceEngine= */ false,
+                                              /* withHalide= */          false,
+                                              /* withCpuOCV= */          true,
+                                              /* withVkCom= */           false,
+                                              /* withCUDA= */            true,
+                                              /* withNgraph= */          false,
+                                              /* withWebnn= */           false,
+                                              /* withCann= */            false));
+
 } // namespace

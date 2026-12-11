@@ -282,38 +282,48 @@ public:
 
     // Runs an SDPA ONNX model through the importer + SDPALayer and checks the
     // output against an in-test attention reference computed from the same inputs.
-    void testSDPAModel(const String& basename, double l1, double lInf)
+    void testSDPAModel(const String& basename, double l1, double lInf, float scale = 0.f)
     {
         Mat Q  = blobFromNPY(_tf("data/input_" + basename + "_0.npy"));
         Mat KT = blobFromNPY(_tf("data/input_" + basename + "_1.npy"));
         Mat V  = blobFromNPY(_tf("data/input_" + basename + "_2.npy"));
 
-        auto run = [&](Mat& result) {
+        // The models are generated with scale = sqrt(head_dim) unless specified otherwise.
+        const float effScale = (scale > 0.f) ? scale : std::sqrt((float)Q.size[3]);
+        Mat ref = sdpaReference(Q, KT, V, effScale);
+        Mat Q2;
+        Q.convertTo(Q2, -1, 0.5, 0.25);
+        Mat ref2 = sdpaReference(Q2, KT, V, effScale);
+
+        const double effL1 = std::max(l1, default_l1);
+        const double effLInf = std::max(lInf, default_lInf);
+
+        auto run = [&](const String& tag) {
             Net net = readNetFromONNX(_tf("models/" + basename + ".onnx", required));
             ASSERT_FALSE(net.empty());
             net.setPreferableBackend(backend);
             net.setPreferableTarget(target);
 
             net.setInputsNames({"0", "1", "2"});
-            net.setInput(Q,  "0");
             net.setInput(KT, "1");
             net.setInput(V,  "2");
-            result = net.forward("");
+            // forward() #1 runs eagerly, #2 records a CUDA Graph / hits cached variant packs,
+            // and #3 replays with a fresh Q so stale device output would fail.
+            for (int i = 1; i <= 3; ++i) {
+                net.setInput(i < 3 ? Q : Q2, "0");
+                Mat out = net.forward("").clone();
+                const Mat& expected = (i < 3) ? ref : ref2;
+                EXPECT_EQ(expected.shape(), out.shape());
+                normAssert(expected, out,
+                           format("%s%s, forward #%d", basename.c_str(), tag.c_str(), i).c_str(),
+                           effL1, effLInf);
+            }
         };
-        Mat out, outNoMlas;
-        run(out);
+        run("");
         {
             ScopedNoMlas noMlas;
-            run(outNoMlas);
+            run(" without MLAS");
         }
-
-        // The models are generated with scale = sqrt(head_dim).
-        Mat ref = sdpaReference(Q, KT, V, std::sqrt((float)Q.size[3]));
-
-        EXPECT_EQ(ref.shape(), out.shape());
-        normAssert(ref, out, basename.c_str(), l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
-        normAssert(ref, outNoMlas, (basename + " without MLAS").c_str(),
-                   l1 ? l1 : default_l1, lInf ? lInf : default_lInf);
     }
 };
 
@@ -4035,6 +4045,19 @@ TEST_P(Test_ONNX_layers, SDPA_MultiHead) {
 // to exercise the K^T re-transpose and head-merge indexing.
 TEST_P(Test_ONNX_layers, SDPA_CrossAttention) {
     testSDPAModel("sdpa_cross_attention", 1e-4, 5e-4);
+}
+// Query sequence crossing the 256-row Q-tiling boundary (S_q=270, S_kv=16, D=D_v=16).
+TEST_P(Test_ONNX_layers, SDPA_TiledQ) {
+    testSDPAModel("sdpa_tiled_q", 1e-4, 5e-4);
+}
+// Odd head dims (D=12 not a multiple of 8, D_v=13 not a multiple of 4) to exercise
+// the non-cuDNN Q-tiled fallback on FP16.
+TEST_P(Test_ONNX_layers, SDPA_FallbackOddDim) {
+    testSDPAModel("sdpa_fallback_odd_dim", 1e-4, 5e-4);
+}
+// Unit scale (scale=1.0) to exercise the unscaled cuDNN FlashAttention graph path.
+TEST_P(Test_ONNX_layers, SDPA_UnitScale) {
+    testSDPAModel("sdpa_unit_scale", 1e-4, 5e-4, 1.0f);
 }
 
 TEST_P(Test_ONNX_layers, PyTorchUnflatten){
