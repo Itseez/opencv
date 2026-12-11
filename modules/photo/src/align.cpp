@@ -125,7 +125,6 @@ public:
         CV_Assert(img0.channels() == 1 && img0.type() == img1.type());
         CV_Assert(img0.size() == img1.size());
 
-        // the coarsest level must keep at least two pixels in both directions
         int maxlevel = static_cast<int>(std::log2((double)std::min(img0.rows, img0.cols))) - 1;
         maxlevel = std::max(0, std::min(maxlevel, max_bits - 1));
 
@@ -154,7 +153,6 @@ public:
                     bitwise_and(diff, eb1, diff);
                     bitwise_and(diff, shifted_eb2, diff);
                     int err = countNonZero(diff);
-                    // on a tie keep the current shift, so that equal images give no shift
                     if(err < min_err || (err == min_err && i == 0 && j == 0)) {
                         new_shift = test_shift;
                         min_err = err;
