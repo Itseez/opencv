@@ -129,6 +129,13 @@ public:
     reaches it only through copy(). Memory the CPU addresses, such as an integrated GPU's, is
     used in place by UMat::getMat(). */
     virtual void* hostAddress(int device, void* handle);
+    /** @brief Memory for data only kernels use, such as an operation's temporaries: UMat::createOn()
+    with USAGE_ALLOCATE_DEVICE_MEMORY. The CPU reaches it only through copy(), so a device whose
+    memory the CPU addresses may give memory that costs less to allocate. NULL when the device is
+    out of memory; the default is allocate(). */
+    virtual void* allocateDeviceOnly(int device, size_t size);
+    //! frees memory from allocateDeviceOnly(), as deallocate() does; the default is deallocate()
+    virtual void deallocateDeviceOnly(int device, void* handle);
 
     /** @brief Queues the copy of @p rows rows of @p widthBytes bytes on @p stream, after the
     work queued there before. A copy between host and device memory has finished when this
