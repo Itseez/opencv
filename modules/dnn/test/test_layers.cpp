@@ -1510,7 +1510,7 @@ INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_RotaryEmbedding_BadPosition, testing::C
     testing::Bool(), rotaryEmbeddingBackendsAndTargets()));
 
 // The first parameter picks the start position: below zero, one past the last that fits the cache,
-// or the largest int64, which only the CUDA path is checked with
+// or the largest int64
 typedef testing::TestWithParam<tuple<int, tuple<Backend, Target> > > Layer_Test_RotaryEmbedding_BadStart;
 TEST_P(Layer_Test_RotaryEmbedding_BadStart, OutOfRange)
 {
@@ -1518,8 +1518,6 @@ TEST_P(Layer_Test_RotaryEmbedding_BadStart, OutOfRange)
     const Backend backend = get<0>(get<1>(GetParam()));
     const Target target = get<1>(get<1>(GetParam()));
     requireRotaryEmbeddingSupport(backend, target);
-    if (startCase == 2 && backend != DNN_BACKEND_CUDA)
-        throw SkipTestException("Only the CUDA path is checked with the largest int64 start position");
 
     const int B = 2, S = 3, C = 32, M = 16, rdimHalf = 2;
     const int64_t badStarts[] = {int64_t(-1), int64_t(M - S + 1), std::numeric_limits<int64_t>::max()};

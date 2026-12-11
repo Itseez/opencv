@@ -73,8 +73,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
                         if (!IS_4D)
                             seq_idx = div_seq_len.mod(cache_bt);
                         const std::int64_t start = pos_ids[0];
-                        oob = (start < 0 || seq_idx >= seq_len_max ||
-                               start >= static_cast<std::int64_t>(seq_len_max - seq_idx));
+                        oob = (start < 0 || start >= static_cast<std::int64_t>(seq_len_max - seq_idx));
                         pos = oob ? 0 : (start + seq_idx);
                     } else {
                         pos = pos_ids[cache_bt];
