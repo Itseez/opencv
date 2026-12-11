@@ -3506,6 +3506,39 @@ TEST_P(Layer_Test_Resize, nearest_int64_keeps_precision)
         EXPECT_EQ(vals[i / 2], outData[i]) << "i=" << i;
 }
 
+// Same for CV_64F: through CV_32F, 0.1 lost its low bits and 1e300 became inf.
+TEST_P(Layer_Test_Resize, nearest_float64_keeps_precision)
+{
+    int backendId = get<0>(GetParam());
+    int targetId = get<1>(GetParam());
+    if (backendId != DNN_BACKEND_OPENCV)
+        throw SkipTestException("Resize2 layer is implemented for the OpenCV backend only");
+
+    const double vals[] = {0.1, 1e300};
+    Mat inp(std::vector<int>{1, 1, 1, 2}, CV_64F);
+    inp.ptr<double>()[0] = vals[0];
+    inp.ptr<double>()[1] = vals[1];
+
+    LayerParams lp;
+    lp.type = "Resize2";
+    lp.name = "testLayer";
+    lp.set("zoom_factor_y", 1);
+    lp.set("zoom_factor_x", 2);
+    lp.set("interpolation", "nearest");
+
+    Net net;
+    net.addLayerToPrev(lp.name, lp.type, lp);
+    net.setInput(inp);
+    net.setPreferableBackend(backendId);
+    net.setPreferableTarget(targetId);
+    Mat out = net.forward();
+
+    ASSERT_EQ(CV_64F, out.depth());
+    ASSERT_EQ(4, (int)out.total());
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(vals[i / 2], out.ptr<double>()[i]) << "i=" << i;
+}
+
 // tf_crop_and_resize with a box that reaches the input edge maps the last
 // output pixel exactly onto the last input pixel, which is inside the input.
 // Bilinear used to treat it as out of bounds and write extrapolation_value.
@@ -3547,6 +3580,109 @@ TEST_P(Layer_Test_Resize, tf_crop_and_resize_bilinear_edge)
 }
 
 INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Resize, dnnBackendsAndTargets());
+
+// NCHW <-> the blocked [N, C/C0, H, W, C0] layout; padding lanes are zero.
+static Mat resize2ToBlock(const Mat& nchw, int C0)
+{
+    const int N = nchw.size[0], C = nchw.size[1], H = nchw.size[2], W = nchw.size[3];
+    Mat blk(MatShape({N, (C + C0 - 1) / C0, H, W, C0}, DATA_LAYOUT_BLOCK, C), nchw.type(), Scalar::all(0));
+    for (int n = 0; n < N; n++)
+        for (int c = 0; c < C; c++)
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    const int idx[] = {n, c, y, x}, bidx[] = {n, c / C0, y, x, c % C0};
+                    memcpy(blk.ptr(bidx), nchw.ptr(idx), nchw.elemSize());
+                }
+    return blk;
+}
+
+static Mat resize2FromBlock(const Mat& blk, int C)
+{
+    const int N = blk.size[0], H = blk.size[2], W = blk.size[3], C0 = blk.size[4];
+    Mat nchw(std::vector<int>{N, C, H, W}, blk.type());
+    for (int n = 0; n < N; n++)
+        for (int c = 0; c < C; c++)
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    const int idx[] = {n, c, y, x}, bidx[] = {n, c / C0, y, x, c % C0};
+                    memcpy(nchw.ptr(idx), blk.ptr(bidx), blk.elemSize());
+                }
+    return nchw;
+}
+
+static Mat runResize2(const Mat& inp, const std::string& interp, const std::string& coord, Size dsize)
+{
+    LayerParams lp;
+    lp.type = "Resize2";
+    lp.name = "testLayer";
+    lp.set("interpolation", interp);
+    lp.set("coordinate_transformation_mode", coord);
+    lp.set("height", dsize.height);
+    lp.set("width", dsize.width);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    std::vector<Mat> inputs(1, inp), outputs(1), internals;
+    layer->forward(inputs, outputs, internals);
+    return outputs[0];
+}
+
+// A blocked input must give, lane by lane, what the NCHW input gives.
+typedef testing::TestWithParam<tuple<std::string, std::string> > Layer_Test_Resize2_Block;
+TEST_P(Layer_Test_Resize2_Block, matches_nchw)
+{
+    const std::string interp = get<0>(GetParam()), coord = get<1>(GetParam());
+    const int C = 13, C0 = 8;
+    Mat inp(std::vector<int>{2, C, 7, 9}, CV_32F);
+    randu(inp, -1.f, 1.f);
+    for (Size dsize : {Size(20, 15), Size(5, 4)})
+    {
+        const Mat ref = runResize2(inp, interp, coord, dsize);
+        const Mat out = runResize2(resize2ToBlock(inp, C0), interp, coord, dsize);
+        ASSERT_EQ(DATA_LAYOUT_BLOCK, out.shape().layout);
+        normAssert(ref, resize2FromBlock(out, C), cv::format("dsize=%dx%d", dsize.width, dsize.height).c_str(),
+                   1e-6, 1e-5);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Resize2_Block, testing::Values(
+    make_tuple(std::string("nearest"), std::string("asymmetric")),
+    make_tuple(std::string("nearest"), std::string("half_pixel")),
+    make_tuple(std::string("nearest"), std::string("align_corners")),
+    make_tuple(std::string("bilinear"), std::string("half_pixel")),
+    make_tuple(std::string("bilinear"), std::string("pytorch_half_pixel")),
+    make_tuple(std::string("bilinear"), std::string("align_corners")),
+    make_tuple(std::string("bilinear"), std::string("asymmetric")),
+    make_tuple(std::string("cubic"), std::string("half_pixel"))
+));
+
+// Nearest only moves elements, so every depth must give exactly the CV_32F result.
+typedef testing::TestWithParam<tuple<perf::MatType, bool> > Layer_Test_Resize2_NearestDepth;
+TEST_P(Layer_Test_Resize2_NearestDepth, matches_float)
+{
+    const int type = get<0>(GetParam());
+    const bool block = get<1>(GetParam());
+    const int C = 13, C0 = 8;
+    Mat inpF(std::vector<int>{2, C, 7, 9}, CV_32S), inp;
+    randu(inpF, type == CV_8U ? 0 : -100, 100);
+    inpF.convertTo(inpF, CV_32F);
+    inpF.convertTo(inp, type);
+    for (Size dsize : {Size(20, 15), Size(5, 4)})
+    {
+        const Mat ref = runResize2(inpF, "nearest", "asymmetric", dsize);
+        Mat out = runResize2(block ? resize2ToBlock(inp, C0) : inp, "nearest", "asymmetric", dsize);
+        ASSERT_EQ(type, out.depth());
+        if (block)
+            out = resize2FromBlock(out, C);
+        out.convertTo(out, CV_32F);
+        EXPECT_EQ(0, cvtest::norm(ref, out, NORM_INF)) << cv::format("dsize=%dx%d", dsize.width, dsize.height);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Layer_Test_Resize2_NearestDepth, testing::Combine(
+    testing::Values(perf::MatType(CV_8S), CV_8U, CV_16F, CV_32S, CV_64S, CV_64F),
+    testing::Bool()
+));
 
 struct Layer_Test_Slice : public testing::TestWithParam<tuple<Backend, Target> >
 {

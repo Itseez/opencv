@@ -1124,6 +1124,53 @@ public:
             scaleWidth = float(inpShape[3]) / outWidth;
     }
 
+    /** @brief Whether cv::resize computes exactly what this layer is asked for on inp: nearest for
+    every depth, since it only moves elements, and linear or cubic for CV_32F, in NCHW or in the
+    blocked layout. tf_crop_and_resize and antialias stay with the layer's own kernels.
+    */
+    bool resizableByImgproc(const Mat& inp) const
+    {
+        const bool nearest = interpolation == "nearest";
+        if (inp.empty() || cropAndResize || (antialias && !nearest) || (!nearest && inp.depth() != CV_32F))
+            return false;
+        if (alignCorners && coordTransModeE != ResizeCoord::ASYMMETRIC &&
+            coordTransModeE != ResizeCoord::ALIGN_CORNERS)
+            return false;
+        if (inp.shape().layout == DATA_LAYOUT_BLOCK)
+            return inp.dims == 5 && inp.size[4] <= CV_CN_MAX;
+        return inp.dims == 4;
+    }
+
+    /** @brief Resizes every HxW plane of inp with cv::resize, which shares one set of tables over
+    the N*C planes. A blocked [N, C1, H, W, C0] tensor is viewed as [N, C1, H, W] with C0 channels.
+    */
+    void resizeByImgproc(const Mat& inp, Mat& out, float onnxScaleH, float onnxScaleW) const
+    {
+        Mat src = inp, dst = out;
+        if (inp.shape().layout == DATA_LAYOUT_BLOCK)
+        {
+            const int type = CV_MAKETYPE(inp.depth(), inp.size[4]);
+            src = Mat(4, inp.size.p, type, inp.data, inp.step.p);
+            dst = Mat(4, out.size.p, type, out.data, out.step.p);
+        }
+
+        ResizeParams params;
+        params.interpolation = (interpolation == "nearest") ? INTER_NEAREST
+                              : (interpolation == "cubic") ? INTER_CUBIC : INTER_LINEAR;
+        params.coordMode = alignCorners ? ResizeCoord::ALIGN_CORNERS : coordTransModeE;
+        params.nearestMode = nearestModeE;
+        params.excludeOutside = excludeOutside;
+        params.cubicCoeffA = cubicCoeffA;
+
+        // The true scale, not out/in: ONNX steps by 1/scale. align_corners ignores it and
+        // uses (in-1)/(out-1), as the layer's own kernels do.
+        params.dsize = Size(dst.size[3], dst.size[2]);
+        params.fx = onnxScaleW > 0.f ? onnxScaleW : (double)dst.size[3] / src.size[3];
+        params.fy = onnxScaleH > 0.f ? onnxScaleH : (double)dst.size[2] / src.size[2];
+        resize(src, dst, params);
+        CV_Assert(dst.data == out.data);
+    }
+
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr,
                  OutputArrayOfArrays internals_arr) CV_OVERRIDE
     {
@@ -1279,10 +1326,10 @@ public:
         }
 
         Mat inp, out;
-        // Nearest only copies values, so CV_64S can stay int64 instead of going through float.
-        const bool nearestInt64 = depth == CV_64S && interpolation == "nearest";
+        // Nearest only copies values: cv::resize keeps every depth, the layer's kernels keep CV_64S.
+        const bool nearestAsIs = interpolation == "nearest" && (depth == CV_64S || resizableByImgproc(inp_));
         if (depth != CV_32F && depth != CV_8S && depth != CV_8U && depth != CV_16F && depth != CV_16BF &&
-            depth != CV_32S && !nearestInt64) {
+            depth != CV_32S && !nearestAsIs) {
             inp_.convertTo(inp, CV_32F);
             out.fit(outShape, CV_32F);
             depth = CV_32F;
@@ -1291,7 +1338,11 @@ public:
             out = out_;
         }
 
-        if (antialias && inp.dims == 4 &&
+        if (resizableByImgproc(inp))
+        {
+            resizeByImgproc(inp, out, onnxScaleH, onnxScaleW);
+        }
+        else if (antialias && inp.dims == 4 &&
             (interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic"))
         {
             const bool cubic = (interpolation == "cubic");
@@ -1306,29 +1357,6 @@ public:
             case CV_32F: resizeAntialias<float>(inp, out, xsH, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize); break;
             default: CV_Error(Error::StsUnsupportedFormat, "Unsupported depth");
             }
-        }
-        else if ((interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear" || interpolation == "cubic") &&
-                 inp.dims == 4 && inp.shape().layout != DATA_LAYOUT_BLOCK &&
-                 !cropAndResize &&
-                 (!alignCorners || coordTransModeE == ResizeCoord::ASYMMETRIC ||
-                  coordTransModeE == ResizeCoord::ALIGN_CORNERS) &&
-                 (depth == CV_32F || (depth == CV_8U && interpolation == "nearest")))
-        {
-            // cv::resize treats inp's N,C dims as a batch; other kernels handle remaining cases.
-            ResizeParams params;
-            params.interpolation = (interpolation == "nearest") ? INTER_NEAREST
-                                  : (interpolation == "cubic") ? INTER_CUBIC : INTER_LINEAR;
-            params.coordMode = alignCorners ? ResizeCoord::ALIGN_CORNERS : coordTransModeE;
-            params.nearestMode = nearestModeE;
-            params.excludeOutside = excludeOutside;
-            params.cubicCoeffA = cubicCoeffA;
-
-            // The true scale, not out/in: ONNX steps by 1/scale. align_corners ignores it and
-            // uses (in-1)/(out-1), as the layer's own kernels do.
-            params.dsize = Size(out.size[3], out.size[2]);
-            params.fx = onnxScaleW > 0.f ? onnxScaleW : (double)out.size[3] / inp.size[3];
-            params.fy = onnxScaleH > 0.f ? onnxScaleH : (double)out.size[2] / inp.size[2];
-            resize(inp, out, params);
         }
         else if(interpolation=="nearest"){
             switch(depth){
