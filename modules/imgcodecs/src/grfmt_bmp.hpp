@@ -74,8 +74,9 @@ public:
 protected:
 
     void  initMask();
-    void  maskBGRA(uchar* des, const uchar* src, int num, bool alpha_required);
-    void  maskBGRAtoGray(uchar* des, const uchar* src, int num);
+    void  parseBitfieldMasks(int count);
+    void  maskBGRA(uchar* des, const uchar* src, int num, bool alpha_required, int bytes_per_pixel = 4);
+    void  maskBGRAtoGray(uchar* des, const uchar* src, int num, int bytes_per_pixel = 4);
 
     enum Origin
     {

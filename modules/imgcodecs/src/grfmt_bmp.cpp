@@ -111,27 +111,28 @@ bool  BmpDecoder::readHeader()
             m_strm.skip(12);
             int clrused = m_strm.getDWord();
 
-            if( m_bpp == 32 && m_rle_code == BMP_BITFIELDS && size >= 56 )
+            if( (m_bpp == 16 || m_bpp == 32) && m_rle_code == BMP_BITFIELDS )
             {
-                m_strm.skip(4); //important colors
-                //0 is Red channel bit mask, 1 is Green channel bit mask, 2 is Blue channel bit mask, 3 is Alpha channel bit mask
-                for( int index_rgba = 0; index_rgba < 4; ++index_rgba )
+                if( size == 40 )
                 {
-                    uint mask = m_strm.getDWord();
-                    m_rgba_mask[index_rgba] = mask;
-                    if(mask != 0)
-                    {
-                        int bit_count = 0;
-                        while(!(mask & 1))
-                        {
-                            mask >>= 1;
-                            ++bit_count;
-                        }
-                        m_rgba_bit_offset[index_rgba] = bit_count;
-                        m_rgba_scale_factor[index_rgba] = 255.0f / mask;
-                    }
+                    m_strm.skip(4); // important colors
+                    parseBitfieldMasks(3);
                 }
-                m_strm.skip( size - 56 );
+                else if( size == 52 )
+                {
+                    m_strm.skip(4); // important colors
+                    parseBitfieldMasks(3);
+                }
+                else if( size >= 56 )
+                {
+                    m_strm.skip(4); // important colors
+                    parseBitfieldMasks(4);
+                    m_strm.skip( size - 56 );
+                }
+                else
+                {
+                    m_strm.skip( size - 36 );
+                }
             }
             else
                 m_strm.skip( size - 36 );
@@ -155,21 +156,15 @@ bool  BmpDecoder::readHeader()
                 }
                 else if( m_bpp == 16 && m_rle_code == BMP_BITFIELDS )
                 {
-                    int redmask = m_strm.getDWord();
-                    int greenmask = m_strm.getDWord();
-                    int bluemask = m_strm.getDWord();
-
-                    if( bluemask == 0x1f && greenmask == 0x3e0 && redmask == 0x7c00 )
-                        m_bpp = 15;
-                    else if( bluemask == 0x1f && greenmask == 0x7e0 && redmask == 0xf800 )
-                        ;
-                    else
+                    if( size != 40 && size != 52 && size < 56 )
+                        result = false;
+                    else if( m_rgba_mask[0] == 0 && m_rgba_mask[1] == 0 && m_rgba_mask[2] == 0 && m_rgba_mask[3] == 0 )
                         result = false;
                 }
                 else if (m_bpp == 32 && m_rle_code == BMP_BITFIELDS)
                 {
-                    // 32bit BMP not require to check something - we can simply allow it to use
-                    ;
+                    if( size != 40 && size != 52 && size < 56 )
+                        result = false;
                 }
                 else if( m_bpp == 16 && m_rle_code == BMP_RGB )
                     m_bpp = 15;
@@ -206,8 +201,10 @@ bool  BmpDecoder::readHeader()
     {
         throw;
     }
-    // in 32 bit case alpha channel is used - so require CV_8UC4 type
-    m_type = iscolor ? ((m_bpp == 32 && m_rle_code != BMP_RGB) ? CV_8UC4 : CV_8UC3 ) : CV_8UC1;
+    // in 32 bit case (or 16 bit bitfields with explicit alpha mask) alpha channel is used - so require CV_8UC4 type
+    const bool has_alpha_channel = (m_bpp == 32 && m_rle_code != BMP_RGB) ||
+                                     (m_bpp == 16 && m_rle_code == BMP_BITFIELDS && m_rgba_mask[3] != 0);
+    m_type = iscolor ? (has_alpha_channel ? CV_8UC4 : CV_8UC3) : CV_8UC1;
     m_origin = m_height > 0 ? ORIGIN_BL : ORIGIN_TL;
     if ( m_height == std::numeric_limits<int>::min() ) {
         // abs(std::numeric_limits<int>::min()) is undefined behavior.
@@ -489,13 +486,27 @@ decode_rle8_bad: ;
             break;
         /************************* 16 BPP ************************/
         case 16:
-            for( y = 0; y < m_height; y++, data += step )
             {
-                m_strm.getBytes( src, src_pitch );
-                if( !color )
-                    icvCvt_BGR5652Gray_8u_C2C1R( src, 0, data, 0, Size(m_width,1) );
-                else
-                    icvCvt_BGR5652BGR_8u_C2C3R( src, 0, data, 0, Size(m_width,1) );
+                const bool use_bitfields = (m_rle_code == BMP_BITFIELDS);
+                for( y = 0; y < m_height; y++, data += step )
+                {
+                    m_strm.getBytes( src, src_pitch );
+                    if( !color )
+                    {
+                        if( use_bitfields )
+                            maskBGRAtoGray(data, src, m_width, 2);
+                        else
+                            icvCvt_BGR5652Gray_8u_C2C1R( src, 0, data, 0, Size(m_width,1) );
+                    }
+                    else if( use_bitfields )
+                    {
+                        maskBGRA(data, src, m_width, img.channels() == 4, 2);
+                    }
+                    else
+                    {
+                        icvCvt_BGR5652BGR_8u_C2C3R( src, 0, data, 0, Size(m_width,1) );
+                    }
+                }
             }
             result = true;
             break;
@@ -514,7 +525,8 @@ decode_rle8_bad: ;
         /************************* 32 BPP ************************/
         case 32:
             {
-                bool has_bit_mask = (m_rgba_bit_offset[0] >= 0) && (m_rgba_bit_offset[1] >= 0) && (m_rgba_bit_offset[2] >= 0);
+                bool has_bit_mask = (m_rle_code == BMP_BITFIELDS) &&
+                                    ((m_rgba_mask[0] | m_rgba_mask[1] | m_rgba_mask[2]) != 0);
                 for( y = 0; y < m_height; y++, data += step )
                 {
                     m_strm.getBytes( src, src_pitch );
@@ -522,21 +534,21 @@ decode_rle8_bad: ;
                     if( !color )
                     {
                         if ( has_bit_mask )
-                            maskBGRAtoGray(data, src, m_width);
+                            maskBGRAtoGray(data, src, m_width, 4);
                         else
                             icvCvt_BGRA2Gray_8u_C4C1R( src, 0, data, 0, Size(m_width,1) );
                     }
                     else if( img.channels() == 3 )
                     {
                         if ( has_bit_mask )
-                            maskBGRA(data, src, m_width, false);
+                            maskBGRA(data, src, m_width, false, 4);
                         else
                             icvCvt_BGRA2BGR_8u_C4C3R(src, 0, data, 0, Size(m_width, 1));
                     }
                     else if ( img.channels() == 4 )
                     {
                         if ( has_bit_mask )
-                            maskBGRA(data, src, m_width, true);
+                            maskBGRA(data, src, m_width, true, 4);
                         else
                             memcpy(data, src, m_width * 4);
                     }
@@ -570,33 +582,69 @@ void  BmpDecoder::initMask()
     }
 }
 
-void  BmpDecoder::maskBGRA(uchar* des, const uchar* src, int num, bool alpha_required)
+void  BmpDecoder::parseBitfieldMasks(int count)
+{
+    // 0 is Red, 1 is Green, 2 is Blue, 3 is Alpha
+    for (int index_rgba = 0; index_rgba < count; ++index_rgba)
+    {
+        uint mask = m_strm.getDWord();
+        m_rgba_mask[index_rgba] = mask;
+        if (mask != 0)
+        {
+            int bit_count = 0;
+            while (!(mask & 1u))
+            {
+                mask >>= 1;
+                ++bit_count;
+            }
+            m_rgba_bit_offset[index_rgba] = bit_count;
+            m_rgba_scale_factor[index_rgba] = 255.0f / (float)mask;
+        }
+    }
+}
+
+static inline uint readLittleEndianPixel(const uchar* src, int bytes_per_pixel)
+{
+    uint val = (uint)src[0] | ((uint)src[1] << 8);
+    if (bytes_per_pixel == 4)
+        val |= ((uint)src[2] << 16) | ((uint)src[3] << 24);
+    return val;
+}
+
+static inline uchar extractBitfieldChannel(uint data, uint mask, int bit_offset, float scale_factor)
+{
+    if (mask == 0 || bit_offset < 0)
+        return 0;
+    return saturate_cast<uchar>(((mask & data) >> bit_offset) * scale_factor);
+}
+
+void  BmpDecoder::maskBGRA(uchar* des, const uchar* src, int num, bool alpha_required, int bytes_per_pixel)
 {
     int dest_stride = alpha_required ? 4 : 3;
-    for( int i = 0; i < num; i++, des += dest_stride, src += 4 )
+    for( int i = 0; i < num; i++, des += dest_stride, src += bytes_per_pixel )
     {
-        uint data = *((uint*)src);
-        des[0] = (uchar)(((m_rgba_mask[2] & data) >> m_rgba_bit_offset[2]) * m_rgba_scale_factor[2]);
-        des[1] = (uchar)(((m_rgba_mask[1] & data) >> m_rgba_bit_offset[1]) * m_rgba_scale_factor[1]);
-        des[2] = (uchar)(((m_rgba_mask[0] & data) >> m_rgba_bit_offset[0]) * m_rgba_scale_factor[0]);
+        uint data = readLittleEndianPixel(src, bytes_per_pixel);
+        des[0] = extractBitfieldChannel(data, m_rgba_mask[2], m_rgba_bit_offset[2], m_rgba_scale_factor[2]);
+        des[1] = extractBitfieldChannel(data, m_rgba_mask[1], m_rgba_bit_offset[1], m_rgba_scale_factor[1]);
+        des[2] = extractBitfieldChannel(data, m_rgba_mask[0], m_rgba_bit_offset[0], m_rgba_scale_factor[0]);
         if (alpha_required)
         {
-            if (m_rgba_bit_offset[3] >= 0)
-                des[3] = (uchar)(((m_rgba_mask[3] & data) >> m_rgba_bit_offset[3]) * m_rgba_scale_factor[3]);
+            if (m_rgba_mask[3] != 0 && m_rgba_bit_offset[3] >= 0)
+                des[3] = extractBitfieldChannel(data, m_rgba_mask[3], m_rgba_bit_offset[3], m_rgba_scale_factor[3]);
             else
                 des[3] = 255;
         }
     }
 }
 
-void  BmpDecoder::maskBGRAtoGray(uchar* des, const uchar* src, int num)
+void  BmpDecoder::maskBGRAtoGray(uchar* des, const uchar* src, int num, int bytes_per_pixel)
 {
-    for( int i = 0; i < num; i++, des++, src += 4 )
+    for( int i = 0; i < num; i++, des++, src += bytes_per_pixel )
     {
-        uint data = *((uint*)src);
-        int red = (uchar)(((m_rgba_mask[0] & data) >> m_rgba_bit_offset[0]) * m_rgba_scale_factor[0]);
-        int green = (uchar)(((m_rgba_mask[1] & data) >> m_rgba_bit_offset[1]) * m_rgba_scale_factor[1]);
-        int blue = (uchar)(((m_rgba_mask[2] & data) >> m_rgba_bit_offset[2]) * m_rgba_scale_factor[2]);
+        uint data = readLittleEndianPixel(src, bytes_per_pixel);
+        int red   = extractBitfieldChannel(data, m_rgba_mask[0], m_rgba_bit_offset[0], m_rgba_scale_factor[0]);
+        int green = extractBitfieldChannel(data, m_rgba_mask[1], m_rgba_bit_offset[1], m_rgba_scale_factor[1]);
+        int blue  = extractBitfieldChannel(data, m_rgba_mask[2], m_rgba_bit_offset[2], m_rgba_scale_factor[2]);
 
         *des = (uchar)(0.299f * red + 0.587f * green + 0.114f * blue);
     }
