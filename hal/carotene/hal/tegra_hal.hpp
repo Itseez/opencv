@@ -1432,6 +1432,27 @@ inline int TEGRA_MORPHFREE(cvhalFilter2D *context)
 
 
 
+class TegraRowRange_Invoker : public cv::ParallelLoopBody
+{
+public:
+    TegraRowRange_Invoker(const CAROTENE_NS::RowRangeBody &body_) : cv::ParallelLoopBody(), body(body_) {}
+    void operator()(const cv::Range& range) const CV_OVERRIDE
+    {
+        body.run(range.start, range.end);
+    }
+private:
+    const CAROTENE_NS::RowRangeBody &body;
+    const TegraRowRange_Invoker& operator= (const TegraRowRange_Invoker&);
+};
+
+inline void tegraParallelRows(const CAROTENE_NS::Size2D &size, const CAROTENE_NS::RowRangeBody &body)
+{
+    // small images stay in one thread: waking the workers would cost more than it saves
+    const size_t samples = size.total();
+    cv::parallel_for_(cv::Range(0, static_cast<int>(size.height)), TegraRowRange_Invoker(body),
+                      samples < (3 << 15) ? 1. : samples / static_cast<double>(1<<15));
+}
+
 #define TEGRA_RESIZE(src_type, src_data, src_step, src_width, src_height, dst_data, dst_step, dst_width, dst_height, inv_scale_x, inv_scale_y, interpolation) \
 ( \
     interpolation == CV_HAL_INTER_LINEAR ? \
@@ -1441,7 +1462,8 @@ inline int TEGRA_MORPHFREE(cvhalFilter2D *context)
         (dst_width + 0.5)/inv_scale_x + 0.5 >= src_width && (dst_height + 0.5)/inv_scale_y + 0.5 >= src_height && \
         std::abs(dst_width / inv_scale_x - src_width) < 0.1 && std::abs(dst_height / inv_scale_y - src_height) < 0.1 ? \
             CAROTENE_NS::resizeLinearOpenCV(CAROTENE_NS::Size2D(src_width, src_height), CAROTENE_NS::Size2D(dst_width, dst_height), \
-                                            src_data, src_step, dst_data, dst_step, (float)(1.0/inv_scale_x), (float)(1.0/inv_scale_y), ((src_type >> CV_CN_SHIFT) + 1)), \
+                                            src_data, src_step, dst_data, dst_step, 1.0/inv_scale_x, 1.0/inv_scale_y, ((src_type >> CV_CN_SHIFT) + 1), \
+                                            tegraParallelRows), \
             CV_HAL_ERROR_OK : CV_HAL_ERROR_NOT_IMPLEMENTED : \
     interpolation == CV_HAL_INTER_AREA ? \
         CV_MAT_DEPTH(src_type) == CV_8U && CAROTENE_NS::isResizeAreaSupported((float)(1.0/inv_scale_x), (float)(1.0/inv_scale_y), ((src_type >> CV_CN_SHIFT) + 1)) && \

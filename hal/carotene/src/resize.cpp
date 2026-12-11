@@ -41,6 +41,7 @@
 #include "vtransform.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <algorithm>
 
@@ -107,7 +108,7 @@ bool isResizeLinearOpenCVSupported(const Size2D &ssize, const Size2D &dsize, u32
                                                                        // is performed with u32
 #endif
             && dsize.width >= 2 && dsize.height >= 8
-            && (2*dsize.width != ssize.width || 2*dsize.height != ssize.height)) // 2x downscaling is performed as area in OpenCV which differs from this implementation
+            && (2*dsize.width != ssize.width || 2*dsize.height != ssize.height)) // OpenCV performs 2x downscaling as area
             return isSupportedConfiguration();
         return false;
     default:
@@ -1137,741 +1138,262 @@ uint8x8_t resizeLinearStep(uint8x16_t vr1, uint8x16_t vr2,
 
 namespace {
 
-void resize_bilinear_rows(const Size2D &ssize, const Size2D &dsize,
-                        const u8 * srcBase, ptrdiff_t srcStride,
-                        u8 * dstBase, ptrdiff_t dstStride,
-                        f32 hr, const u8** gcols, u8* gcweight, u8* buf)
+// The 8-bit INTER_LINEAR arithmetic of cv::resize: 11-bit weights, a horizontal pass whose result
+// is shifted right by 4 to fit s16 rows, then a vertical pass over two such rows.
+const f32 RESIZE_COEF_SCALE = 2048.f;
+
+// The horizontal pass is (pixel0 * (2048 - alpha1) + pixel1 * alpha1) >> 4. It takes the pixels already
+// shifted left by 7 and the weight as -16 * alpha1, which fits s16 and makes vqdmulh exact.
+inline int16x8_t resizeLinearMix(uint16x8_t pixel0, uint16x8_t pixel1, int16x8_t weight)
 {
-    f32 scale_y_offset = 0.5f * hr - 0.5f;
+    int16x8_t v_diff = vreinterpretq_s16_u16(vsubq_u16(pixel0, pixel1));
+    return vaddq_s16(vreinterpretq_s16_u16(pixel0), vqdmulhq_s16(v_diff, weight));
+}
 
-    size_t dst_h8 = dsize.height & ~7;
-    size_t dst_w8 = dsize.width & ~7;
-    size_t src_w8 = ssize.width & ~7;
+template <int channels>
+void resizeLinearHRow(const u8 * src, s16 * dst, const s32 * ofs, const s16 * weight, size_t dwidth);
 
-    size_t r = 0;
-    for (; r < dst_h8; r += 8)
+// one channel: 8 outputs from their first and second pixels
+inline void resizeLinearStore(uint8x8_t pixel0, uint8x8_t pixel1, const s16 * weight, s16 * dst)
+{
+    vst1q_s16(dst, resizeLinearMix(vshll_n_u8(pixel0, 7), vshll_n_u8(pixel1, 7), vld1q_s16(weight)));
+}
+
+inline u64 loadPairs(const u8 * src, const s32 * ofs)
+{
+    u16 pair[4];
+    for (int k = 0; k < 4; ++k)
+        memcpy(&pair[k], src + ofs[k], 2);
+    return (u64)pair[0] | ((u64)pair[1] << 16) | ((u64)pair[2] << 32) | ((u64)pair[3] << 48);
+}
+
+template <>
+void resizeLinearHRow<1>(const u8 * src, s16 * dst, const s32 * ofs, const s16 * weight, size_t dwidth)
+{
+    for (size_t i = 0; i < dwidth; i += 8)
     {
-resize8u_xystretch:
-        const u8* rows[16];
-        u8 rweight[8];
+        size_t x = std::min(i, dwidth - 8);
 
-        for (u32 i = 0; i < 8; ++i)
-        {
-            f32 w = (i + r) * hr + scale_y_offset;
-            ptrdiff_t src_row = floorf(w);
-            ptrdiff_t src_row2 = src_row + 1;
-
-            rweight[i] = (u8)((src_row2-w) * 128);
-
-            if (src_row < 0)
-                src_row = 0;
-            if (src_row2 >= (ptrdiff_t)ssize.height)
-                src_row2 = ssize.height-1;
-
-            rows[2 * i] = srcBase + src_row * srcStride;
-            rows[2 * i + 1] = srcBase + src_row2 * srcStride;
-        }
-
-        uint8x8_t vr0w = vdup_n_u8(rweight[0]);
-        uint8x8_t vr1w = vdup_n_u8(rweight[1]);
-        uint8x8_t vr2w = vdup_n_u8(rweight[2]);
-        uint8x8_t vr3w = vdup_n_u8(rweight[3]);
-        uint8x8_t vr4w = vdup_n_u8(rweight[4]);
-        uint8x8_t vr5w = vdup_n_u8(rweight[5]);
-        uint8x8_t vr6w = vdup_n_u8(rweight[6]);
-        uint8x8_t vr7w = vdup_n_u8(rweight[7]);
-
-        uint8x8_t vr0w2 = vdup_n_u8(128 - rweight[0]);
-        uint8x8_t vr1w2 = vdup_n_u8(128 - rweight[1]);
-        uint8x8_t vr2w2 = vdup_n_u8(128 - rweight[2]);
-        uint8x8_t vr3w2 = vdup_n_u8(128 - rweight[3]);
-        uint8x8_t vr4w2 = vdup_n_u8(128 - rweight[4]);
-        uint8x8_t vr5w2 = vdup_n_u8(128 - rweight[5]);
-        uint8x8_t vr6w2 = vdup_n_u8(128 - rweight[6]);
-        uint8x8_t vr7w2 = vdup_n_u8(128 - rweight[7]);
-
-        size_t col = 0;
-        for(; col < src_w8; col += 8)
-        {
-            internal::prefetch(rows[3] + col);
-            internal::prefetch(rows[7] + col);
-            internal::prefetch(rows[11] + col);
-            internal::prefetch(rows[15] + col);
-resize8u_ystretch:
-            uint8x8_t vsrc0l1 = vld1_u8(rows[0] + col);
-            uint8x8_t vsrc0l2 = vld1_u8(rows[1] + col);
-            uint8x8_t vsrc1l1 = vld1_u8(rows[2] + col);
-            uint8x8_t vsrc1l2 = vld1_u8(rows[3] + col);
-
-            // (l1 * w + l2 * (128 - w) + 64) / 128
-            uint16x8_t vdst0l = vmull_u8(vsrc0l1, vr0w);
-            uint16x8_t vdst1l = vmull_u8(vsrc1l1, vr1w);
-
-            uint8x8_t vsrc2l1 = vld1_u8(rows[4] + col);
-            uint8x8_t vsrc2l2 = vld1_u8(rows[5] + col);
-            uint8x8_t vsrc3l1 = vld1_u8(rows[6] + col);
-            uint8x8_t vsrc3l2 = vld1_u8(rows[7] + col);
-
-            vdst0l = vmlal_u8(vdst0l, vsrc0l2, vr0w2);
-            vdst1l = vmlal_u8(vdst1l, vsrc1l2, vr1w2);
-            uint16x8_t vdst2l = vmull_u8(vsrc2l1, vr2w);
-            uint16x8_t vdst3l = vmull_u8(vsrc3l1, vr3w);
-
-            uint8x8_t vsrc4l1 = vld1_u8(rows[8] + col);
-            uint8x8_t vsrc4l2 = vld1_u8(rows[9] + col);
-            uint8x8_t vsrc5l1 = vld1_u8(rows[10] + col);
-            uint8x8_t vsrc5l2 = vld1_u8(rows[11] + col);
-
-            vdst2l = vmlal_u8(vdst2l, vsrc2l2, vr2w2);
-            vdst3l = vmlal_u8(vdst3l, vsrc3l2, vr3w2);
-            uint16x8_t vdst4l = vmull_u8(vsrc4l1, vr4w);
-            uint16x8_t vdst5l = vmull_u8(vsrc5l1, vr5w);
-
-            uint8x8_t vsrc6l1 = vld1_u8(rows[12] + col);
-            uint8x8_t vsrc6l2 = vld1_u8(rows[13] + col);
-            uint8x8_t vsrc7l1 = vld1_u8(rows[14] + col);
-            uint8x8_t vsrc7l2 = vld1_u8(rows[15] + col);
-
-            uint8x8_t vdst0 = vrshrn_n_u16(vdst0l, 7);
-            uint8x8_t vdst1 = vrshrn_n_u16(vdst1l, 7);
-            vdst4l = vmlal_u8(vdst4l, vsrc4l2, vr4w2);
-            vdst5l = vmlal_u8(vdst5l, vsrc5l2, vr5w2);
-            uint16x8_t vdst6l = vmull_u8(vsrc6l1, vr6w);
-            uint16x8_t vdst7l = vmull_u8(vsrc7l1, vr7w);
-
-            uint8x8_t vdst2 = vrshrn_n_u16(vdst2l, 7);
-            uint8x8_t vdst3 = vrshrn_n_u16(vdst3l, 7);
-            vdst6l = vmlal_u8(vdst6l, vsrc6l2, vr6w2);
-            vdst7l = vmlal_u8(vdst7l, vsrc7l2, vr7w2);
-
-            uint8x8_t vdst4 = vrshrn_n_u16(vdst4l, 7);
-            uint8x8_t vdst5 = vrshrn_n_u16(vdst5l, 7);
-            uint8x8_t vdst6 = vrshrn_n_u16(vdst6l, 7);
-            uint8x8_t vdst7 = vrshrn_n_u16(vdst7l, 7);
-
-            // == 8x8 matrix transpose ==
-
-            //00 01 02 03 04 05 06 07   d0
-            //10 11 12 13 14 15 16 17   d1
-            //20 21 22 23 24 25 26 27   d2
-            //30 31 32 33 34 35 36 37   d3
-            //40 41 42 43 44 45 46 47   d4
-            //50 51 52 53 54 55 56 57   d5
-            //60 61 62 63 64 65 66 67   d6
-            //70 71 72 73 74 75 76 77   d7
-
-            uint8x8x2_t vdst10t = vtrn_u8(vdst0, vdst1);
-            uint8x8x2_t vdst32t = vtrn_u8(vdst2, vdst3);
-            uint8x8x2_t vdst54t = vtrn_u8(vdst4, vdst5);
-            uint8x8x2_t vdst76t = vtrn_u8(vdst6, vdst7);
-
-            uint8x16_t vd1d0 = vcombine_u8(vdst10t.val[0], vdst10t.val[1]);
-            uint8x16_t vd3d2 = vcombine_u8(vdst32t.val[0], vdst32t.val[1]);
-            uint8x16_t vd5d4 = vcombine_u8(vdst54t.val[0], vdst54t.val[1]);
-            uint8x16_t vd7d6 = vcombine_u8(vdst76t.val[0], vdst76t.val[1]);
-
-            //00 10 02 12 04 14 06 16   d0
-            //01 11 03 13 05 15 07 17   d1
-            //20 30 22 32 24 34 26 36   d2
-            //21 31 23 33 25 35 27 37   d3
-            //40 50 42 52 44 54 46 56   d4
-            //41 51 43 53 45 55 47 57   d5
-            //60 70 62 72 64 74 66 76   d6
-            //61 71 63 73 65 75 67 77   d7
-
-            uint16x8x2_t vq1q0t = vtrnq_u16((uint16x8_t)vd1d0, (uint16x8_t)vd3d2);
-            uint16x8x2_t vq3q2t = vtrnq_u16((uint16x8_t)vd5d4, (uint16x8_t)vd7d6);
-
-            //00 10 20 30 04 14 24 34   d0
-            //01 11 21 31 05 15 25 35   d1
-            //02 12 22 32 06 16 26 36   d2
-            //03 13 23 33 07 17 27 37   d3
-            //40 50 60 70 44 54 64 74   d4
-            //41 51 61 71 45 55 65 75   d5
-            //42 52 62 72 46 56 66 76   d6
-            //43 53 63 73 47 57 67 77   d7
-
-            uint32x4x2_t vq2q0t = vtrnq_u32((uint32x4_t)vq1q0t.val[0], (uint32x4_t)vq3q2t.val[0]);
-            uint32x4x2_t vq3q1t = vtrnq_u32((uint32x4_t)vq1q0t.val[1], (uint32x4_t)vq3q2t.val[1]);
-
-            //00 10 20 30 40 50 60 70   d0
-            //01 11 21 31 41 51 61 71   d1
-            //02 12 22 32 42 52 62 72   d2
-            //03 13 23 33 43 53 63 73   d3
-            //04 14 24 34 44 54 64 74   d4
-            //05 15 25 35 45 55 65 75   d5
-            //06 16 26 36 46 56 66 76   d6
-            //07 17 27 37 47 57 67 77   d7
-
-            vst1q_u8(buf + col * 8 +  0, (uint8x16_t)vq2q0t.val[0]);
-            vst1q_u8(buf + col * 8 + 16, (uint8x16_t)vq3q1t.val[0]);
-            vst1q_u8(buf + col * 8 + 32, (uint8x16_t)vq2q0t.val[1]);
-            vst1q_u8(buf + col * 8 + 48, (uint8x16_t)vq3q1t.val[1]);
-        }
-
-        if (col < ssize.width)
-        {
-            col = ssize.width - 8;
-            goto resize8u_ystretch;
-        }
-
-        u8* dst_data = dstBase + r * dstStride;
-        const u8** cols = gcols;
-        u8* cweight = gcweight;
-
-        size_t dcol = 0;
-        for (; dcol < dst_w8; dcol += 8, cols += 16, cweight += 8)
-        {
-            internal::prefetch(cols[0], 64*4);
-resize8u_xstretch:
-            uint8x8_t vc0w = vdup_n_u8(cweight[0]);
-            uint8x8_t vc1w = vdup_n_u8(cweight[1]);
-            uint8x8_t vc2w = vdup_n_u8(cweight[2]);
-            uint8x8_t vc3w = vdup_n_u8(cweight[3]);
-            uint8x8_t vc4w = vdup_n_u8(cweight[4]);
-            uint8x8_t vc5w = vdup_n_u8(cweight[5]);
-            uint8x8_t vc6w = vdup_n_u8(cweight[6]);
-            uint8x8_t vc7w = vdup_n_u8(cweight[7]);
-
-            uint8x8_t vc0w2 = vdup_n_u8(128 - cweight[0]);
-            uint8x8_t vc1w2 = vdup_n_u8(128 - cweight[1]);
-            uint8x8_t vc2w2 = vdup_n_u8(128 - cweight[2]);
-            uint8x8_t vc3w2 = vdup_n_u8(128 - cweight[3]);
-            uint8x8_t vc4w2 = vdup_n_u8(128 - cweight[4]);
-            uint8x8_t vc5w2 = vdup_n_u8(128 - cweight[5]);
-            uint8x8_t vc6w2 = vdup_n_u8(128 - cweight[6]);
-            uint8x8_t vc7w2 = vdup_n_u8(128 - cweight[7]);
-
-            uint8x8_t vsrc0l1 = vld1_u8(cols[0]);
-            uint8x8_t vsrc0l2 = vld1_u8(cols[1]);
-            uint8x8_t vsrc1l1 = vld1_u8(cols[2]);
-            uint8x8_t vsrc1l2 = vld1_u8(cols[3]);
-            uint8x8_t vsrc2l1 = vld1_u8(cols[4]);
-            uint8x8_t vsrc2l2 = vld1_u8(cols[5]);
-            uint8x8_t vsrc3l1 = vld1_u8(cols[6]);
-            uint8x8_t vsrc3l2 = vld1_u8(cols[7]);
-            uint8x8_t vsrc4l1 = vld1_u8(cols[8]);
-            uint8x8_t vsrc4l2 = vld1_u8(cols[9]);
-            uint8x8_t vsrc5l1 = vld1_u8(cols[10]);
-            uint8x8_t vsrc5l2 = vld1_u8(cols[11]);
-            uint8x8_t vsrc6l1 = vld1_u8(cols[12]);
-            uint8x8_t vsrc6l2 = vld1_u8(cols[13]);
-            uint8x8_t vsrc7l1 = vld1_u8(cols[14]);
-            uint8x8_t vsrc7l2 = vld1_u8(cols[15]);
-
-            // (l1 * w + l2 * (128 - w) + 64) / 128
-            uint16x8_t vdst0l = vmull_u8(vsrc0l1, vc0w);
-            uint16x8_t vdst1l = vmull_u8(vsrc1l1, vc1w);
-            uint16x8_t vdst2l = vmull_u8(vsrc2l1, vc2w);
-            uint16x8_t vdst3l = vmull_u8(vsrc3l1, vc3w);
-            uint16x8_t vdst4l = vmull_u8(vsrc4l1, vc4w);
-            uint16x8_t vdst5l = vmull_u8(vsrc5l1, vc5w);
-            uint16x8_t vdst6l = vmull_u8(vsrc6l1, vc6w);
-            uint16x8_t vdst7l = vmull_u8(vsrc7l1, vc7w);
-
-            vdst0l = vmlal_u8(vdst0l, vsrc0l2, vc0w2);
-            vdst1l = vmlal_u8(vdst1l, vsrc1l2, vc1w2);
-            vdst2l = vmlal_u8(vdst2l, vsrc2l2, vc2w2);
-            vdst3l = vmlal_u8(vdst3l, vsrc3l2, vc3w2);
-            vdst4l = vmlal_u8(vdst4l, vsrc4l2, vc4w2);
-            vdst5l = vmlal_u8(vdst5l, vsrc5l2, vc5w2);
-            vdst6l = vmlal_u8(vdst6l, vsrc6l2, vc6w2);
-            vdst7l = vmlal_u8(vdst7l, vsrc7l2, vc7w2);
-
-            uint8x8_t vdst0 = vrshrn_n_u16(vdst0l, 7);
-            uint8x8_t vdst1 = vrshrn_n_u16(vdst1l, 7);
-            uint8x8_t vdst2 = vrshrn_n_u16(vdst2l, 7);
-            uint8x8_t vdst3 = vrshrn_n_u16(vdst3l, 7);
-            uint8x8_t vdst4 = vrshrn_n_u16(vdst4l, 7);
-            uint8x8_t vdst5 = vrshrn_n_u16(vdst5l, 7);
-            uint8x8_t vdst6 = vrshrn_n_u16(vdst6l, 7);
-            uint8x8_t vdst7 = vrshrn_n_u16(vdst7l, 7);
-
-            // == 8x8 matrix transpose ==
-            uint8x8x2_t vdst10t = vtrn_u8(vdst0, vdst1);
-            uint8x8x2_t vdst32t = vtrn_u8(vdst2, vdst3);
-            uint8x8x2_t vdst54t = vtrn_u8(vdst4, vdst5);
-            uint8x8x2_t vdst76t = vtrn_u8(vdst6, vdst7);
-            uint8x16_t vd1d0 = vcombine_u8(vdst10t.val[0], vdst10t.val[1]);
-            uint8x16_t vd3d2 = vcombine_u8(vdst32t.val[0], vdst32t.val[1]);
-            uint8x16_t vd5d4 = vcombine_u8(vdst54t.val[0], vdst54t.val[1]);
-            uint8x16_t vd7d6 = vcombine_u8(vdst76t.val[0], vdst76t.val[1]);
-            uint16x8x2_t vq1q0t = vtrnq_u16((uint16x8_t)vd1d0, (uint16x8_t)vd3d2);
-            uint16x8x2_t vq3q2t = vtrnq_u16((uint16x8_t)vd5d4, (uint16x8_t)vd7d6);
-            uint32x4x2_t vq2q0t = vtrnq_u32((uint32x4_t)vq1q0t.val[0], (uint32x4_t)vq3q2t.val[0]);
-            uint32x4x2_t vq3q1t = vtrnq_u32((uint32x4_t)vq1q0t.val[1], (uint32x4_t)vq3q2t.val[1]);
-
-            //save results
-            vst1_u8(dst_data + 0 * dstStride + dcol, (uint8x8_t)vget_low_u32(vq2q0t.val[0]));
-            vst1_u8(dst_data + 1 * dstStride + dcol, (uint8x8_t)vget_high_u32(vq2q0t.val[0]));
-            vst1_u8(dst_data + 2 * dstStride + dcol, (uint8x8_t)vget_low_u32(vq3q1t.val[0]));
-            vst1_u8(dst_data + 3 * dstStride + dcol, (uint8x8_t)vget_high_u32(vq3q1t.val[0]));
-            vst1_u8(dst_data + 4 * dstStride + dcol, (uint8x8_t)vget_low_u32(vq2q0t.val[1]));
-            vst1_u8(dst_data + 5 * dstStride + dcol, (uint8x8_t)vget_high_u32(vq2q0t.val[1]));
-            vst1_u8(dst_data + 6 * dstStride + dcol, (uint8x8_t)vget_low_u32(vq3q1t.val[1]));
-            vst1_u8(dst_data + 7 * dstStride + dcol, (uint8x8_t)vget_high_u32(vq3q1t.val[1]));
-        }
-
-        if (dcol < dsize.width)
-        {
-            dcol = dsize.width - 8;
-            cols = gcols + dcol * 2;
-            cweight = gcweight + dcol;
-            goto resize8u_xstretch;
-        }
-    }
-
-    if (r < dsize.height)
-    {
-        r = dsize.height - 8;
-        goto resize8u_xystretch;
+        uint8x8x2_t v_src = vuzp_u8(vcreate_u8(loadPairs(src, ofs + x)), vcreate_u8(loadPairs(src, ofs + x + 4)));
+        resizeLinearStore(v_src.val[0], v_src.val[1], weight + x, dst + x);
     }
 }
 
-template <int channels> struct resizeLinearInternals;
-template <> struct resizeLinearInternals<1>
+// the weights are repeated for every channel
+template <>
+void resizeLinearHRow<4>(const u8 * src, s16 * dst, const s32 * ofs, const s16 * weight, size_t dwidth)
 {
-    int32x4_t vc_upd;
-    int32x4_t vc0;
-    int32x4_t vcmax;
-
-    inline resizeLinearInternals(int32x4_t & vi, u32 srccols)
+    for (size_t i = 0; i < dwidth; i += 2)
     {
-        vc_upd = vdupq_n_s32(4);
-        vc0 = vdupq_n_s32(0);
-        vcmax = vdupq_n_s32(srccols-1);
+        size_t x = std::min(i, dwidth - 2);
 
-        s32 tmp0123[] = {0, 1, 2, 3 };
-        vi = vld1q_s32(tmp0123);
+        // two output pixels, each from two neighbouring 4-channel pixels
+        uint32x2x2_t v_src = vzip_u32(vreinterpret_u32_u8(vld1_u8(src + ofs[x])),
+                                      vreinterpret_u32_u8(vld1_u8(src + ofs[x + 1])));
+        vst1q_s16(dst + x * 4, resizeLinearMix(vshll_n_u8(vreinterpret_u8_u32(v_src.val[0]), 7),
+                                               vshll_n_u8(vreinterpret_u8_u32(v_src.val[1]), 7),
+                                               vld1q_s16(weight + x * 4)));
     }
-    inline void updateIndexes(int32x4_t & vi, int32x4_t & vsrch, int32x4_t & vsrcl)
+}
+
+// The same horizontal pass for one channel when the pixels of 8 outputs fit into one table:
+// block b reads the table at base[b] and takes the first and the second pixels at the offsets idx[16 * b].
+struct Table16
+{
+    typedef uint8x16_t type;
+    enum { size = 16 };
+    static type load(const u8 * p) { return vld1q_u8(p); }
+#ifdef __aarch64__
+    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl1q_u8(t, vld1q_u8(i)); }
+#else
+    static uint8x16_t lookup(const type & t, const u8 * i)
     {
-        vsrch = vminq_s32(vsrch, vcmax);
-        vsrcl = vmaxq_s32(vsrcl, vc0);
-        vsrcl = vminq_s32(vsrcl, vcmax);//for safe tail
-        vsrch = vshlq_n_s32(vsrch, 3);
-        vsrcl = vshlq_n_s32(vsrcl, 3);
-        vi = vaddq_s32(vi, vc_upd);
+        return vcombine_u8(internal::vqtbl1_u8(t, vld1_u8(i)), internal::vqtbl1_u8(t, vld1_u8(i + 8)));
     }
+#endif
 };
-template <> struct resizeLinearInternals<4>
+struct Table32
 {
-    int32x4_t vc_upd;
-    int32x4_t vc0;
-    int32x4_t vcmax;
-    int32x4_t v0123x8;
-
-    inline resizeLinearInternals(int32x4_t & vi, u32 srccols)
+    enum { size = 32 };
+#ifdef __aarch64__
+    typedef uint8x16x2_t type;
+    static type load(const u8 * p) { type t = {{ vld1q_u8(p), vld1q_u8(p + 16) }}; return t; }
+    static uint8x16_t lookup(const type & t, const u8 * i) { return vqtbl2q_u8(t, vld1q_u8(i)); }
+#else
+    typedef uint8x8x4_t type;
+    static type load(const u8 * p) { type t = {{ vld1_u8(p), vld1_u8(p + 8), vld1_u8(p + 16), vld1_u8(p + 24) }}; return t; }
+    static uint8x16_t lookup(const type & t, const u8 * i)
     {
-        vc_upd = vdupq_n_s32(1);
-        vc0 = vdupq_n_s32(0);
-        vcmax = vdupq_n_s32(srccols-1);
-        s32 tmp0123x8[] = {0, 8, 16, 24};
-        v0123x8 = vld1q_s32(tmp0123x8);
-
-        vi = vc0;
+        return vcombine_u8(vtbl4_u8(t, vld1_u8(i)), vtbl4_u8(t, vld1_u8(i + 8)));
     }
-    inline void updateIndexes(int32x4_t & vi, int32x4_t & vsrch, int32x4_t & vsrcl)
+#endif
+};
+
+bool buildTables(const std::vector<s32> & ofs, size_t swidth, size_t tableSize,
+                 std::vector<s32> & base, std::vector<u8> & idx)
+{
+    if (swidth < tableSize)
+        return false;
+
+    const size_t dwidth = ofs.size();
+    base.resize((dwidth + 7) / 8);
+    idx.resize(base.size() * 16);
+    for (size_t b = 0; b < base.size(); ++b)
     {
-        vsrch = vminq_s32(vsrch, vcmax);
-        vsrcl = vmaxq_s32(vsrcl, vc0);
-        vsrch = vshlq_n_s32(vsrch, 5);
-        vsrcl = vshlq_n_s32(vsrcl, 5);
-        vsrch = vaddq_s32(vsrch, v0123x8);
-        vsrcl = vaddq_s32(vsrcl, v0123x8);
-        vi = vaddq_s32(vi, vc_upd);
+        size_t x = std::min(b * 8, dwidth - 8);
+        base[b] = std::min(ofs[x], (s32)(swidth - tableSize));
+        if (ofs[x + 7] + 1 - base[b] >= (s32)tableSize)
+            return false;
+        for (size_t k = 0; k < 8; ++k)
+        {
+            idx[b * 16 + k] = (u8)(ofs[x + k] - base[b]);
+            idx[b * 16 + 8 + k] = (u8)(ofs[x + k] + 1 - base[b]);
+        }
+    }
+    return true;
+}
+
+template <typename Table>
+void resizeLinearHRowTable(const u8 * src, s16 * dst, const std::vector<s32> & base, const std::vector<u8> & idx,
+                           const s16 * weight, size_t dwidth)
+{
+    for (size_t b = 0; b < base.size(); ++b)
+    {
+        size_t x = std::min(b * 8, dwidth - 8);
+
+        typename Table::type v_table = Table::load(src + base[b]);
+        uint8x16_t v_src = Table::lookup(v_table, &idx[b * 16]);
+        resizeLinearStore(vget_low_u8(v_src), vget_high_u8(v_src), weight + x, dst + x);
+    }
+}
+
+void resizeLinearVRow(const s16 * src0, const s16 * src1, u8 * dst, s16 beta0, s16 beta1, size_t width)
+{
+    size_t i = 0;
+    for (; i + 16 <= width; i += 16)
+    {
+        int16x8_t v_low = vsraq_n_s16(vshrq_n_s16(vqdmulhq_n_s16(vld1q_s16(src0 + i), beta0), 1),
+                                      vqdmulhq_n_s16(vld1q_s16(src1 + i), beta1), 1);
+        int16x8_t v_high = vsraq_n_s16(vshrq_n_s16(vqdmulhq_n_s16(vld1q_s16(src0 + i + 8), beta0), 1),
+                                       vqdmulhq_n_s16(vld1q_s16(src1 + i + 8), beta1), 1);
+        vst1q_u8(dst + i, vcombine_u8(vqrshrun_n_s16(v_low, 2), vqrshrun_n_s16(v_high, 2)));
+    }
+    for (; i < width; i += 8)
+    {
+        size_t x = std::min(i, width - 8);
+
+        // vqdmulh followed by a shift gives (value * beta) >> 16
+        int16x8_t v_src0 = vshrq_n_s16(vqdmulhq_n_s16(vld1q_s16(src0 + x), beta0), 1);
+        int16x8_t v_src1 = vshrq_n_s16(vqdmulhq_n_s16(vld1q_s16(src1 + x), beta1), 1);
+        vst1_u8(dst + x, vqrshrun_n_s16(vaddq_s16(v_src0, v_src1), 2));
+    }
+}
+
+// Resizes a range of destination rows with the tables that all ranges share
+template <int channels>
+struct ResizeLinearRows : public RowRangeBody
+{
+    Size2D ssize, dsize;
+    const u8 * srcBase;
+    ptrdiff_t srcStride;
+    u8 * dstBase;
+    ptrdiff_t dstStride;
+    f64 hr;
+    std::vector<s32> ofs, base;
+    std::vector<s16> weight;
+    std::vector<u8> idx;
+    size_t table;
+
+    ResizeLinearRows(const Size2D &_ssize, const Size2D &_dsize,
+                     const u8 * _srcBase, ptrdiff_t _srcStride,
+                     u8 * _dstBase, ptrdiff_t _dstStride,
+                     f64 wr, f64 _hr)
+        : ssize(_ssize), dsize(_dsize), srcBase(_srcBase), srcStride(_srcStride),
+          dstBase(_dstBase), dstStride(_dstStride), hr(_hr),
+          ofs(_dsize.width), weight(_dsize.width * channels), table(0)
+    {
+        for (size_t dx = 0; dx < dsize.width; ++dx)
+        {
+            f32 fx = (f32)((dx + 0.5) * wr - 0.5);
+            ptrdiff_t sx = (ptrdiff_t)floorf(fx);
+            fx -= sx;
+
+            if (sx < 0)
+            {
+                sx = 0;
+                fx = 0.f;
+            }
+            // the row kernels read pixels sx and sx + 1, so the last column is the second of a pair
+            if (sx >= (ptrdiff_t)ssize.width - 1)
+            {
+                sx = ssize.width - 2;
+                fx = 1.f;
+            }
+
+            ofs[dx] = (s32)(sx * channels);
+            std::fill_n(&weight[dx * channels], channels, (s16)(-16 * lrintf(fx * RESIZE_COEF_SCALE)));
+        }
+
+        if (channels == 1)
+        {
+            if (buildTables(ofs, ssize.width, Table16::size, base, idx))
+                table = Table16::size;
+            else if (buildTables(ofs, ssize.width, Table32::size, base, idx))
+                table = Table32::size;
+        }
+    }
+
+    void run(size_t begin, size_t end) const override
+    {
+        const size_t width = dsize.width * channels;
+        std::vector<s16> buf(width * 2);
+        s16 * rows[2] = { &buf[0], &buf[width] };
+        ptrdiff_t cached[2] = { -1, -1 };
+
+        for (size_t dy = begin; dy < end; ++dy)
+        {
+            f32 fy = (f32)((dy + 0.5) * hr - 0.5);
+            ptrdiff_t sy = (ptrdiff_t)floorf(fy);
+            fy -= sy;
+
+            ptrdiff_t src_rows[2] = { std::max<ptrdiff_t>(sy, 0),
+                                      std::min<ptrdiff_t>(sy + 1, ssize.height - 1) };
+            // when upscaling or moving by one row, the lower row becomes the upper one
+            if (src_rows[0] == cached[1])
+            {
+                std::swap(rows[0], rows[1]);
+                std::swap(cached[0], cached[1]);
+            }
+            for (int k = 0; k < 2; ++k)
+            {
+                if (src_rows[k] != cached[k])
+                {
+                    const u8 * src = internal::getRowPtr(srcBase, srcStride, src_rows[k]);
+                    if (table == Table16::size)
+                        resizeLinearHRowTable<Table16>(src, rows[k], base, idx, &weight[0], dsize.width);
+                    else if (table == Table32::size)
+                        resizeLinearHRowTable<Table32>(src, rows[k], base, idx, &weight[0], dsize.width);
+                    else
+                        resizeLinearHRow<channels>(src, rows[k], &ofs[0], &weight[0], dsize.width);
+                    cached[k] = src_rows[k];
+                }
+            }
+
+            resizeLinearVRow(rows[0], rows[1], internal::getRowPtr(dstBase, dstStride, dy),
+                             (s16)lrintf((1.f - fy) * RESIZE_COEF_SCALE),
+                             (s16)lrintf(fy * RESIZE_COEF_SCALE), width);
+        }
     }
 };
 
 template <int channels>
-void resizeLinearOpenCVchan(const Size2D &_ssize, const Size2D &_dsize,
+void resizeLinearOpenCVchan(const Size2D &ssize, const Size2D &dsize,
                             const u8 * srcBase, ptrdiff_t srcStride,
                             u8 * dstBase, ptrdiff_t dstStride,
-                            f32 wr, f32 hr)
+                            f64 wr, f64 hr, RowRangeRunner runner)
 {
-    float scale_x_offset = 0.5f * wr - 0.5f;
-
-    Size2D ssize(_ssize.width*channels, _ssize.height);
-    Size2D dsize(_dsize.width*channels, _dsize.height);
-
-    std::vector<u8> gcweight((dsize.width + 7) & ~7);
-    std::vector<const u8*> gcols(((dsize.width + 7) & ~7) * 2);
-    std::vector<u8> buf(((ssize.width + 7) & ~7) * 8); // (8 rows) x (width of src)
-
-    float32x4_t vscale_x = vdupq_n_f32(wr);
-    float32x4_t vscale_x_offset = vdupq_n_f32(scale_x_offset);
-    int32x4_t vc1 = vdupq_n_s32(1);
-    float32x4_t vc128f = vdupq_n_f32(128.0f);
-
-    int32x4_t vi;
-    resizeLinearInternals<channels> indexes(vi, _ssize.width);//u32 is used to store indexes
-                                                              //so we could get issues on src image dimensions greater than (2^32-1)
-
-    for (size_t dcol = 0; dcol < dsize.width; dcol += 8)
-    {
-        s32 idx[16];
-
-        float32x4_t vif = vcvtq_f32_s32(vi);
-        float32x4_t vw = vmlaq_f32(vscale_x_offset, vscale_x, vif);
-        int32x4_t vwi = vcvtq_s32_f32(vw);
-        float32x4_t vwif = vcvtq_f32_s32(vwi);
-        int32x4_t vmask = (int32x4_t)vcltq_f32(vwif, vw);
-        int32x4_t vsrch = vsubq_s32(vwi, vmask);
-        int32x4_t vsrcl = vsubq_s32(vsrch, vc1);
-        float32x4_t vsrchf = vcvtq_f32_s32(vsrch);
-        float32x4_t vw2 = vsubq_f32(vsrchf, vw);
-
-        vw2 = vmulq_f32(vw2, vc128f);
-        uint32x4_t vw32u = vcvtq_u32_f32(vw2);
-        uint16x4_t vw16ul = vmovn_u32(vw32u);
-        indexes.updateIndexes(vi, vsrch, vsrcl);
-
-        vst1q_s32(idx + 0, vsrcl);
-        vst1q_s32(idx + 8, vsrch);
-
-        vif = vcvtq_f32_s32(vi);
-        vw = vmlaq_f32(vscale_x_offset, vscale_x, vif);
-        vwi = vcvtq_s32_f32(vw);
-        vwif = vcvtq_f32_s32(vwi);
-        vmask = (int32x4_t)vcltq_f32(vwif, vw);
-        vsrch = vsubq_s32(vwi, vmask);
-        vsrcl = vsubq_s32(vsrch, vc1);
-        vsrchf = vcvtq_f32_s32(vsrch);
-        vw2 = vsubq_f32(vsrchf, vw);
-
-        vw2 = vmulq_f32(vw2, vc128f);
-        vw32u = vcvtq_u32_f32(vw2);
-        indexes.updateIndexes(vi, vsrch, vsrcl);
-
-        uint16x4_t vw16uh = vmovn_u32(vw32u);
-
-        vst1q_s32(idx + 4, vsrcl);
-        vst1q_s32(idx + 12, vsrch);
-
-        uint8x8_t vw8u = vmovn_u16(vcombine_u16(vw16ul, vw16uh));
-
-        for (u32 i = 0; i < 8; ++i)
-        {
-            gcols[dcol * 2 + i*2] = &buf[idx[i]];
-            gcols[dcol * 2 + i*2 + 1] = &buf[idx[i + 8]];
-        }
-
-        vst1_u8(&gcweight[dcol], vw8u);
-    }
-
-    resize_bilinear_rows(ssize, dsize, srcBase, srcStride, dstBase, dstStride, hr, &gcols[0], &gcweight[0], &buf[0]);
-}
-
-void downsample_bilinear_8uc1(const Size2D &ssize, const Size2D &dsize,
-                              const u8 * srcBase, ptrdiff_t srcStride,
-                              u8 * dstBase, ptrdiff_t dstStride,
-                              f32 wr, f32 hr)
-{
-    internal::assertSupportedConfiguration(wr <= 2.f && hr <= 2.f);
-
-    enum { SHIFT_BITS = 11 };
-
-    f32 scale_x_offset = 0.5f * wr - 0.5f;
-    f32 scale_y_offset = 0.5f * hr - 0.5f;
-
-    std::vector<s32> _buf(dsize.height*(2*(sizeof(ptrdiff_t)/sizeof(s32))+1)+1);
-    ptrdiff_t* buf = (ptrdiff_t*)&_buf[0];
-    s32* buf2 = (s32*)buf+2*(sizeof(ptrdiff_t)/sizeof(s32))*dsize.height;
-    for(size_t row = 0; row < (size_t)dsize.height; ++row)
-    {
-        f32 r = row * hr + scale_y_offset;
-        ptrdiff_t src_row = floorf(r);
-        ptrdiff_t src_row2 = src_row + 1;
-
-        f32 rweight = src_row2 - r;
-        buf2[row] = floorf(rweight * (1 << SHIFT_BITS) + 0.5f);
-        buf[0 * dsize.height + row] = std::max<ptrdiff_t>(0, src_row);
-        buf[1 * dsize.height + row] = std::min((ptrdiff_t)ssize.height-1, src_row2);
-    }
-
-#define USE_CORRECT_VERSION 0
-
-    ptrdiff_t col = 0;
-/***********************************************/
-    for(; col <= (ptrdiff_t)dsize.width-16; col+=16)
-    {
-        ptrdiff_t col1[16];
-        ptrdiff_t col2[16];
-        s16 cwi[16];
-
-        for(s32 k = 0; k < 16; ++k)
-        {
-            f32 c = (col + k) * wr + scale_x_offset;
-            col1[k] = (ptrdiff_t)c;
-            col2[k] = col1[k] + 1;
-
-            cwi[k] = (short)floorf((col2[k] - c) * (1 << SHIFT_BITS) + 0.5f);
-
-            // When the sample point falls left of the first source column
-            // (c < 0, happens for the leftmost destination pixel when
-            // upscaling horizontally, wr < 1), the left-column weight cwi
-            // overflows past the full-scale value (1<<SHIFT_BITS) and the
-            // interpolation extrapolates beyond the source range. Clamp the
-            // weight so the leftmost pixel is taken as-is, matching the
-            // OpenCV scalar / OpenCL behaviour (if (x<0) x=0, u=0).
-            if(c < 0.f) cwi[k] = (1 << SHIFT_BITS);
-
-            if(col1[k] < 0) col1[k] = 0;
-            if(col2[k] >= (ptrdiff_t)ssize.width) col2[k] = ssize.width-1;
-        }
-
-        ptrdiff_t x = std::min(col1[0], (ptrdiff_t)ssize.width-16);
-        ptrdiff_t y = std::min(col1[8], (ptrdiff_t)ssize.width-16);
-        u8 lutl[16];
-        u8 luth[16];
-        for(s32 k = 0; k < 8; ++k)
-        {
-            lutl[k] = (u8)(col1[k] - x);
-            luth[k] = (u8)(col2[k] - x);
-            lutl[k+8] = (u8)(col1[k+8] - y);
-            luth[k+8] = (u8)(col2[k+8] - y);
-        }
-
-        uint8x8_t vlutl = vld1_u8(lutl);
-        uint8x8_t vluth = vld1_u8(luth);
-        int16x8_t vcw = vld1q_s16(cwi);
-
-        uint8x8_t vlutl_ = vld1_u8(lutl+8);
-        uint8x8_t vluth_ = vld1_u8(luth+8);
-        int16x8_t vcw_ = vld1q_s16(cwi+8);
-
-        for(ptrdiff_t row = 0; row < (ptrdiff_t)dsize.height; ++row)
-        {
-#if USE_CORRECT_VERSION
-            int32x4_t vrw = vdupq_n_s32(buf2[row]);
-#else
-            int16x8_t vrw = vdupq_n_s16((int16_t)buf2[row]);
-            int16x8_t vrW = vdupq_n_s16((int16_t)((1 << SHIFT_BITS) - buf2[row]));
-#endif
-
-            internal::prefetch(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x, 2*srcStride);
-            internal::prefetch(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x, 3*srcStride);
-
-            {
-                union { uint8x16_t v; uint8x8x2_t w; } vr1 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[0*dsize.height + row]) + x) };
-                union { uint8x16_t v; uint8x8x2_t w; } vr2 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x) };
-
-                uint8x8_t vr1l = vtbl2_u8(vr1.w, vlutl);
-                uint8x8_t vr1h = vtbl2_u8(vr1.w, vluth);
-                uint8x8_t vr2l = vtbl2_u8(vr2.w, vlutl);
-                uint8x8_t vr2h = vtbl2_u8(vr2.w, vluth);
-
-                uint16x8_t v1hw = vmovl_u8(vr1h);
-                uint16x8_t v2hw = vmovl_u8(vr2h);
-
-                int16x8_t v1df = vreinterpretq_s16_u16(vsubl_u8(vr1l, vr1h));
-                int16x8_t v2df = vreinterpretq_s16_u16(vsubl_u8(vr2l, vr2h));
-
-                int32x4_t v1L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v1hw),  SHIFT_BITS));
-                int32x4_t v1H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v1hw), SHIFT_BITS));
-                int32x4_t v2L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v2hw),  SHIFT_BITS));
-                int32x4_t v2H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v2hw), SHIFT_BITS));
-
-                v1L = vmlal_s16(v1L, vget_low_s16(v1df), vget_low_s16(vcw));
-                v1H = vmlal_s16(v1H, vget_high_s16(v1df), vget_high_s16(vcw));
-                v2L = vmlal_s16(v2L, vget_low_s16(v2df), vget_low_s16(vcw));
-                v2H = vmlal_s16(v2H, vget_high_s16(v2df), vget_high_s16(vcw));
-
-#if USE_CORRECT_VERSION
-                /* correct version */
-                int32x4_t vL = vshlq_n_s32(v2L, SHIFT_BITS);
-                int32x4_t vH = vshlq_n_s32(v2H, SHIFT_BITS);
-                int32x4_t vdiffL = vsubq_s32(v1L, v2L);
-                int32x4_t vdiffH = vsubq_s32(v1H, v2H);
-
-                vL = vmlaq_s32(vL, vdiffL, vrw);
-                vH = vmlaq_s32(vH, vdiffH, vrw);
-                uint16x4_t vL_ = vqrshrun_n_s32(vL, 2*SHIFT_BITS - 8);
-                uint16x4_t vH_ = vqrshrun_n_s32(vH, 2*SHIFT_BITS - 8);
-                uint8x8_t vres = vrshrn_n_u16(vcombine_u16(vL_, vH_), 8);
-                vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col, vres);
-#else
-                /* ugly version matching to OpenCV's SSE optimization */
-                int16x4_t v1Ls = vshrn_n_s32(v1L, 4);
-                int16x4_t v1Hs = vshrn_n_s32(v1H, 4);
-                int16x4_t v2Ls = vshrn_n_s32(v2L, 4);
-                int16x4_t v2Hs = vshrn_n_s32(v2H, 4);
-
-                int16x8_t v1s = vqdmulhq_s16(vcombine_s16(v1Ls, v1Hs), vrw);
-                int16x8_t v2s = vqdmulhq_s16(vcombine_s16(v2Ls, v2Hs), vrW);
-
-                int16x8_t vsum = vaddq_s16(vshrq_n_s16(v1s,1), vshrq_n_s16(v2s,1));
-                uint8x8_t vres = vqrshrun_n_s16(vsum, 2);
-
-                vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col, vres);
-#endif
-            }
-
-            {
-                union { uint8x16_t v; uint8x8x2_t w; } vr1 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[0*dsize.height + row]) + y) };
-                union { uint8x16_t v; uint8x8x2_t w; } vr2 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + y) };
-
-                uint8x8_t vr1l = vtbl2_u8(vr1.w, vlutl_);
-                uint8x8_t vr1h = vtbl2_u8(vr1.w, vluth_);
-                uint8x8_t vr2l = vtbl2_u8(vr2.w, vlutl_);
-                uint8x8_t vr2h = vtbl2_u8(vr2.w, vluth_);
-
-                uint16x8_t v1hw = vmovl_u8(vr1h);
-                uint16x8_t v2hw = vmovl_u8(vr2h);
-
-                int16x8_t v1df = vreinterpretq_s16_u16(vsubl_u8(vr1l, vr1h));
-                int16x8_t v2df = vreinterpretq_s16_u16(vsubl_u8(vr2l, vr2h));
-
-                int32x4_t v1L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v1hw),  SHIFT_BITS));
-                int32x4_t v1H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v1hw), SHIFT_BITS));
-                int32x4_t v2L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v2hw),  SHIFT_BITS));
-                int32x4_t v2H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v2hw), SHIFT_BITS));
-
-                v1L = vmlal_s16(v1L, vget_low_s16(v1df), vget_low_s16(vcw_));
-                v1H = vmlal_s16(v1H, vget_high_s16(v1df), vget_high_s16(vcw_));
-                v2L = vmlal_s16(v2L, vget_low_s16(v2df), vget_low_s16(vcw_));
-                v2H = vmlal_s16(v2H, vget_high_s16(v2df), vget_high_s16(vcw_));
-
-#if USE_CORRECT_VERSION
-                /* correct version */
-                int32x4_t vL = vshlq_n_s32(v2L, SHIFT_BITS);
-                int32x4_t vH = vshlq_n_s32(v2H, SHIFT_BITS);
-                int32x4_t vdiffL = vsubq_s32(v1L, v2L);
-                int32x4_t vdiffH = vsubq_s32(v1H, v2H);
-
-                vL = vmlaq_s32(vL, vdiffL, vrw);
-                vH = vmlaq_s32(vH, vdiffH, vrw);
-                uint16x4_t vL_ = vqrshrun_n_s32(vL, 2*SHIFT_BITS - 8);
-                uint16x4_t vH_ = vqrshrun_n_s32(vH, 2*SHIFT_BITS - 8);
-                uint8x8_t vres = vrshrn_n_u16(vcombine_u16(vL_, vH_), 8);
-                vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col + 8, vres);
-#else
-                /* ugly version matching to OpenCV's SSE optimization */
-                int16x4_t v1Ls = vshrn_n_s32(v1L, 4);
-                int16x4_t v1Hs = vshrn_n_s32(v1H, 4);
-                int16x4_t v2Ls = vshrn_n_s32(v2L, 4);
-                int16x4_t v2Hs = vshrn_n_s32(v2H, 4);
-
-                int16x8_t v1s = vqdmulhq_s16(vcombine_s16(v1Ls, v1Hs), vrw);
-                int16x8_t v2s = vqdmulhq_s16(vcombine_s16(v2Ls, v2Hs), vrW);
-
-                int16x8_t vsum = vaddq_s16(vshrq_n_s16(v1s,1), vshrq_n_s16(v2s,1));
-                uint8x8_t vres = vqrshrun_n_s16(vsum, 2);
-
-                vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col + 8, vres);
-#endif
-            }
-        }
-    }
-/***********************************************/
-    for(; col <= (ptrdiff_t)dsize.width-8; col+=8)
-    {
-downsample_bilinear_8uc1_col_loop8:
-        ptrdiff_t col1[8];
-        ptrdiff_t col2[8];
-        s16 cwi[8];
-
-        for(s32 k = 0; k < 8; ++k)
-        {
-            f32 c = (col + k) * wr + scale_x_offset;
-            col1[k] = (ptrdiff_t)c;
-            col2[k] = col1[k] + 1;
-
-            cwi[k] = (s16)floorf((col2[k] - c) * (1 << SHIFT_BITS) + 0.5f);
-
-            // See the 16-wide loop above: clamp the left-column weight when the
-            // sample point is left of the first source column (horizontal
-            // upscaling, wr < 1) to avoid extrapolation on the leftmost pixel.
-            if(c < 0.f) cwi[k] = (1 << SHIFT_BITS);
-
-            if(col1[k] < 0) col1[k] = 0;
-            if(col2[k] >= (ptrdiff_t)ssize.width) col2[k] = (ptrdiff_t)ssize.width-1;
-        }
-
-        ptrdiff_t x = std::min(col1[0], (ptrdiff_t)ssize.width-16);
-        u8 lutl[8];
-        u8 luth[8];
-        for(s32 k = 0; k < 8; ++k)
-        {
-            lutl[k] = (u8)(col1[k] - x);
-            luth[k] = (u8)(col2[k] - x);
-        }
-
-        uint8x8_t vlutl = vld1_u8(lutl);
-        uint8x8_t vluth = vld1_u8(luth);
-        int16x8_t vcw = vld1q_s16(cwi);
-
-        for(ptrdiff_t row = 0; row < (ptrdiff_t)dsize.height; ++row)
-        {
-#if USE_CORRECT_VERSION
-            int32x4_t vrw = vdupq_n_s32(buf2[row]);
-#else
-            int16x8_t vrw = vdupq_n_s16((int16_t)buf2[row]);
-            int16x8_t vrW = vdupq_n_s16((int16_t)((1 << SHIFT_BITS) - buf2[row]));
-#endif
-
-            internal::prefetch(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x, 2*srcStride);
-            internal::prefetch(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x, 3*srcStride);
-
-            union { uint8x16_t v; uint8x8x2_t w; } vr1 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[0*dsize.height + row]) + x) };
-            union { uint8x16_t v; uint8x8x2_t w; } vr2 = { vld1q_u8(internal::getRowPtr(srcBase, srcStride, buf[1*dsize.height + row]) + x) };
-
-            uint8x8_t vr1l = vtbl2_u8(vr1.w, vlutl);
-            uint8x8_t vr1h = vtbl2_u8(vr1.w, vluth);
-            uint8x8_t vr2l = vtbl2_u8(vr2.w, vlutl);
-            uint8x8_t vr2h = vtbl2_u8(vr2.w, vluth);
-
-            uint16x8_t v1hw = vmovl_u8(vr1h);
-            uint16x8_t v2hw = vmovl_u8(vr2h);
-
-            int16x8_t v1df = vreinterpretq_s16_u16(vsubl_u8(vr1l, vr1h));
-            int16x8_t v2df = vreinterpretq_s16_u16(vsubl_u8(vr2l, vr2h));
-
-            int32x4_t v1L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v1hw),  SHIFT_BITS));
-            int32x4_t v1H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v1hw), SHIFT_BITS));
-            int32x4_t v2L = vreinterpretq_s32_u32(vshll_n_u16(vget_low_u16(v2hw),  SHIFT_BITS));
-            int32x4_t v2H = vreinterpretq_s32_u32(vshll_n_u16(vget_high_u16(v2hw), SHIFT_BITS));
-
-            v1L = vmlal_s16(v1L, vget_low_s16(v1df), vget_low_s16(vcw));
-            v1H = vmlal_s16(v1H, vget_high_s16(v1df), vget_high_s16(vcw));
-            v2L = vmlal_s16(v2L, vget_low_s16(v2df), vget_low_s16(vcw));
-            v2H = vmlal_s16(v2H, vget_high_s16(v2df), vget_high_s16(vcw));
-
-#if USE_CORRECT_VERSION
-            /* correct version */
-            int32x4_t vL = vshlq_n_s32(v2L, SHIFT_BITS);
-            int32x4_t vH = vshlq_n_s32(v2H, SHIFT_BITS);
-            int32x4_t vdiffL = vsubq_s32(v1L, v2L);
-            int32x4_t vdiffH = vsubq_s32(v1H, v2H);
-
-            vL = vmlaq_s32(vL, vdiffL, vrw);
-            vH = vmlaq_s32(vH, vdiffH, vrw);
-            uint16x4_t vL_ = vqrshrun_n_s32(vL, 2*SHIFT_BITS - 8);
-            uint16x4_t vH_ = vqrshrun_n_s32(vH, 2*SHIFT_BITS - 8);
-            uint8x8_t vres = vrshrn_n_u16(vcombine_u16(vL_, vH_), 8);
-            vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col, vres);
-#else
-            /* ugly version matching to OpenCV's SSE optimization */
-            int16x4_t v1Ls = vshrn_n_s32(v1L, 4);
-            int16x4_t v1Hs = vshrn_n_s32(v1H, 4);
-            int16x4_t v2Ls = vshrn_n_s32(v2L, 4);
-            int16x4_t v2Hs = vshrn_n_s32(v2H, 4);
-
-            int16x8_t v1s = vqdmulhq_s16(vcombine_s16(v1Ls, v1Hs), vrw);
-            int16x8_t v2s = vqdmulhq_s16(vcombine_s16(v2Ls, v2Hs), vrW);
-
-            int16x8_t vsum = vaddq_s16(vshrq_n_s16(v1s,1), vshrq_n_s16(v2s,1));
-            uint8x8_t vres = vqrshrun_n_s16(vsum, 2);
-
-            vst1_u8(internal::getRowPtr(dstBase, dstStride, row) + col, vres);
-#endif
-        }
-    }
-    if (col < (ptrdiff_t)dsize.width)
-    {
-        col = dsize.width - 8;
-        goto downsample_bilinear_8uc1_col_loop8;
-    }
+    ResizeLinearRows<channels> body(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
+    runner(Size2D(dsize.width * channels, dsize.height), body);
 }
 
 } // namespace
@@ -1881,7 +1403,7 @@ downsample_bilinear_8uc1_col_loop8:
 void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                         const u8 * srcBase, ptrdiff_t srcStride,
                         u8 * dstBase, ptrdiff_t dstStride,
-                        f32 wr, f32 hr, u32 channels)
+                        f64 wr, f64 hr, u32 channels, RowRangeRunner runner)
 {
     internal::assertSupportedConfiguration(wr > 0 && hr > 0 &&
                                            (dsize.width - 0.5) * wr - 0.5 < ssize.width &&
@@ -1890,17 +1412,10 @@ void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                                            (dsize.height + 0.5) * hr + 0.5 >= ssize.height && // Ensure source isn't too big
                                            isResizeLinearOpenCVSupported(ssize, dsize, channels));
 #ifdef CAROTENE_NEON
-        if(1 == channels)
-        {
-            if (wr <= 1.f && hr <= 1.f)
-                resizeLinearOpenCVchan<1>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
-            else if (wr <= 2.0f && hr <= 2.0f && ssize.width >= 16)
-                downsample_bilinear_8uc1(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
-            else
-                resizeLinearOpenCVchan<1>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
-        }
-        else if(4 == channels)
-            resizeLinearOpenCVchan<4>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr);
+    if (1 == channels)
+        resizeLinearOpenCVchan<1>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr, runner);
+    else if (4 == channels)
+        resizeLinearOpenCVchan<4>(ssize, dsize, srcBase, srcStride, dstBase, dstStride, wr, hr, runner);
 #else
     (void)ssize;
     (void)dsize;
@@ -1911,6 +1426,7 @@ void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
     (void)wr;
     (void)hr;
     (void)channels;
+    (void)runner;
 #endif
 }
 

@@ -1795,10 +1795,19 @@ namespace CAROTENE_NS {
     bool isResizeLinearOpenCVSupported(const Size2D &ssize, const Size2D &dsize, u32 channels);
     bool isResizeLinearSupported(const Size2D &ssize, const Size2D &dsize,
                                  f32 wr, f32 hr, u32 channels);
+    // Work on destination rows [begin, end) that does not depend on other rows
+    struct RowRangeBody
+    {
+        virtual void run(size_t begin, size_t end) const = 0;
+    protected:
+        virtual ~RowRangeBody() {}
+    };
+    // Calls body for disjoint ranges that cover [0, size.height), possibly from several threads
+    typedef void (*RowRangeRunner)(const Size2D &size, const RowRangeBody &body);
     void resizeLinearOpenCV(const Size2D &ssize, const Size2D &dsize,
                             const u8 * srcBase, ptrdiff_t srcStride,
                             u8 * dstBase, ptrdiff_t dstStride,
-                            f32 wr, f32 hr, u32 channels);
+                            f64 wr, f64 hr, u32 channels, RowRangeRunner runner);
     void resizeLinear(const Size2D &ssize, const Size2D &dsize,
                       const u8 * srcBase, ptrdiff_t srcStride,
                       u8 * dstBase, ptrdiff_t dstStride,
