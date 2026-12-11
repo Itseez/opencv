@@ -2837,6 +2837,17 @@ TEST_P(Test_ONNX_layers, Quantized_MaxPool)
     testONNXModels("quantized_maxpool");
 }
 
+// Depthwise QDQ convs with whole 8-pixel blocks inside the image, and one split inside a row.
+TEST_P(Test_ONNX_layers, Quantized_Depthwise_Wide)
+{
+    for (const char* name : {"quantized_dw_conv_wide_k3s1", "quantized_dw_conv_wide_k3s1_s8",
+                             "quantized_dw_conv_wide_k5s2", "quantized_dw_conv_row_k1x3"})
+    {
+        SCOPED_TRACE(name);
+        testONNXModels(name);
+    }
+}
+
 TEST_P(Test_ONNX_layers, Quantized_AvgPool)
 {
     testONNXModels("quantized_avgpool");
