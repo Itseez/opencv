@@ -1746,7 +1746,7 @@ CV__DNN_INLINE_NS_BEGIN
         static Ptr<DetLayer> create(const LayerParams &params);
     };
 
-    /** @brief ONNX Dropout in eval mode: passes input through, mask output is all-true. */
+    /** @brief ONNX Dropout: passthrough with an all-true mask in eval mode, seeded dropout in training mode. */
     class CV_EXPORTS DropoutMaskLayer : public Layer
     {
     public:

@@ -7245,4 +7245,138 @@ TEST(Layer_Test_ScatterND, IndexBoundsCheck)
     }
 }
 
+static void runDropout(const Ptr<Layer>& layer, const std::vector<Mat>& inputs, int nout,
+                       std::vector<Mat>& outputs)
+{
+    std::vector<MatShape> inShapes, outShapes, internals;
+    std::vector<cv::dnn::MatType> inTypes, outTypes, internalTypes;
+    for (const Mat& m : inputs)
+    {
+        inShapes.push_back(shape(m));
+        inTypes.push_back(cv::dnn::MatType(m.type()));
+    }
+    layer->getMemoryShapes(inShapes, nout, outShapes, internals);
+    layer->getTypes(inTypes, nout, 0, outTypes, internalTypes);
+    outputs.clear();
+    for (int i = 0; i < nout; i++)
+        outputs.push_back(Mat(outShapes[i], outTypes[i]));
+    std::vector<Mat> internalMats;
+    layer->forward(inputs, outputs, internalMats);
+}
+
+static Ptr<Layer> createDropout(bool hasSeed, int seed)
+{
+    LayerParams lp;
+    lp.type = "DropoutMask";
+    lp.name = "test_dropout";
+    if (hasSeed)
+        lp.set("seed", seed);
+    return LayerFactory::createLayerInstance(lp.type, lp);
+}
+
+TEST(Layer_Test_Dropout, EvalModePassthrough)
+{
+    Mat x(1, 64, CV_32F);
+    randu(x, -1.f, 1.f);
+    Mat ratio(1, 1, CV_32F, Scalar(0.5));
+    Mat training(1, 1, CV_Bool, Scalar(0));
+
+    std::vector<Mat> outputs;
+    runDropout(createDropout(true, 0), {x, ratio, training}, 2, outputs);
+    ASSERT_EQ(outputs.size(), (size_t)2);
+    EXPECT_EQ(0, cvtest::norm(outputs[0], x, NORM_INF));
+    EXPECT_EQ(outputs[1].type(), CV_Bool);
+    EXPECT_EQ(countNonZero(outputs[1]), (int)x.total());
+}
+
+TEST(Layer_Test_Dropout, SeededTrainingIsDeterministic)
+{
+    const int seed = 7;
+    const float r = 0.3f;
+    Mat ratio(1, 1, CV_32F, Scalar(r));
+    Mat training(1, 1, CV_Bool, Scalar(1));
+
+    for (int depth : {CV_32F, CV_64F})
+    {
+        SCOPED_TRACE(cv::format("depth=%d", depth));
+        Mat x(1, 500, depth);
+        randu(x, 0.5, 1.5);  // non-zero, so a dropped element is exactly 0
+
+        Ptr<Layer> layer = createDropout(true, seed);
+        std::vector<Mat> out1, out2, out3;
+        runDropout(layer, {x, ratio, training}, 2, out1);
+        runDropout(layer, {x, ratio, training}, 2, out2);
+        runDropout(createDropout(true, seed), {x, ratio, training}, 2, out3);
+
+        // Same seed: the same mask and output on every call and for every layer instance.
+        EXPECT_EQ(0, cvtest::norm(out1[0], out2[0], NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(out1[0], out3[0], NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(out1[1], out2[1], NORM_INF));
+        EXPECT_EQ(0, cvtest::norm(out1[1], out3[1], NORM_INF));
+
+        // The mask follows RNG_MT19937(seed), which matches numpy's np.random.seed + uniform.
+        RNG_MT19937 rng(seed);
+        Mat x64, y64;
+        x.convertTo(x64, CV_64F);
+        out1[0].convertTo(y64, CV_64F);
+        const double scale = 1.0 / (1.0 - (double)r);
+        for (int i = 0; i < (int)x.total(); i++)
+        {
+            const bool keep = (double)rng >= (double)r;
+            ASSERT_EQ(keep, out1[1].ptr<uchar>()[i] != 0) << "i=" << i;
+            const double expected = keep ? x64.at<double>(i) * scale : 0.0;
+            ASSERT_NEAR(expected, y64.at<double>(i), depth == CV_32F ? 1e-6 : 1e-12) << "i=" << i;
+        }
+
+        // A different seed gives a different mask.
+        std::vector<Mat> other;
+        runDropout(createDropout(true, seed + 1), {x, ratio, training}, 2, other);
+        EXPECT_GT(cvtest::norm(out1[1], other[1], NORM_L1), 0);
+    }
+}
+
+TEST(Layer_Test_Dropout, SeedlessTraining)
+{
+    const float r = 0.5f;
+    Mat x(1, 2000, CV_32F, Scalar(1));
+    Mat ratio(1, 1, CV_32F, Scalar(r));
+    Mat training(1, 1, CV_Bool, Scalar(1));
+
+    Ptr<Layer> layer = createDropout(false, 0);
+    std::vector<Mat> out1, out2;
+    runDropout(layer, {x, ratio, training}, 2, out1);
+    runDropout(layer, {x, ratio, training}, 2, out2);
+
+    for (const std::vector<Mat>& out : {out1, out2})
+    {
+        const float* y = out[0].ptr<float>();
+        const uchar* mask = out[1].ptr<uchar>();
+        int kept = 0;
+        for (int i = 0; i < (int)x.total(); i++)
+        {
+            // Each element is either dropped (0) or kept and scaled by 1 / (1 - ratio) = 2.
+            ASSERT_EQ(mask[i] ? 2.f : 0.f, y[i]) << "i=" << i;
+            kept += mask[i] != 0;
+        }
+        // About half are kept; the bounds are more than 8 standard deviations wide.
+        EXPECT_GT(kept, 800);
+        EXPECT_LT(kept, 1200);
+    }
+    // Without a seed, every call draws a new mask.
+    EXPECT_GT(cvtest::norm(out1[1], out2[1], NORM_L1), 0);
+}
+
+TEST(Layer_Test_Dropout, TrainingWithoutMaskOutput)
+{
+    Mat x(1, 100, CV_32F, Scalar(1));
+    Mat ratio(1, 1, CV_32F, Scalar(0.25));
+    Mat training(1, 1, CV_Bool, Scalar(1));
+
+    std::vector<Mat> withMask, withoutMask;
+    runDropout(createDropout(true, 3), {x, ratio, training}, 2, withMask);
+    runDropout(createDropout(true, 3), {x, ratio, training}, 1, withoutMask);
+    ASSERT_EQ(withoutMask.size(), (size_t)1);
+    EXPECT_EQ(0, cvtest::norm(withMask[0], withoutMask[0], NORM_INF));
+}
+
 }} // namespace

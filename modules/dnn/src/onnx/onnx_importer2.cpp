@@ -2792,11 +2792,12 @@ void ONNXImporter2::parseSimpleLayers(LayerParams& layerParams, const opencv_onn
     addLayer(layerParams, node_proto);
 }
 
-// Passthrough Dropout (eval mode) with an optional 2nd "mask" output. BlankLayer handles the
-// 1-output case; the 2-output case needs a deterministic all-true mask, so route it to DropoutMask.
+// Dropout without a training_mode input and without a mask output is a passthrough, which
+// BlankLayer handles. A mask output or a training_mode input (opset 12+) goes to DropoutMask,
+// which writes the mask and applies dropout when training_mode is true.
 void ONNXImporter2::parseDropout(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
-    if (node_proto.output_size() > 1)
+    if (node_proto.output_size() > 1 || node_proto.input_size() > 2)
         layerParams.type = "DropoutMask";
     addLayer(layerParams, node_proto);
 }
