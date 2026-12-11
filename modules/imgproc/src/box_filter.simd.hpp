@@ -643,6 +643,27 @@ struct RowSum :
     }
 };
 
+// half rows are widened once, then summed by the float kernel
+template<>
+void RowSum<hfloat, double>::operator()(const uchar* src, uchar* dst, int width, int cn)
+{
+    CV_INSTRUMENT_REGION();
+
+    AutoBuffer<float> buf((width + ksize - 1)*cn);
+    hal::cvt16f32f((const hfloat*)src, buf.data(), (int)buf.size());
+    RowSum<float, double>(ksize, anchor)((const uchar*)buf.data(), dst, width, cn);
+}
+
+template<>
+void RowSum<bfloat, double>::operator()(const uchar* src, uchar* dst, int width, int cn)
+{
+    CV_INSTRUMENT_REGION();
+
+    AutoBuffer<float> buf((width + ksize - 1)*cn);
+    hal::cvt16bf32f((const bfloat*)src, buf.data(), (int)buf.size());
+    RowSum<float, double>(ksize, anchor)((const uchar*)buf.data(), dst, width, cn);
+}
+
 enum { SKIP_SCALING = 0, APPLY_SCALING = 1 };
 #include "box_filter_2d.simd.hpp"
 
@@ -1003,6 +1024,47 @@ struct ColumnSumOps<APPLY_SCALING, ushort, uchar>
 
     int divDelta;
     int divScale;
+};
+
+// double sums are added, scaled and narrowed to fp16 a vector at a time
+template<int SCALE_T>
+struct ColumnSumOps<SCALE_T, double, hfloat>
+{
+    explicit ColumnSumOps( double _scale ) : scale(SCALE_T == APPLY_SCALING ? _scale : 1.) {}
+
+    int accumulate( double*, const double*, int ) const { return 0; }
+
+    int vecRow( const double* Sp, const double* Sm, double* SUM, hfloat* D, int width ) const
+    {
+        int i = 0;
+#if CV_SIMD_64F || CV_SIMD_SCALABLE_64F
+        const int VECSZ = VTraits<v_float32>::vlanes(), HALF = VTraits<v_float64>::vlanes();
+        const v_float64 vscale = vx_setall_f64(scale);
+        for( ; i <= width - VECSZ; i += VECSZ )
+        {
+            v_float64 s0 = v_add(vx_load(SUM + i), vx_load(Sp + i));
+            v_float64 s1 = v_add(vx_load(SUM + i + HALF), vx_load(Sp + i + HALF));
+            v_pack_store(D + i, v_cvt_f32(v_mul(s0, vscale), v_mul(s1, vscale)));
+            v_store(SUM + i, v_sub(s0, vx_load(Sm + i)));
+            v_store(SUM + i + HALF, v_sub(s1, vx_load(Sm + i + HALF)));
+        }
+#else
+        CV_UNUSED(Sp); CV_UNUSED(Sm); CV_UNUSED(SUM); CV_UNUSED(D); CV_UNUSED(width);
+#endif
+        return i;
+    }
+
+    void scalarRow( const double* Sp, const double* Sm, double* SUM, hfloat* D, int i, int width ) const
+    {
+        for( ; i < width; i++ )
+        {
+            double s0 = SUM[i] + Sp[i];
+            D[i] = saturate_cast<hfloat>(s0*scale);
+            SUM[i] = s0 - Sm[i];
+        }
+    }
+
+    double scale;
 };
 
 template<int SCALE_T, typename ST, typename T>
@@ -1464,6 +1526,10 @@ Ptr<BaseRowFilter> getRowSumFilter(int srcType, int sumType, int ksize, int anch
         return makePtr<RowSum<float, double> >(ksize, anchor);
     if( sdepth == CV_64F && ddepth == CV_64F )
         return makePtr<RowSum<double, double> >(ksize, anchor);
+    if( sdepth == CV_16F && ddepth == CV_64F )
+        return makePtr<RowSum<hfloat, double> >(ksize, anchor);
+    if( sdepth == CV_16BF && ddepth == CV_64F )
+        return makePtr<RowSum<bfloat, double> >(ksize, anchor);
 
     CV_Error_( cv::Error::StsNotImplemented,
         ("Unsupported combination of source format (=%d), and buffer format (=%d)",
@@ -1498,6 +1564,10 @@ static Ptr<BaseColumnFilter> makeColumnSumFilter(int sdepth, int ddepth, int ksi
         return makePtr<ColumnSum<SCALING, int, double> >(ksize, anchor, scale);
     if( ddepth == CV_64F && sdepth == CV_64F )
         return makePtr<ColumnSum<SCALING, double, double> >(ksize, anchor, scale);
+    if( ddepth == CV_16F && sdepth == CV_64F )
+        return makePtr<ColumnSum<SCALING, double, hfloat> >(ksize, anchor, scale);
+    if( ddepth == CV_16BF && sdepth == CV_64F )
+        return makePtr<ColumnSum<SCALING, double, bfloat> >(ksize, anchor, scale);
     return Ptr<BaseColumnFilter>();
 }
 
@@ -1699,6 +1769,27 @@ struct SqrRowSum :
     }
 };
 
+// half rows are widened once, then squared and summed by the float kernel
+template<>
+void SqrRowSum<hfloat, double>::operator()(const uchar* src, uchar* dst, int width, int cn)
+{
+    CV_INSTRUMENT_REGION();
+
+    AutoBuffer<float> buf((width + ksize - 1)*cn);
+    hal::cvt16f32f((const hfloat*)src, buf.data(), (int)buf.size());
+    SqrRowSum<float, double>(ksize, anchor)((const uchar*)buf.data(), dst, width, cn);
+}
+
+template<>
+void SqrRowSum<bfloat, double>::operator()(const uchar* src, uchar* dst, int width, int cn)
+{
+    CV_INSTRUMENT_REGION();
+
+    AutoBuffer<float> buf((width + ksize - 1)*cn);
+    hal::cvt16bf32f((const bfloat*)src, buf.data(), (int)buf.size());
+    SqrRowSum<float, double>(ksize, anchor)((const uchar*)buf.data(), dst, width, cn);
+}
+
 } // namespace anon
 
 Ptr<BaseRowFilter> getSqrRowSumFilter(int srcType, int sumType, int ksize, int anchor)
@@ -1721,6 +1812,10 @@ Ptr<BaseRowFilter> getSqrRowSumFilter(int srcType, int sumType, int ksize, int a
         return makePtr<SqrRowSum<float, double> >(ksize, anchor);
     if( sdepth == CV_64F && ddepth == CV_64F )
         return makePtr<SqrRowSum<double, double> >(ksize, anchor);
+    if( sdepth == CV_16F && ddepth == CV_64F )
+        return makePtr<SqrRowSum<hfloat, double> >(ksize, anchor);
+    if( sdepth == CV_16BF && ddepth == CV_64F )
+        return makePtr<SqrRowSum<bfloat, double> >(ksize, anchor);
 
     CV_Error_( cv::Error::StsNotImplemented,
               ("Unsupported combination of source format (=%d), and buffer format (=%d)",
