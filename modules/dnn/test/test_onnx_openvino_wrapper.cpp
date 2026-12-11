@@ -279,14 +279,12 @@ static bool haveOpenVINODevice(int target)
     return found;
 }
 
-// ENGINE_OPENVINO leaves the precision to OpenVINO, so the tolerances follow the default
-// inference precision of the device the target runs on (the CPU when the device is missing).
-// Anything below f32 (f16 on the GPU, bf16 on CPUs with AMX) gets wider tolerances.
+// ENGINE_OPENVINO asks for f32 on DNN_TARGET_CPU and DNN_TARGET_OPENCL, so these are checked
+// at f32 tolerances on every machine, including CPUs with AMX. DNN_TARGET_OPENCL_FP16 and
+// DNN_TARGET_NPU run at the device's default precision (f16) and get wider tolerances.
 static void targetTolerances(int target, double& l1, double& lInf)
 {
-    const std::string device = haveOpenVINODevice(target) ? openVINODeviceName(target) : "CPU";
-    ov::Core core;
-    if (core.get_property(device, ov::hint::inference_precision) == ov::element::f32)
+    if (target == DNN_TARGET_CPU || target == DNN_TARGET_OPENCL)
     {
         l1 = 1e-5; lInf = 1e-4;
     }
@@ -298,7 +296,7 @@ static void targetTolerances(int target, double& l1, double& lInf)
 
 typedef testing::TestWithParam<cv::dnn::Target> Test_ONNX_OpenVINO_Wrapper_Target;
 
-// Each target runs on its OpenVINO device (CPU, GPU or NPU) at the device's default precision.
+// Each target runs on its OpenVINO device (CPU, GPU or NPU), at f32 for DNN_TARGET_CPU and DNN_TARGET_OPENCL.
 TEST_P(Test_ONNX_OpenVINO_Wrapper_Target, convolution)
 {
     const int target = GetParam();

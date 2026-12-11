@@ -136,10 +136,10 @@ Net readNetFromONNX2_OpenVINO(const String& onnxFile)
 }
 
 // The OpenVINO device for a target set with setPreferableTarget(), or false if ENGINE_OPENVINO
-// does not map the target. DNN_TARGET_OPENCL asks the GPU for f32 (some models, e.g. the
-// PP-OCRv3 text detector, give wrong results at f16); DNN_TARGET_OPENCL_FP16 keeps the GPU's
-// default f16. The other devices run at their default inference precision: f32 on most CPUs,
-// bf16 on CPUs with AMX.
+// does not map the target. DNN_TARGET_CPU and DNN_TARGET_OPENCL are FP32 targets, so they ask
+// the device for f32: CPUs with AMX would otherwise run bf16, and some models, e.g. the PP-OCRv3
+// text detector, give wrong results at the GPU's default f16. DNN_TARGET_OPENCL_FP16 and
+// DNN_TARGET_NPU run at the device's default inference precision.
 static bool openVINODevice(int target, std::string& device)
 {
     switch (target)
@@ -390,12 +390,13 @@ void Net::Impl::finalizeOpenVINO()
     if (eng.compiled)
         return;
 
-    // AUTO unless setPreferableTarget() fixed a device. Only DNN_TARGET_OPENCL sets a precision
-    // (f32 on the GPU); otherwise the device runs at OpenVINO's default inference precision.
+    // AUTO unless setPreferableTarget() fixed a device. DNN_TARGET_CPU and DNN_TARGET_OPENCL ask
+    // for f32; AUTO, DNN_TARGET_OPENCL_FP16 and DNN_TARGET_NPU keep OpenVINO's default precision.
+    // A precision passed in the engine settings is kept, as emplace() does not replace it.
     const std::string device = eng.device;
     ov::Core& core = getCore(device);
     ov::AnyMap properties = compileProperties(core, device);  // a bad setting throws here
-    if (device == "GPU" && eng.gpuF32)
+    if (device == "CPU" || (device == "GPU" && eng.gpuF32))
         properties.emplace(ov::hint::inference_precision.name(), ov::element::f32);
     if (!properties.empty())
     {
