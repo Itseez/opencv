@@ -747,6 +747,189 @@ TEST(Imgproc_PointPolygonTest, regression_10222)
     EXPECT_GT(result, 0) << "Desired result: point is inside polygon - actual result: point is not inside polygon";
 }
 
+TEST(Imgproc_PointPolygonTest, regression_31467)
+{
+    const int lo = -1073741824;
+    const int hi = 1073741824;
+
+    vector<Point> contour = {
+        Point(lo, lo),
+        Point(hi, lo),
+        Point(hi, hi),
+        Point(lo, hi)
+    };
+
+    const Point2f point(0, 0);
+    const double result = cv::pointPolygonTest(contour, point, false);
+
+    EXPECT_GT(result, 0) << "Point should be inside the polygon";
+}
+
+static void checkPointPolygonBothOrientations(const vector<Point>& ccw, const Point2f& pt, int expectedSign)
+{
+    vector<Point> cw(ccw.rbegin(), ccw.rend());
+    const double resCCW = cv::pointPolygonTest(ccw, pt, false);
+    const double resCW  = cv::pointPolygonTest(cw, pt, false);
+    if (expectedSign > 0)
+    {
+        EXPECT_GT(resCCW, 0) << "CCW point " << pt;
+        EXPECT_GT(resCW, 0)  << "CW point " << pt;
+    }
+    else if (expectedSign < 0)
+    {
+        EXPECT_LT(resCCW, 0) << "CCW point " << pt;
+        EXPECT_LT(resCW, 0)  << "CW point " << pt;
+    }
+    else
+    {
+        EXPECT_EQ(resCCW, 0) << "CCW point " << pt;
+        EXPECT_EQ(resCW, 0)  << "CW point " << pt;
+    }
+}
+
+TEST(Imgproc_PointPolygonTest, large_coordinates_bounds_and_regions)
+{
+    // Full INT_MIN / INT_MAX bounding box (use float-exact query points)
+    const int minVal = INT_MIN;
+    const int maxVal = INT_MAX;
+    const vector<Point> fullBox = {
+        Point(minVal, minVal),
+        Point(maxVal, minVal),
+        Point(maxVal, maxVal),
+        Point(minVal, maxVal)
+    };
+    checkPointPolygonBothOrientations(fullBox, Point2f(0.f, 0.f), 1);
+    checkPointPolygonBothOrientations(fullBox, Point2f(2147483520.f, 2147483520.f), 1);
+    checkPointPolygonBothOrientations(fullBox, Point2f(-2147483520.f, 2147483520.f), 1);
+    checkPointPolygonBothOrientations(fullBox, Point2f(static_cast<float>(minVal), static_cast<float>(minVal)), 0);
+    checkPointPolygonBothOrientations(fullBox, Point2f(0.f, static_cast<float>(minVal)), 0);
+    checkPointPolygonBothOrientations(fullBox, Point2f(static_cast<float>(minVal), 0.f), 0);
+
+    // Inset box so INT_MIN lies strictly outside while still exact in float
+    const vector<Point> insetBox = {
+        Point(-2147483520, -2147483520),
+        Point(2147483520, -2147483520),
+        Point(2147483520, 2147483520),
+        Point(-2147483520, 2147483520)
+    };
+    checkPointPolygonBothOrientations(insetBox, Point2f(static_cast<float>(minVal), 0.f), -1);
+    checkPointPolygonBothOrientations(insetBox, Point2f(0.f, static_cast<float>(minVal)), -1);
+    checkPointPolygonBothOrientations(insetBox, Point2f(2147483520.f, 0.f), 0);
+    checkPointPolygonBothOrientations(insetBox, Point2f(0.f, 2147483520.f), 0);
+    checkPointPolygonBothOrientations(insetBox, Point2f(2147483520.f, 2147483520.f), 0);
+
+    // All-negative large region
+    const vector<Point> negBox = {
+        Point(-2000000000, -2000000000),
+        Point(-1000000000, -2000000000),
+        Point(-1000000000, -1000000000),
+        Point(-2000000000, -1000000000)
+    };
+    checkPointPolygonBothOrientations(negBox, Point2f(-1500000000.f, -1500000000.f), 1);
+    checkPointPolygonBothOrientations(negBox, Point2f(-2100000000.f, -1500000000.f), -1);
+    checkPointPolygonBothOrientations(negBox, Point2f(-500000000.f, -1500000000.f), -1);
+    checkPointPolygonBothOrientations(negBox, Point2f(-1000000000.f, -1500000000.f), 0);
+    checkPointPolygonBothOrientations(negBox, Point2f(-1500000000.f, -2000000000.f), 0);
+    checkPointPolygonBothOrientations(negBox, Point2f(-2000000000.f, -2000000000.f), 0);
+
+    // All-positive large region
+    const vector<Point> posBox = {
+        Point(1000000000, 1000000000),
+        Point(2000000000, 1000000000),
+        Point(2000000000, 2000000000),
+        Point(1000000000, 2000000000)
+    };
+    checkPointPolygonBothOrientations(posBox, Point2f(1500000000.f, 1500000000.f), 1);
+    checkPointPolygonBothOrientations(posBox, Point2f(500000000.f, 1500000000.f), -1);
+    checkPointPolygonBothOrientations(posBox, Point2f(2000000000.f, 1500000000.f), 0);
+}
+
+TEST(Imgproc_PointPolygonTest, large_coordinates_64bit_overflow_and_signs)
+{
+    // Individual products exceed INT64_MAX (3e9 * 4e9 = 1.2e19 > 9.22e18)
+    const vector<Point> triOverflow = {
+        Point(-2000000000, -2000000000),
+        Point(2000000000, -2000000000),
+        Point(2000000000, 2000000000)
+    };
+    checkPointPolygonBothOrientations(triOverflow, Point2f(0.f, 1000000000.f), -1);
+    checkPointPolygonBothOrientations(triOverflow, Point2f(1000000000.f, 0.f), 1);
+    checkPointPolygonBothOrientations(triOverflow, Point2f(0.f, 0.f), 0);
+
+    // Opposite-sign products: s1 = +1 (6e18), s2 = -1 (-4e18), P1 - P2 = 1e19 > INT64_MAX
+    const vector<Point> triOppositePosNeg = {
+        Point(0, -2000000000),
+        Point(2000000000, 2000000000),
+        Point(-2000000000, 2000000000)
+    };
+    checkPointPolygonBothOrientations(triOppositePosNeg, Point2f(-1000000000.f, 1000000000.f), 1);
+    checkPointPolygonBothOrientations(triOppositePosNeg, Point2f(-1000000000.f, 0.f), 0);
+    checkPointPolygonBothOrientations(triOppositePosNeg, Point2f(-1500000000.f, 0.f), -1);
+
+    // Opposite-sign products: s1 = -1 (-9e18), s2 = +1 (4e18), P1 - P2 = -1.3e19 < INT64_MIN
+    const vector<Point> triOppositeNegPos = {
+        Point(-1000000000, 2000000000),
+        Point(-2000000000, -2000000000),
+        Point(2000000000, -2000000000)
+    };
+    checkPointPolygonBothOrientations(triOppositeNegPos, Point2f(-2000000000.f, -1000000000.f), -1);
+    checkPointPolygonBothOrientations(triOppositeNegPos, Point2f(-1000000000.f, -1000000000.f), 1);
+
+    // Near-equal 60-bit positive products differing by exactly 1 (would round equal in double)
+    // Shifted so query points (0,0) and (1,1) are exact in float:
+    // (0,0): 536870912 * 1073741827 = 576460753914036224 vs 536870913 * 1073741825 = 576460753914036225 (diff = -1)
+    // (1,1): 536870913 * 1073741827 = 576460754987778051 vs 536870914 * 1073741825 = 576460754987778050 (diff = +1)
+    const vector<Point> triClosePos = {
+        Point(-536870913, -536870912),
+        Point(536870914, 536870913),
+        Point(-536870913, 536870913)
+    };
+    checkPointPolygonBothOrientations(triClosePos, Point2f(0.f, 0.f), -1);
+    checkPointPolygonBothOrientations(triClosePos, Point2f(1.f, 1.f), 1);
+
+    // Near-equal 60-bit negative products differing by exactly 1 (s1 == s2 == -1)
+    // (0,0): -536870912 * 1073741827 = -576460753914036224 vs -536870913 * 1073741825 = -576460753914036225 (diff = +1)
+    // (-1,1): -536870913 * 1073741827 = -576460754987778051 vs -536870914 * 1073741825 = -576460754987778050 (diff = -1)
+    const vector<Point> triCloseNeg = {
+        Point(536870913, -536870912),
+        Point(-536870914, 536870913),
+        Point(536870913, 536870913)
+    };
+    checkPointPolygonBothOrientations(triCloseNeg, Point2f(0.f, 0.f), -1);
+    checkPointPolygonBothOrientations(triCloseNeg, Point2f(-1.f, 1.f), 1);
+
+    // Exact collinear midpoint on large diagonal edge (equal non-zero 60-bit products)
+    const vector<Point> triExactCollinear = {
+        Point(-536870913, -536870912),
+        Point(536870913, 536870912),
+        Point(-536870913, 536870912)
+    };
+    checkPointPolygonBothOrientations(triExactCollinear, Point2f(0.f, 0.f), 0);
+
+    // Repeated consecutive vertices and degenerate 1- / 2-point contours
+    const vector<Point> repeatedVertices = {
+        Point(-2000000000, -2000000000),
+        Point(-2000000000, -2000000000),
+        Point(2000000000, -2000000000),
+        Point(2000000000, 2000000000),
+        Point(-2000000000, 2000000000)
+    };
+    EXPECT_GT(cv::pointPolygonTest(repeatedVertices, Point2f(0.f, 0.f), false), 0);
+    EXPECT_EQ(cv::pointPolygonTest(repeatedVertices, Point2f(-2000000000.f, -2000000000.f), false), 0);
+    EXPECT_LT(cv::pointPolygonTest(repeatedVertices, Point2f(-2100000000.f, 0.f), false), 0);
+
+    const vector<Point> twoPoints = {
+        Point(INT_MIN, INT_MIN),
+        Point(2000000000, 2000000000)
+    };
+    EXPECT_EQ(cv::pointPolygonTest(twoPoints, Point2f(static_cast<float>(INT_MIN), static_cast<float>(INT_MIN)), false), 0);
+    EXPECT_LT(cv::pointPolygonTest(twoPoints, Point2f(0.f, 500000000.f), false), 0);
+
+    const vector<Point> onePoint = { Point(INT_MIN, INT_MIN) };
+    EXPECT_EQ(cv::pointPolygonTest(onePoint, Point2f(static_cast<float>(INT_MIN), static_cast<float>(INT_MIN)), false), 0);
+    EXPECT_LT(cv::pointPolygonTest(onePoint, Point2f(0.f, 0.f), false), 0);
+}
+
 TEST(Imgproc_minEnclosingTriangle, regression_17585)
 {
     const int N = 3;
