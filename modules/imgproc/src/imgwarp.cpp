@@ -1705,7 +1705,12 @@ void cv::remap( InputArray _src, OutputArray _dst,
                     CV_CPU_DISPATCH(remapLinearInvoker_32FC4, ((const float*)src_data, src_step, src_rows, src_cols, (float*)dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
                     break;
                 }
-                // no default
+                default: {
+                    if (depth == CV_8U || depth == CV_16U || depth == CV_32F) {
+                        CV_CPU_DISPATCH(warpLinearInvoker_generic, (src.type(), src_data, src_step, src_rows, src_cols, dst_data, dst_step, dst_rows, dst_cols, borderType, borderValue.val, nullptr, 0, map1_data, map1_step, map2_data, map2_step, hasRelativeFlag), CV_CPU_DISPATCH_MODES_ALL);
+                    }
+                    break;
+                }
             }
         }
     }
@@ -2491,7 +2496,13 @@ static void warpAffine(int src_type,
                 CV_CPU_DISPATCH(warpAffineLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
-            // no default
+            default: {
+                const int depth = CV_MAT_DEPTH(src_type);
+                if (depth == CV_8U || depth == CV_16U || depth == CV_32F) {
+                    CV_CPU_DISPATCH(warpLinearInvoker_generic, (src_type, src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, borderType, borderValue, M, 2, nullptr, 0, nullptr, 0, false), CV_CPU_DISPATCH_MODES_ALL);
+                }
+                break;
+            }
         }
     }
 
@@ -3087,7 +3098,13 @@ static void warpPerspective(int src_type,
                 CV_CPU_DISPATCH(warpPerspectiveLinearInvoker_32FC4, ((const float*)src_data, src_step, src_height, src_width, (float*)dst_data, dst_step, dst_height, dst_width, M, borderType, borderValue), CV_CPU_DISPATCH_MODES_ALL);
                 break;
             }
-            // no default
+            default: {
+                const int depth = CV_MAT_DEPTH(src_type);
+                if (depth == CV_8U || depth == CV_16U || depth == CV_32F) {
+                    CV_CPU_DISPATCH(warpLinearInvoker_generic, (src_type, src_data, src_step, src_height, src_width, dst_data, dst_step, dst_height, dst_width, borderType, borderValue, M, 3, nullptr, 0, nullptr, 0, false), CV_CPU_DISPATCH_MODES_ALL);
+                }
+                break;
+            }
         }
     }
 

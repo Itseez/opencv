@@ -191,6 +191,44 @@ PERF_TEST_P( TestRemap, map1_32fc2,
     SANITY_CHECK_NOTHING();
 }
 
+typedef TestBaseWithParam< tuple<Size, int, MatType> > TestWarpLinearOtherChannels;
+
+PERF_TEST_P(TestWarpLinearOtherChannels, linear,
+            Combine(Values(szVGA, sz1080p),
+                    Values(0, 1, 2), // warpAffine, warpPerspective, remap
+                    Values(CV_8UC2, CV_8UC(5), CV_8UC(16), CV_16UC2, CV_16UC(5), CV_32FC2, CV_32FC(5), CV_32FC(16))))
+{
+    const Size size = get<0>(GetParam());
+    const int transform = get<1>(GetParam());
+    const int type = get<2>(GetParam());
+    Mat src(size, type), dst(size, type);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+    const Matx33d matrix(0.877, 0.2025, -1.5, -0.2025, 0.877, 6.2, 1e-4, -5e-5, 1);
+    const Matx23d affine = matrix.get_minor<2, 3>(0, 0);
+    Mat mapx(size, CV_32FC1), mapy(size, CV_32FC1);
+    for (int y = 0; y < size.height; y++)
+    {
+        for (int x = 0; x < size.width; x++)
+        {
+            mapx.at<float>(y, x) = 0.877f*x + 0.2025f*y - 1.5f;
+            mapy.at<float>(y, x) = -0.2025f*x + 0.877f*y + 6.2f;
+        }
+    }
+    declare.in(src).out(dst);
+
+    TEST_CYCLE()
+    {
+        if (transform == 0)
+            warpAffine(src, dst, affine, size, INTER_LINEAR | WARP_INVERSE_MAP);
+        else if (transform == 1)
+            warpPerspective(src, dst, matrix, size, INTER_LINEAR | WARP_INVERSE_MAP);
+        else
+            remap(src, dst, mapx, mapy, INTER_LINEAR);
+    }
+    SANITY_CHECK_NOTHING();
+}
+
 CV_ENUM(BorderModeCubic, BORDER_CONSTANT, BORDER_REPLICATE, BORDER_TRANSPARENT)
 typedef TestBaseWithParam< tuple<Size, BorderModeCubic, MatType> > TestWarpCubic;
 
