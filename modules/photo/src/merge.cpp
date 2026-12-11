@@ -683,10 +683,12 @@ public:
             LUT(lutImages[i], weight_lut, w);
             LUT(lutImages[i], response, im);
 
-            result += times.at<float>((int)i) * w.mul(im);
-            wsum += times.at<float>((int)i) * times.at<float>((int)i) * w;
+            float t = times.at<float>((int)i);
+            scaleAdd(w.mul(im), t, result, result);
+            scaleAdd(w, t * t, wsum, wsum);
         }
-        result = result.mul(1 / (wsum + Scalar::all(DBL_EPSILON)));
+        wsum.reshape(1) += DBL_EPSILON;
+        result = result.mul(1 / wsum);
     }
 
     void process(InputArrayOfArrays src, OutputArray dst, InputArray times) CV_OVERRIDE
