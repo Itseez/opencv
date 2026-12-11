@@ -37,6 +37,7 @@
  *********************************************************************/
 
 #include "precomp.hpp"
+#include "phasecorr_internal.hpp"
 #include <vector>
 #include "opencv2/core/hal/intrin.hpp"
 
@@ -159,7 +160,7 @@ static void magSpectrums( InputArray _src, OutputArray _dst)
     }
 }
 
-static void fftShift(InputOutputArray _out)
+void fftShift(InputOutputArray _out)
 {
     Mat out = _out.getMat();
 
