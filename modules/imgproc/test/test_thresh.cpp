@@ -657,4 +657,42 @@ TEST(Imgproc_Threshold, accuracyOtsu)
     }
 }
 
+TEST(Imgproc_Threshold, accuracyTriangle)
+{
+    RNG& rng = theRNG();
+    const int baseTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV,
+        THRESH_TRUNC,
+        THRESH_TOZERO,
+        THRESH_TOZERO_INV
+    };
+
+    Mat skewed(48, 64, CV_8UC1);
+    rng.fill(skewed, RNG::NORMAL, Scalar(40), Scalar(18));
+    skewed.colRange(48, 64).setTo(Scalar(220));
+
+    Mat uniform(32, 40, CV_8UC1);
+    rng.fill(uniform, RNG::UNIFORM, Scalar(0), Scalar(256));
+
+    const Mat inputs[] = { skewed, uniform };
+    const double maxval = 200.0;
+
+    for (size_t ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii)
+    {
+        const Mat& src = inputs[ii];
+        for (size_t ti = 0; ti < sizeof(baseTypes) / sizeof(baseTypes[0]); ++ti)
+        {
+            const int baseType = baseTypes[ti];
+            Mat dst, ref;
+            const double retThresh = cv::threshold(src, dst, 0.0, maxval, baseType | THRESH_TRIANGLE);
+            EXPECT_GE(retThresh, 0.0);
+            EXPECT_LE(retThresh, 255.0);
+            calcThresholdRef(src, ref, retThresh, maxval, baseType);
+            EXPECT_EQ(0.0, cvtest::norm(dst, ref, NORM_INF))
+                << "Triangle output mismatch: input=" << ii << " type=" << baseType;
+        }
+    }
+}
+
 }} // namespace
