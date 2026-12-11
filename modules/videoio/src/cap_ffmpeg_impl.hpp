@@ -1724,6 +1724,13 @@ bool CvCapture_FFMPEG::grabFrame()
     }
 
     if (valid) {
+        if (!rawMode && (frame.width != picture->width || frame.height != picture->height))
+        {
+            // A decoder can change resolution without updating the stream parameters.
+            frame.width = picture->width;
+            frame.height = picture->height;
+            frame.data = NULL; // rebuild the conversion buffer on retrieve
+        }
         if (picture_pts == AV_NOPTS_VALUE_) {
             int64_t dts = 0;
             if (!rawMode) {
@@ -1910,15 +1917,10 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
         break; // TODO: return false?
     }
 
-    if( img_convert_ctx == NULL ||
-        frame.width != video_st->CV_FFMPEG_CODEC_FIELD->width ||
-        frame.height != video_st->CV_FFMPEG_CODEC_FIELD->height ||
-        frame.data == NULL )
+    if (img_convert_ctx == NULL || frame.data == NULL)
     {
+        int buffer_width = frame.width, buffer_height = frame.height;
 #if LIBSWSCALE_BUILD >= CALC_FFMPEG_VERSION(6, 4, 100)
-        int buffer_width = video_st->CV_FFMPEG_CODEC_FIELD->width;
-        int buffer_height = video_st->CV_FFMPEG_CODEC_FIELD->height;
-
         // Reproduce sws_getCachedContext but with threads option
         int64_t src_h_chr_pos = -513, dst_h_chr_pos = -513,
                 src_v_chr_pos = -513, dst_v_chr_pos = -513;
@@ -1967,10 +1969,6 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
             }
         }
 #else
-        // Some sws_scale optimizations have some assumptions about alignment of data/step/width/height
-        // Also we use coded_width/height to workaround problem with legacy ffmpeg versions (like n0.8)
-        int buffer_width = context->coded_width, buffer_height = context->coded_height;
-
         img_convert_ctx = sws_getCachedContext(
                 img_convert_ctx,
                 buffer_width, buffer_height,
@@ -2014,8 +2012,6 @@ bool CvCapture_FFMPEG::retrieveFrame(int flag, unsigned char** data, int* step, 
         _opencv_ffmpeg_av_image_fill_arrays(&rgb_picture, rgb_picture.data[0],
                         result_format, buffer_width, buffer_height );
 #endif
-        frame.width = video_st->CV_FFMPEG_CODEC_FIELD->width;
-        frame.height = video_st->CV_FFMPEG_CODEC_FIELD->height;
         frame.data = rgb_picture.data[0];
         frame.step = rgb_picture.linesize[0];
     }

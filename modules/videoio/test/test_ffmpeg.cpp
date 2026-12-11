@@ -107,6 +107,44 @@ TEST(videoio_ffmpeg, image)
     ASSERT_EQ(0, cvtest::norm(image, frame1, NORM_INF));
 }
 
+TEST(videoio_ffmpeg, dynamic_resolution)
+{
+    if (!videoio_registry::hasBackend(CAP_FFMPEG) || !haveImageWriter(".jpg"))
+        throw SkipTestException("FFmpeg backend and a JPEG encoder are required");
+
+    const Size sizes[] = { Size(64, 48), Size(96, 48), Size(96, 32), Size(64, 48) };
+    const string filename = tempfile(".mjpg");
+    vector<Mat> images;
+    {
+        ofstream file(filename.c_str(), ios::binary);
+        for (const Size& size : sizes)
+        {
+            Mat image(size, CV_8UC3, Scalar::all(32));
+            image(Rect(size.width / 2, size.height / 2, size.width / 2, size.height / 2)).setTo(224);
+            images.push_back(image);
+            vector<uchar> jpeg;
+            ASSERT_TRUE(imencode(".jpg", image, jpeg));
+            file.write(reinterpret_cast<const char*>(jpeg.data()), jpeg.size());
+        }
+        ASSERT_TRUE(file.good());
+    }
+
+    VideoCapture cap(filename, CAP_FFMPEG);
+    ASSERT_TRUE(cap.isOpened());
+    for (const Mat& image : images)
+    {
+        ASSERT_TRUE(cap.grab());
+        EXPECT_EQ(image.cols, cap.get(CAP_PROP_FRAME_WIDTH));
+        EXPECT_EQ(image.rows, cap.get(CAP_PROP_FRAME_HEIGHT));
+        Mat frame;
+        ASSERT_TRUE(cap.retrieve(frame));
+        ASSERT_EQ(image.size(), frame.size());
+        EXPECT_LE(cvtest::norm(image, frame, NORM_INF), 2);
+    }
+    cap.release();
+    remove(filename.c_str());
+}
+
 //==========================================================================
 
 typedef tuple<string, int, bool> videoio_read_params_t;
