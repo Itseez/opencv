@@ -446,8 +446,8 @@ TEST(Video_ECC_Test_Compute, properties) {
 
     testECCProperties(x, 1e-5f);
     testECCProperties(x_f64, 1e-5f);
-    testECCProperties(x_u8, 1);
-    testECCProperties(x_u16, 1);
+    testECCProperties(x_u8, 1e-2f);
+    testECCProperties(x_u16, 1e-5f);
 }
 
 TEST(Video_ECC_Test_Compute, accuracy) {
@@ -513,5 +513,248 @@ TEST(Video_ECC_BoolMask, matches_uchar_mask) {
 
     EXPECT_LE(cv::norm(warp_bool, warp_uchar, NORM_INF), 1e-5);
 }
+
+static Mat makeEccPattern(Size sz, int type)
+{
+    Mat img(sz, CV_32F);
+    theRNG().fill(img, RNG::UNIFORM, 20, 220);
+    GaussianBlur(img, img, Size(15, 15), 4.0);
+    for (int y = 0; y < sz.height; ++y)
+    {
+        float* row = img.ptr<float>(y);
+        for (int x = 0; x < sz.width; ++x)
+            row[x] += 40.f * (std::sin(x * 0.12f) + std::cos(y * 0.12f));
+    }
+    Mat out;
+    img.convertTo(out, type);
+    return out;
+}
+
+typedef testing::TestWithParam<int> Video_ECC_EmptyWarp;
+
+TEST_P(Video_ECC_EmptyWarp, initializes_and_recovers_warp)
+{
+    const int motionType = GetParam();
+    const Size sz(96, 96);
+    Mat tmpl = makeEccPattern(sz, CV_8UC1);
+
+    Mat trueWarp = Mat::eye(motionType == MOTION_HOMOGRAPHY ? 3 : 2, 3, CV_32F);
+    trueWarp.at<float>(0, 2) = 2.5f;
+    trueWarp.at<float>(1, 2) = -1.5f;
+    if (motionType == MOTION_EUCLIDEAN || motionType == MOTION_AFFINE || motionType == MOTION_HOMOGRAPHY)
+    {
+        const double angle = 0.08;
+        trueWarp.at<float>(0, 0) = (float)std::cos(angle);
+        trueWarp.at<float>(0, 1) = (float)-std::sin(angle);
+        trueWarp.at<float>(1, 0) = (float)std::sin(angle);
+        trueWarp.at<float>(1, 1) = (float)std::cos(angle);
+    }
+    if (motionType == MOTION_AFFINE || motionType == MOTION_HOMOGRAPHY)
+    {
+        trueWarp.at<float>(0, 1) += 0.02f;
+    }
+    if (motionType == MOTION_HOMOGRAPHY)
+    {
+        trueWarp.at<float>(2, 0) = 1e-4f;
+        trueWarp.at<float>(2, 1) = -1e-4f;
+    }
+
+    Mat input;
+    if (motionType == MOTION_HOMOGRAPHY)
+        warpPerspective(tmpl, input, trueWarp, sz, INTER_LINEAR, BORDER_REFLECT_101);
+    else
+        warpAffine(tmpl, input, trueWarp, sz, INTER_LINEAR, BORDER_REFLECT_101);
+
+    Mat warp;
+    ASSERT_TRUE(warp.empty());
+
+    const TermCriteria criteria(TermCriteria::COUNT + TermCriteria::EPS, 100, 1e-6);
+    double rho = findTransformECC(tmpl, input, warp, motionType, criteria);
+
+    EXPECT_GT(rho, 0.95);
+    ASSERT_FALSE(warp.empty());
+    EXPECT_EQ(motionType == MOTION_HOMOGRAPHY ? 3 : 2, warp.rows);
+    EXPECT_EQ(3, warp.cols);
+    EXPECT_EQ(CV_32FC1, warp.type());
+
+    double tol = (motionType == MOTION_HOMOGRAPHY) ? 0.2 : 0.1;
+    EXPECT_LE(cv::norm(warp(Rect(0, 0, 3, 2)), trueWarp(Rect(0, 0, 3, 2)), NORM_INF), tol);
+}
+
+INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_EmptyWarp,
+    testing::Values(MOTION_TRANSLATION, MOTION_EUCLIDEAN, MOTION_AFFINE, MOTION_HOMOGRAPHY));
+
+typedef testing::TestWithParam<double> Video_ECC_EuclideanLargeAngle;
+
+TEST_P(Video_ECC_EuclideanLargeAngle, converges_past_90_degrees)
+{
+    const double angleDeg = GetParam();
+    const double trueRad = angleDeg * CV_PI / 180.0;
+    const Size sz(128, 128);
+    Mat tmpl = makeEccPattern(sz, CV_32FC1);
+
+    // Rotate around image center so the pattern stays inside the frame for |angle| > 90 deg
+    Mat trueWarp = getRotationMatrix2D(Point2f(sz.width * 0.5f, sz.height * 0.5f), -angleDeg, 1.0);
+    trueWarp.convertTo(trueWarp, CV_32F);
+    trueWarp.at<float>(0, 2) += 1.5f;
+    trueWarp.at<float>(1, 2) -= 1.0f;
+
+    Mat input;
+    warpAffine(tmpl, input, trueWarp, sz, INTER_LINEAR, BORDER_REFLECT_101);
+
+    Mat warp = getRotationMatrix2D(Point2f(sz.width * 0.5f, sz.height * 0.5f), -(angleDeg - 3.0), 1.0);
+    warp.convertTo(warp, CV_32F);
+    warp.at<float>(0, 2) = trueWarp.at<float>(0, 2) - 1.0f;
+    warp.at<float>(1, 2) = trueWarp.at<float>(1, 2) + 1.0f;
+
+    const TermCriteria criteria(TermCriteria::COUNT + TermCriteria::EPS, 60, 1e-6);
+    double rho = findTransformECC(tmpl, input, warp, MOTION_EUCLIDEAN, criteria);
+
+    EXPECT_GT(rho, 0.90);
+    EXPECT_FALSE(cvIsNaN(rho));
+    double estAngle = std::atan2((double)warp.at<float>(1, 0), (double)warp.at<float>(0, 0));
+    double angleDiff = std::abs(std::atan2(std::sin(estAngle - trueRad), std::cos(estAngle - trueRad)));
+    EXPECT_LT(angleDiff, 0.02);
+
+    // Also verify multiscale Euclidean path preserves angles past +/-90 deg
+    Mat msWarp = getRotationMatrix2D(Point2f(sz.width * 0.5f, sz.height * 0.5f), -(angleDeg - 3.0), 1.0);
+    msWarp.convertTo(msWarp, CV_32F);
+    msWarp.at<float>(0, 2) = trueWarp.at<float>(0, 2) - 1.0f;
+    msWarp.at<float>(1, 2) = trueWarp.at<float>(1, 2) + 1.0f;
+
+    ECCParameters msParams;
+    msParams.motionType = MOTION_EUCLIDEAN;
+    msParams.criteria = criteria;
+    double msRho = findTransformECCMultiScale(tmpl, input, msWarp, msParams);
+    EXPECT_GT(msRho, 0.90);
+    EXPECT_FALSE(cvIsNaN(msRho));
+    double msEstAngle = std::atan2((double)msWarp.at<float>(1, 0), (double)msWarp.at<float>(0, 0));
+    double msAngleDiff = std::abs(std::atan2(std::sin(msEstAngle - trueRad), std::cos(msEstAngle - trueRad)));
+    EXPECT_LT(msAngleDiff, 0.02);
+}
+
+INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_EuclideanLargeAngle,
+    testing::Values(110.0, -110.0, 135.0, -135.0, 170.0));
+
+typedef testing::TestWithParam<MatType> Video_ECC_ComputeMultichannel;
+
+TEST_P(Video_ECC_ComputeMultichannel, matches_fp64_reference)
+{
+    const int type = GetParam();
+    const Size sz(40, 32);
+    Mat a(sz, type), b(sz, type);
+    theRNG().fill(a, RNG::UNIFORM, 10, 200);
+    theRNG().fill(b, RNG::UNIFORM, 10, 200);
+
+    Mat mask(sz, CV_8UC1, Scalar::all(0));
+    mask(Rect(4, 4, 28, 20)) = 255;
+
+    Mat a64, b64;
+    a.convertTo(a64, CV_64FC3);
+    b.convertTo(b64, CV_64FC3);
+
+    EXPECT_NEAR(computeECC(a, a), 1.0, 1e-5);
+    EXPECT_NEAR(computeECC(a, b), computeECC(a64, b64), 1e-5);
+    EXPECT_NEAR(computeECC(a, b, mask), computeECC(a64, b64, mask), 1e-5);
+
+    Mat constantImg(sz, type, Scalar(42, 42, 42));
+    EXPECT_DOUBLE_EQ(0.0, computeECC(constantImg, a));
+
+    Mat emptyMask(sz, CV_8UC1, Scalar::all(0));
+    EXPECT_DOUBLE_EQ(0.0, computeECC(a, b, emptyMask));
+
+    Mat wrongSize(Size(sz.width + 1, sz.height), type);
+    EXPECT_THROW(computeECC(a, wrongSize), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_ComputeMultichannel,
+    testing::Values(CV_8UC3, CV_16UC3, CV_32FC3, CV_64FC3));
+
+TEST(Video_ECC_MaskFixes, template_bool_mask_and_large_epsilon)
+{
+    const Size sz(80, 80);
+    Mat tmpl = makeEccPattern(sz, CV_8UC1);
+    Mat shift = Mat_<float>({2, 3}, {1.f, 0.f, 2.f, 0.f, 1.f, -1.f});
+    Mat input;
+    warpAffine(tmpl, input, shift, sz, INTER_LINEAR + WARP_INVERSE_MAP);
+
+    // Add bright distractor outside the masked region
+    input(Rect(0, 0, 10, 80)) = 255;
+
+    Mat_<bool> tmplBoolMask(sz, false);
+    tmplBoolMask(Rect(14, 14, 52, 52)) = true;
+
+    Mat tmplUcharMask(sz, CV_8UC1, Scalar::all(0));
+    tmplUcharMask(Rect(14, 14, 52, 52)) = 255;
+
+    Mat inMask(sz, CV_8UC1, Scalar::all(0));
+    inMask(Rect(12, 10, 56, 60)) = 255;
+
+    const TermCriteria criteria(TermCriteria::COUNT + TermCriteria::EPS, 40, 1e-6);
+    Mat warpBool = Mat::eye(2, 3, CV_32F);
+    Mat warpUchar = Mat::eye(2, 3, CV_32F);
+
+    double rhoBool = findTransformECCWithMask(tmpl, input, tmplBoolMask, inMask, warpBool, MOTION_TRANSLATION, criteria);
+    double rhoUchar = findTransformECCWithMask(tmpl, input, tmplUcharMask, inMask, warpUchar, MOTION_TRANSLATION, criteria);
+
+    EXPECT_GT(rhoBool, 0.99);
+    EXPECT_NEAR(rhoBool, rhoUchar, 1e-6);
+    EXPECT_LE(cv::norm(warpBool, warpUchar, NORM_INF), 1e-5);
+
+    // Large epsilon (> 0.5) must still run at least one iteration
+    Mat warpLargeEps = Mat::eye(2, 3, CV_32F);
+    double rhoLargeEps = findTransformECCWithMask(tmpl, input, tmplBoolMask, inMask, warpLargeEps,
+                                                  MOTION_TRANSLATION, TermCriteria(TermCriteria::COUNT + TermCriteria::EPS, 20, 0.75));
+    EXPECT_GT(rhoLargeEps, 0.9);
+
+    // Disjoint masks must fail cleanly instead of producing NaN
+    Mat disjointInMask(sz, CV_8UC1, Scalar::all(0));
+    disjointInMask(Rect(0, 0, 8, 8)) = 255;
+    Mat warpDisjoint = Mat::eye(2, 3, CV_32F);
+    EXPECT_THROW(findTransformECCWithMask(tmpl, input, tmplBoolMask, disjointInMask, warpDisjoint,
+                                          MOTION_TRANSLATION, criteria), cv::Exception);
+
+    // Non-empty inputMask with empty templateMask must ignore bright masked-out distractors
+    Mat warpInputOnly = Mat::eye(2, 3, CV_32F);
+    double rhoInputOnly = findTransformECC(tmpl, input, warpInputOnly, MOTION_TRANSLATION, criteria, inMask);
+    EXPECT_GT(rhoInputOnly, 0.99);
+    EXPECT_NEAR(warpInputOnly.at<float>(0, 2), -2.f, 0.05f);
+    EXPECT_NEAR(warpInputOnly.at<float>(1, 2), 1.f, 0.05f);
+}
+
+typedef testing::TestWithParam<MatType> Video_ECC_InputTypes;
+
+TEST_P(Video_ECC_InputTypes, recovers_affine_across_depths_and_channels)
+{
+    const int type = GetParam();
+    const Size sz(96, 96);
+    Mat tmpl(sz, type);
+    if (CV_MAT_CN(type) == 1)
+    {
+        tmpl = makeEccPattern(sz, type);
+    }
+    else
+    {
+        std::vector<Mat> ch(3);
+        for (int c = 0; c < 3; ++c)
+            ch[c] = makeEccPattern(sz, CV_MAT_DEPTH(type));
+        cv::merge(ch, tmpl);
+    }
+
+    Mat trueWarp = Mat_<float>({2, 3}, {1.02f, -0.04f, 2.0f, 0.03f, 0.99f, -1.5f});
+    Mat input;
+    warpAffine(tmpl, input, trueWarp, sz, INTER_LINEAR, BORDER_REFLECT_101);
+
+    Mat warp;
+    const TermCriteria criteria(TermCriteria::COUNT + TermCriteria::EPS, 80, 1e-6);
+    double rho = findTransformECC(tmpl, input, warp, MOTION_AFFINE, criteria);
+
+    EXPECT_GT(rho, 0.95);
+    ASSERT_FALSE(warp.empty());
+    EXPECT_LE(cv::norm(warp, trueWarp, NORM_INF), 0.2);
+}
+
+INSTANTIATE_TEST_CASE_P(Video_ECC, Video_ECC_InputTypes,
+    testing::Values(CV_8UC1, CV_8UC3, CV_16UC1, CV_16UC3, CV_32FC1, CV_32FC3, CV_64FC1, CV_64FC3));
 }  // namespace
 }  // namespace opencv_test

@@ -275,7 +275,7 @@ static void update_warping_matrix_ECC(Mat& map_matrix, const Mat& update, const 
     }
     if (motionType == MOTION_EUCLIDEAN) {
         double new_theta = updatePtr[0];
-        new_theta += asin(mapPtr[3]);
+        new_theta += std::atan2((double)mapPtr[3], (double)mapPtr[0]);
 
         mapPtr[2] += updatePtr[1];
         mapPtr[5] += updatePtr[2];
@@ -285,12 +285,40 @@ static void update_warping_matrix_ECC(Mat& map_matrix, const Mat& update, const 
     }
 }
 
+static Mat prepareEccMask(InputArray mask, Size expectedSize, int gaussFiltSize)
+{
+    Mat maskMat = mask.getMat();
+    CV_Assert(maskMat.size() == expectedSize);
+    CV_Assert(maskMat.channels() == 1);
+
+    Mat maskFloat;
+    if (maskMat.depth() == CV_Bool)
+    {
+        maskMat.convertTo(maskFloat, CV_32F);
+    }
+    else
+    {
+        Mat binMask;
+        threshold(maskMat, binMask, 0, 1, THRESH_BINARY);
+        binMask.convertTo(maskFloat, CV_32F);
+    }
+    GaussianBlur(maskFloat, maskFloat, Size(gaussFiltSize, gaussFiltSize), 0, 0);
+    // Change threshold.
+    maskFloat *= (0.5 / 0.95);
+    // Rounding conversion.
+    Mat outMask;
+    maskFloat.convertTo(outMask, CV_8U);
+    return outMask;
+}
+
 /** Function that computes enhanced corelation coefficient from Georgios et.al. 2008
  *   See https://github.com/opencv/opencv/issues/12432
  */
 double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArray inputMask) {
     CV_Assert(!templateImage.empty());
     CV_Assert(!inputImage.empty());
+    CV_Assert(templateImage.size() == inputImage.size());
+    CV_Assert(inputMask.empty() || (inputMask.size() == templateImage.size() && inputMask.channels() == 1));
 
     CV_Assert(templateImage.channels() == 1 || templateImage.channels() == 3);
 
@@ -300,9 +328,13 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
     Scalar meanTemplate, sdTemplate;
 
     int active_pixels = inputMask.empty() ? templateImage.size().area() : countNonZero(inputMask);
-    int type = templateImage.type();
+    if (active_pixels == 0)
+        return 0.0;
+
+    const int depth = templateImage.depth();
+    const int cn = templateImage.channels();
+    int zmType = templateImage.type();
     meanStdDev(templateImage, meanTemplate, sdTemplate, inputMask);
-    Mat templateImage_zeromean = Mat::zeros(templateImage.size(), templateImage.type());
     Mat templateMat = templateImage.getMat();
     Mat inputMat = inputImage.getMat();
 
@@ -312,23 +344,27 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
      * ultimately results in an incorrect ECC. To circumvent this problem, if unsigned ints are provided,
      * we convert them to a signed ints with larger resolution for the subtraction step.
      */
-    if (type == CV_8U || type == CV_16U) {
-        int newType = type == CV_8U ? CV_16S : CV_32S;
+    if (depth == CV_8U || depth == CV_16U) {
+        zmType = CV_MAKETYPE(CV_64F, cn);
         Mat templateMatConverted, inputMatConverted;
-        templateMat.convertTo(templateMatConverted, newType);
+        templateMat.convertTo(templateMatConverted, zmType);
         cv::swap(templateMat, templateMatConverted);
-        inputMat.convertTo(inputMatConverted, newType);
+        inputMat.convertTo(inputMatConverted, zmType);
         cv::swap(inputMat, inputMatConverted);
     }
+    Mat templateImage_zeromean = Mat::zeros(templateImage.size(), zmType);
     subtract(templateMat, meanTemplate, templateImage_zeromean, inputMask);
     double templateImagenorm = std::sqrt(active_pixels * cv::norm(sdTemplate, NORM_L2SQR));
 
     Scalar meanInput, sdInput;
 
-    Mat inputImage_zeromean = Mat::zeros(inputImage.size(), inputImage.type());
+    Mat inputImage_zeromean = Mat::zeros(inputImage.size(), zmType);
     meanStdDev(inputImage, meanInput, sdInput, inputMask);
     subtract(inputMat, meanInput, inputImage_zeromean, inputMask);
     double inputImagenorm = std::sqrt(active_pixels * norm(sdInput, NORM_L2SQR));
+
+    if (templateImagenorm <= DBL_EPSILON || inputImagenorm <= DBL_EPSILON)
+        return 0.0;
 
     return templateImage_zeromean.dot(inputImage_zeromean) / (templateImagenorm * inputImagenorm);
 }
@@ -362,7 +398,7 @@ double cv::findTransformECCWithMask( InputArray templateImage,
 
         warpMatrix.create(rowCount, 3, CV_32FC1);
         map = warpMatrix.getMat();
-        map = Mat::eye(rowCount, 3, CV_32F);
+        setIdentity(map);
     }
 
     if (!(src.type() == dst.type()))
@@ -464,11 +500,7 @@ double cv::findTransformECCWithMask( InputArray templateImage,
     }
     else
     {
-        threshold(templateMask, templtMask, 0, 1, THRESH_BINARY);
-        templtMask.convertTo(templtMask, CV_32F);
-        GaussianBlur(templtMask, templtMask, Size(gaussFiltSize, gaussFiltSize), 0, 0);
-        templtMask *= (0.5/0.95);
-        templtMask.convertTo(templtMask, CV_8U);
+        templtMask = prepareEccMask(templateMask, Size(ws, hs), gaussFiltSize);
     }
 
     //to use it for mask warping
@@ -479,22 +511,7 @@ double cv::findTransformECCWithMask( InputArray templateImage,
     }
     else
     {
-        Mat preMaskFloat;
-        Mat inputMaskMat = inputMask.getMat();
-        if (inputMaskMat.depth() == CV_Bool)
-        {
-            inputMaskMat.convertTo(preMaskFloat, CV_32F);
-        }
-        else
-        {
-            threshold(inputMaskMat, preMask, 0, 1, THRESH_BINARY);
-            preMask.convertTo(preMaskFloat, CV_32F);
-        }
-        GaussianBlur(preMaskFloat, preMaskFloat, Size(gaussFiltSize, gaussFiltSize), 0, 0);
-        // Change threshold.
-        preMaskFloat *= (0.5/0.95);
-        // Rounding conversion.
-        preMaskFloat.convertTo(preMask, CV_8U);
+        preMask = prepareEccMask(inputMask, Size(wd, hd), gaussFiltSize);
 
         // If there's no template mask, we can apply image masks to gradients only once.
         // Otherwise, we'll need to combine the template and image masks at each iteration.
@@ -523,8 +540,8 @@ double cv::findTransformECCWithMask( InputArray templateImage,
 
     // iteratively update map_matrix
     double rho = -1;
-    double last_rho = -termination_eps;
-    for (int i = 1; (i <= numberOfIterations) && (fabs(rho - last_rho) >= termination_eps); i++) {
+    double last_rho = -1.0 - std::max(0.0, termination_eps);
+    for (int i = 1; (i <= numberOfIterations) && (i == 1 || fabs(rho - last_rho) >= termination_eps); i++) {
         // warp-back portion of the inputImage and gradients to the coordinate space of the templateImage
         if (motionType != MOTION_HOMOGRAPHY) {
             warpAffine(imageFloat, imageWarped, map, imageWarped.size(), imageFlags);
@@ -541,10 +558,19 @@ double cv::findTransformECCWithMask( InputArray templateImage,
         if (!templateMask.empty())
         {
             cv::bitwise_and(imageMask, templtMask, imageMask);
+        }
 
+        if (!templateMask.empty() || !inputMask.empty())
+        {
             cv::Mat zeroMask = (imageMask == 0);
             gradientXWarped.setTo(0, zeroMask);
             gradientYWarped.setTo(0, zeroMask);
+        }
+
+        int validPixels = countNonZero(imageMask);
+        if (validPixels == 0)
+        {
+            CV_Error(Error::StsNoConv, "No overlapping valid pixels in mask");
         }
 
         Scalar imgMean, imgStd, tmpMean, tmpStd;
@@ -555,7 +581,6 @@ double cv::findTransformECCWithMask( InputArray templateImage,
         templateZM = Mat::zeros(templateZM.rows, templateZM.cols, templateZM.type());
         subtract(templateFloat, tmpMean, templateZM, imageMask);  // zero-mean template
 
-        int validPixels = countNonZero(imageMask);
         double tmpNorm = std::sqrt(validPixels * cv::norm(tmpStd, cv::NORM_L2SQR));
         double imgNorm = std::sqrt(validPixels * cv::norm(imgStd, cv::NORM_L2SQR));
 
