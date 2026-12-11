@@ -760,7 +760,7 @@ struct RemapBilinearVecC1<T, float>
                    const ushort* FXY, const float* wtab, int dx, int X1, int off_y) const
     {
         const int depth = DataType<T>::depth;
-        if (depth != CV_32F && depth != CV_16U && depth != CV_16S)
+        if (depth != CV_32F && depth != CV_16U && depth != CV_16S && !isHalfFloat(depth))
             return 0;
         static const RemapBilinearC1Fn fn = remapBilinearC1_fn();
         return fn(depth, (const uchar*)S0, sstep, (uchar*)D, XY, FXY, wtab, dx, X1, off_y);
@@ -1080,7 +1080,8 @@ struct RemapLanczos4VecC1<T, float>
                    const ushort* FXY, const float* wtab, int dx, int dwidth,
                    unsigned width1, unsigned height1, int off_y) const
     {
-        if constexpr (std::is_same<T, ushort>::value || std::is_same<T, short>::value)
+        if constexpr (std::is_same<T, ushort>::value || std::is_same<T, short>::value ||
+                      std::is_same<T, hfloat>::value || std::is_same<T, bfloat>::value)
         {
             static const RemapWideC1Fn fn = remapLanczos4C1_fn();
             if (!fn)
@@ -1453,6 +1454,9 @@ static bool ocl_remap(InputArray _src, OutputArray _dst, InputArray _map1, Input
     if(!dev.hasFP64() && depth == CV_64F)
         return false;
 
+    if( isHalfFloat(depth) )
+        return false; // no half-float OpenCL kernels yet
+
     if (borderType == BORDER_TRANSPARENT || !(interpolation == INTER_LINEAR || interpolation == INTER_NEAREST)
             || _map1.type() == CV_16SC1 || _map2.type() == CV_16SC1)
         return false;
@@ -1741,14 +1745,18 @@ void cv::remap( InputArray _src, OutputArray _dst,
             remapBilinear<Cast<float, ushort>, RemapNoVec<false>, float, false>,
             remapBilinear<Cast<float, short>, RemapNoVec<false>, float, false>, 0,
             remapBilinear<Cast<float, float>, RemapNoVec<false>, float, false>,
-            remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>, 0
+            remapBilinear<Cast<double, double>, RemapNoVec<false>, float, false>,
+            remapBilinear<Cast<float, hfloat>, RemapNoVec<false>, float, false>,
+            remapBilinear<Cast<float, bfloat>, RemapNoVec<false>, float, false>, 0
         },
         {
             remapBilinear<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, RemapVec_8u<true>, short, true>, 0,
             remapBilinear<Cast<float, ushort>, RemapNoVec<true>, float, true>,
             remapBilinear<Cast<float, short>, RemapNoVec<true>, float, true>, 0,
             remapBilinear<Cast<float, float>, RemapNoVec<true>, float, true>,
-            remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>, 0
+            remapBilinear<Cast<double, double>, RemapNoVec<true>, float, true>,
+            remapBilinear<Cast<float, hfloat>, RemapNoVec<true>, float, true>,
+            remapBilinear<Cast<float, bfloat>, RemapNoVec<true>, float, true>, 0
         }
     };
 
@@ -1759,14 +1767,18 @@ void cv::remap( InputArray _src, OutputArray _dst,
             remapLanczos4<Cast<float, ushort>, float, 1, false>,
             remapLanczos4<Cast<float, short>, float, 1, false>, 0,
             remapLanczos4<Cast<float, float>, float, 1, false>,
-            remapLanczos4<Cast<double, double>, float, 1, false>, 0
+            remapLanczos4<Cast<double, double>, float, 1, false>,
+            remapLanczos4<Cast<float, hfloat>, float, 1, false>,
+            remapLanczos4<Cast<float, bfloat>, float, 1, false>, 0
         },
         {
             remapLanczos4<FixedPtCast<int, uchar, INTER_REMAP_COEF_BITS>, short, INTER_REMAP_COEF_SCALE, true>, 0,
             remapLanczos4<Cast<float, ushort>, float, 1, true>,
             remapLanczos4<Cast<float, short>, float, 1, true>, 0,
             remapLanczos4<Cast<float, float>, float, 1, true>,
-            remapLanczos4<Cast<double, double>, float, 1, true>, 0
+            remapLanczos4<Cast<double, double>, float, 1, true>,
+            remapLanczos4<Cast<float, hfloat>, float, 1, true>,
+            remapLanczos4<Cast<float, bfloat>, float, 1, true>, 0
         }
     };
 
@@ -2298,7 +2310,8 @@ static bool ocl_warpTransform(InputArray _src, OutputArray _dst, InputArray _M0,
 
     if ( !(borderType == cv::BORDER_CONSTANT &&
            (interpolation == cv::INTER_NEAREST || interpolation == cv::INTER_LINEAR || interpolation == cv::INTER_CUBIC)) ||
-         (!doubleSupport && depth == CV_64F) || cn > 4)
+         (!doubleSupport && depth == CV_64F) || cn > 4 ||
+         isHalfFloat(depth))  // no half-float OpenCL kernels yet
         return false;
 
     bool useDouble = depth == CV_64F;

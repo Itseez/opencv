@@ -276,4 +276,40 @@ PERF_TEST_P(MatInfo_Size_Scale_NN, ResizeNNExact,
     SANITY_CHECK_NOTHING();
 }
 
+// values in [0, 1) keep fp16 away from its overflow range
+static Mat halfResizeSrc(Size sz, int type)
+{
+    Mat src(sz, type);
+    randu(src, Scalar::all(0), Scalar::all(1));
+    return src;
+}
+
+CV_ENUM(HalfResizeInter, INTER_LINEAR, INTER_CUBIC, INTER_AREA, INTER_LANCZOS4)
+
+typedef TestBaseWithParam<tuple<MatType, Size, HalfResizeInter> > MatInfo_Size_HalfResizeInter;
+
+// the fp32 rows are the reference for the half rows; the 2/3 scale avoids the
+// integer-scale fast paths
+PERF_TEST_P(MatInfo_Size_HalfResizeInter, resizeHalf,
+    testing::Combine(
+        testing::Values(CV_16FC1, CV_16FC3, CV_16BFC1, CV_16BFC3, CV_32FC1, CV_32FC3),
+        testing::Values(TYPICAL_MAT_SIZES),
+        HalfResizeInter::all()
+    )
+)
+{
+    int matType = get<0>(GetParam());
+    Size from = get<1>(GetParam());
+    int inter = get<2>(GetParam());
+
+    Mat src = halfResizeSrc(from, matType);
+    Mat dst(Size(from.width * 2 / 3, from.height * 2 / 3), matType);
+
+    declare.in(src).out(dst);
+
+    TEST_CYCLE() resize(src, dst, dst.size(), 0, 0, inter);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace
