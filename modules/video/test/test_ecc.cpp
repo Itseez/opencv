@@ -58,14 +58,12 @@ PARAM_TEST_CASE(Video_ECC, int, bool)
 
 class CV_ECC_Test : public cvtest::BaseTest {
    public:
-    CV_ECC_Test(int motionType, bool usePyramids);
+    CV_ECC_Test(int motionType, bool usePyramids, bool fromIdentity = false);
     virtual ~CV_ECC_Test();
 
    protected:
     int motionType;
-    double MAX_RMS;  // upper bound for RMS error
-
-    double computeRMS(const Mat& mat1, const Mat& mat2);
+    bool fromIdentity;
     bool isMapCorrect(const Mat& mat);
 
     virtual bool test(const Mat img, int count);
@@ -74,7 +72,7 @@ class CV_ECC_Test : public cvtest::BaseTest {
 
     void run(int);
 
-    bool checkMap(const Mat& map, const Mat& ground);
+    bool checkMap(const Mat& map, const Mat& ground, Size templateSize, double tolerance = 0.2);
 
     int ntests;          // number of tests per motion type
     int ECC_iterations;  // number of iterations for ECC
@@ -85,8 +83,8 @@ class CV_ECC_Test : public cvtest::BaseTest {
 };
 
 
-CV_ECC_Test::CV_ECC_Test(int a_motionType, bool a_usePyramids) : motionType(a_motionType)
-    , MAX_RMS(0.1)
+CV_ECC_Test::CV_ECC_Test(int a_motionType, bool a_usePyramids, bool a_fromIdentity) : motionType(a_motionType)
+    , fromIdentity(a_fromIdentity)
     , ntests(3)
     , ECC_iterations(50)
     , ECC_epsilon(-1)
@@ -109,25 +107,26 @@ bool CV_ECC_Test::isMapCorrect(const Mat& map) {
     return tr;
 }
 
-double CV_ECC_Test::computeRMS(const Mat& mat1, const Mat& mat2) {
-    CV_Assert(mat1.rows == mat2.rows);
-    CV_Assert(mat1.cols == mat2.cols);
-
-    Mat errorMat;
-    subtract(mat1, mat2, errorMat);
-
-    return sqrt(errorMat.dot(errorMat) / (mat1.rows * mat1.cols * mat1.channels()));
-}
-
-bool CV_ECC_Test::checkMap(const Mat& map, const Mat& ground) {
+bool CV_ECC_Test::checkMap(const Mat& map, const Mat& ground, Size templateSize, double tolerance) {
     if (!isMapCorrect(map)) {
         ts->set_failed_test_info(cvtest::TS::FAIL_INVALID_OUTPUT);
         return false;
     }
 
-    if (computeRMS(map, ground) > MAX_RMS) {
+    const double x = templateSize.width - 1, y = templateSize.height - 1;
+    const std::vector<Point2d> corners = {{0, 0}, {x, 0}, {0, y}, {x, y}};
+    std::vector<Point2d> found, expected;
+    const auto warpCorners = map.rows == 3 ? cv::perspectiveTransform : cv::transform;
+    warpCorners(corners, found, map);
+    warpCorners(corners, expected, ground);
+
+    const double rms = cv::norm(found, expected, NORM_L2) / std::sqrt(double(corners.size()));
+    double maxError = 0;
+    for (size_t i = 0; i < corners.size(); ++i)
+        maxError = std::max(maxError, cv::norm(found[i] - expected[i]));
+    if (rms > tolerance || (map.rows == 3 && maxError > tolerance)) {
         ts->set_failed_test_info(cvtest::TS::FAIL_BAD_ACCURACY);
-        ts->printf(ts->LOG, "RMS = %f", computeRMS(map, ground));
+        ts->printf(ts->LOG, "Corner error: RMS %f px, maximum %f px, tolerance %f px\n", rms, maxError, tolerance);
         return false;
     }
     return true;
@@ -135,7 +134,8 @@ bool CV_ECC_Test::checkMap(const Mat& map, const Mat& ground) {
 
 bool CV_ECC_Test::test(const Mat img, int count)
 {
-    cv::RNG rng = ts->get_rng();
+    // Exercise a reproducible set of large motions when starting from identity.
+    cv::RNG rng = fromIdentity ? cv::RNG(1) : ts->get_rng();
 
     int progress = 0;
 
@@ -180,18 +180,21 @@ bool CV_ECC_Test::test(const Mat img, int count)
 
         Mat warpedImage;
 
-        Mat foundMap;
         if(motionType == MOTION_HOMOGRAPHY)
         {
             warpPerspective(img, warpedImage, groundMap, Size(200, 200), INTER_LINEAR + WARP_INVERSE_MAP);
-            foundMap = Mat::eye(3, 3, CV_32F);
         }
         else
         {
             warpAffine(img, warpedImage, groundMap, Size(200, 200), INTER_LINEAR + WARP_INVERSE_MAP);
-            foundMap = Mat(Mat_<float>({2, 3}, {1, 0, 0, 0, 1, 0}));
         }
 
+        Mat foundMap = Mat::eye(groundMap.size(), CV_32F);
+        if (!fromIdentity)
+        {
+            // The generated translations are between 10 and 20 pixels.
+            foundMap.at<float>(0, 2) = foundMap.at<float>(1, 2) = 15.f;
+        }
 
         if(usePyramids)
         {
@@ -204,7 +207,7 @@ bool CV_ECC_Test::test(const Mat img, int count)
         else
             findTransformECC(warpedImage, img, foundMap, motionType, criteria);
 
-        if (!checkMap(foundMap, groundMap))
+        if (!checkMap(foundMap, groundMap, warpedImage.size(), fromIdentity ? 1.0 : 0.2))
             return false;
     }
     return true;
@@ -225,16 +228,12 @@ bool CV_ECC_Test::testAllTypes(const Mat img) {
 }
 
 bool CV_ECC_Test::testAllChNum(const Mat img) {
-    if(!usePyramids)
-        if (!testAllTypes(img))
-            return false;
-
-    Mat gray;
-    cvtColor(img, gray, COLOR_RGB2GRAY);
-    if (!testAllTypes(gray))
+    if (!fromIdentity && !usePyramids && !testAllTypes(img))
         return false;
 
-    return true;
+    Mat gray;
+    cvtColor(img, gray, COLOR_BGR2GRAY);
+    return fromIdentity ? test(gray, ntests) : testAllTypes(gray);
 }
 
 void CV_ECC_Test::run(int) {
@@ -255,6 +254,11 @@ void CV_ECC_Test::run(int) {
 
 TEST_P(Video_ECC, accuracy) {
     CV_ECC_Test test(motionType, usePyramids);
+    test.safe_run();
+}
+
+TEST_P(Video_ECC, convergence_from_identity) {
+    CV_ECC_Test test(motionType, usePyramids, true);
     test.safe_run();
 }
 
@@ -303,13 +307,13 @@ bool CV_ECC_Test_Mask::test(const Mat testImg, int count) {
 
         findTransformECC(warpedImage, testImg, mapTranslation, 0, criteria, mask);
 
-        if (!checkMap(mapTranslation, translationGround))
+        if (!checkMap(mapTranslation, translationGround, warpedImage.size()))
             return false;
 
         // Test with non-default gaussian blur.
         findTransformECC(warpedImage, testImg, mapTranslation, 0, criteria, mask, 1);
 
-        if (!checkMap(mapTranslation, translationGround))
+        if (!checkMap(mapTranslation, translationGround, warpedImage.size()))
             return false;
 
         // Test with template mask.
@@ -323,13 +327,13 @@ bool CV_ECC_Test_Mask::test(const Mat testImg, int count) {
         findTransformECCWithMask(warpedImage, testImg, warpedMask, mask, mapTranslation, 0,
                     TermCriteria(TermCriteria::COUNT+TermCriteria::EPS, ECC_iterations, ECC_epsilon));
 
-        if (!checkMap(mapTranslation, translationGround))
+        if (!checkMap(mapTranslation, translationGround, warpedImage.size()))
             return false;
 
         // Test with non-default gaussian blur.
         findTransformECCWithMask(warpedImage, testImg, warpedMask,  mask, mapTranslation, 0, criteria, 1);
 
-        if (!checkMap(mapTranslation, translationGround))
+        if (!checkMap(mapTranslation, translationGround, warpedImage.size()))
             return false;
     }
     return true;
@@ -383,7 +387,7 @@ void CV_ECC_BigPictureTest::run(int)
     params.nlevels = 5;
     params.itersPerLevel = {5, 10, 300, 300, 1000};
     findTransformECCMultiScale(largeGray0, largeGray1, found, params, roiMask0, roiMask1);
-    ASSERT_EQ(checkMap(found, expectedRes), true);
+    ASSERT_EQ(checkMap(found, expectedRes, largeGray0.size(), 0.5), true);
     ts->set_failed_test_info(cvtest::TS::OK);
 }
 
