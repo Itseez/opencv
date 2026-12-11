@@ -40,9 +40,7 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    const bool reuseDst = (_dst.isMat() || _dst.isUMat()) && !_dst.empty() &&
-                          _dst.dims() <= 2 && _dst.size() == _src.size() &&
-                          _dst.type() == CV_8UC(cn) && !cv::oclHasForeignBuffer(_dst);
+    const bool reuseDst = cv::canReuseOclDst(_dst, _src, CV_8UC(cn));
     int kercn = 1;
     if (d.isIntel())
     {

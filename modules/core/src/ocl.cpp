@@ -7746,4 +7746,11 @@ bool cv::oclHasForeignBuffer(InputArray arr)
     }
 }
 
+bool cv::canReuseOclDst(OutputArray dst, InputArray src, int type)
+{
+    return (dst.isMat() || dst.isUMat()) && !dst.empty() &&
+           dst.dims() <= 2 && dst.size() == src.size() &&
+           dst.type() == type && !cv::oclHasForeignBuffer(dst);
+}
+
 #endif // HAVE_OPENCL

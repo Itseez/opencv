@@ -1025,6 +1025,27 @@ TEST_F(Core_Accel, opencl_fallback_does_not_clobber_outputs)
         EXPECT_EQ(0, cvtest::norm(expectedBig, toHost(bigDev), NORM_INF)) << "split foreign roi parent";
     }
 
+    // 6b. The same, where mv[2] is a whole buffer on d that another header shares: it stays where it is, so split
+    // must decline before it reallocates mv[0], which is its input.
+    {
+        std::vector<Mat> hPlanes(3);
+        for (int i = 0; i < 3; i++)
+            hPlanes[i] = randomMat(Size(29, 19), CV_8UC1);
+        Mat merged;
+        cv::merge(hPlanes, merged);
+        UMat uMerged;
+        merged.copyTo(uMerged);
+        UMat devPlane = Mat(Mat::zeros(19, 29, CV_8UC1)).upload(d);
+        std::vector<UMat> mv(3);
+        mv[0] = uMerged;
+        mv[2] = devPlane;
+        cv::split(mv[0], mv);
+        ASSERT_EQ(3u, mv.size());
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(mv[i]), NORM_INF)) << "split shared foreign output " << i;
+        EXPECT_EQ(0, cvtest::norm(hPlanes[2], toHost(devPlane), NORM_INF)) << "split shared foreign output, other header";
+    }
+
     // 7. In-place bitwise_not with mismatched dst/mask type on d and in-place inRange on d.
     {
         const Mat src16 = randomMat(Size(27, 19), CV_16UC1);
@@ -1055,6 +1076,57 @@ TEST_F(Core_Accel, opencl_fallback_does_not_clobber_outputs)
         mv.resize(3);
         cv::split(released3ch, mv);
         EXPECT_TRUE(mv.empty());
+    }
+}
+
+static void arithmIntoDepth(int op, InputArray x, InputArray y, OutputArray z, int ddepth)
+{
+    switch (op)
+    {
+    case 0: cv::add(x, y, z, noArray(), ddepth); break;
+    case 1: cv::subtract(x, y, z, noArray(), ddepth); break;
+    case 2: cv::multiply(x, y, z, 0.5, ddepth); break;
+    case 3: cv::divide(x, y, z, 3.0, ddepth); break;
+    default: cv::addWeighted(x, 0.5, y, 0.25, 3.0, z, ddepth); break;
+    }
+}
+
+// Mat-Mat arithmetic into another depth takes its vector width from the inputs and from an output it keeps, so the
+// kernel stays vectorized and still fits an output region that starts one element in.
+TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    ScopedUseOpenCL oclGuard(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not active");
+
+    static const char* const names[] = {"add", "subtract", "multiply", "divide", "addWeighted"};
+    const Mat a = randomMat(Size(64, 9), CV_8UC1);
+    Mat b = randomMat(Size(64, 9), CV_8UC1);
+    b.setTo(1, b == 0);
+    UMat ua, ub;
+    a.copyTo(ua);
+    b.copyTo(ub);
+    for (int ddepth : {CV_16S, CV_32F})
+    {
+        UMat big(a.rows, a.cols + 1, ddepth, Scalar::all(0));
+        UMat region = big(Rect(1, 0, a.cols, a.rows));
+        for (int op = 0; op < 5; op++)
+        {
+            const double eps = op < 2 ? 0 : (ddepth == CV_32F ? 1e-4 : 1);
+            Mat expected;
+            arithmIntoDepth(op, a, b, expected, ddepth);
+            UMat fresh;
+            arithmIntoDepth(op, ua, ub, fresh, ddepth);
+            EXPECT_LE(cvtest::norm(expected, toHost(fresh), NORM_INF), eps)
+                << names[op] << ", depth " << ddepth << ", new output";
+            arithmIntoDepth(op, ua, ub, region, ddepth);
+            EXPECT_LE(cvtest::norm(expected, toHost(region), NORM_INF), eps)
+                << names[op] << ", depth " << ddepth << ", region output";
+        }
+        EXPECT_EQ(0, cvtest::norm(Mat::zeros(a.rows, 1, ddepth), toHost(big.col(0)), NORM_INF))
+            << "depth " << ddepth << ": the column left of the region";
     }
 }
 

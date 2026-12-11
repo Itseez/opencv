@@ -84,13 +84,6 @@ static inline bool noOclType(int depth)
     return depth == CV_16BF || depth == CV_Bool || depth == CV_8F_E4M3FN || depth == CV_8F_E4M3FNUZ;
 }
 
-static inline bool canReuseOclDst(const _OutputArray& _dst, const _InputArray& _src1, int targetType)
-{
-    return (_dst.isMat() || _dst.isUMat()) && !_dst.empty() &&
-           _dst.dims() <= 2 && _dst.size() == _src1.size() &&
-           _dst.type() == targetType && !cv::oclHasForeignBuffer(_dst);
-}
-
 static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
                           InputArray _mask, bool bitwise, int oclop, bool haveScalar )
 {
@@ -103,7 +96,7 @@ static bool ocl_binary_op(InputArray _src1, InputArray _src2, OutputArray _dst,
     bool doubleSupport = d.doubleFPConfig() > 0;
     if( oclop < 0 || ((haveMask || haveScalar) && cn > 4) ||
             (!doubleSupport && srcdepth == CV_64F && !bitwise) ||
-            noOclType(srcdepth) )
+            (noOclType(srcdepth) && !bitwise))
         return false;
 
     if( haveMask )
@@ -362,8 +355,7 @@ static bool ocl_arithm_op(InputArray _src1, InputArray _src2, OutputArray _dst,
 
     const bool reuseDst = canReuseOclDst(_dst, _src1, dtype);
     int kercn = haveMask || haveScalar ? cn
-              : (dtype != type1 ? 1
-                 : ocl::predictOptimalVectorWidth(_src1, _src2, reuseDst ? _dst : noArray()));
+              : ocl::predictOptimalVectorWidth(_src1, _src2, reuseDst ? _dst : noArray());
     int scalarcn = kercn == 3 ? 4 : kercn, rowsPerWI = d.isIntel() ? 4 : 1;
 
     char cvtstr[4][50], opts[1024];
