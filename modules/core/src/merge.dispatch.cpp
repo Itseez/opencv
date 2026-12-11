@@ -210,9 +210,16 @@ void merge(const Mat* mv, size_t n, OutputArray _dst)
 
 static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
 {
+    if (cv::oclHasForeignBuffer(_mv))
+        return false;
+
     std::vector<UMat> src, ksrc;
     _mv.getUMatVector(src);
-    CV_Assert(!src.empty());
+    if (src.empty() || src[0].empty())
+        return false;
+    for (size_t i = 0; i < src.size(); ++i)
+        if (cv::oclHasForeignBuffer(src[i]))
+            return false;
 
     int type = src[0].type(), depth = CV_MAT_DEPTH(type),
             rowsPerWI = ocl::Device::getDefault().isIntel() ? 4 : 1;
@@ -253,7 +260,9 @@ static bool ocl_merge( InputArrayOfArrays _mv, OutputArray _dst )
     if (k.empty())
         return false;
 
-    _dst.create(size, CV_MAKE_TYPE(depth, dcn));
+    _dst.create(src[0], src[0].shape(), CV_MAKE_TYPE(depth, dcn));
+    if (cv::oclHasForeignBuffer(_dst))
+        return false;
     UMat dst = _dst.getUMat();
 
     int argidx = 0;
@@ -275,6 +284,9 @@ void merge(InputArrayOfArrays _mv, OutputArray _dst)
     CV_OCL_RUN(_mv.isUMatVector() && _dst.isUMat(),
                ocl_merge(_mv, _dst))
 
+    std::vector<UMat> keepU;
+    if (_mv.isUMatVector())
+        _mv.getUMatVector(keepU);
     std::vector<Mat> mv;
     _mv.getMatVector(mv);
     merge(!mv.empty() ? &mv[0] : 0, mv.size(), _dst);

@@ -184,6 +184,9 @@ void split(const Mat& src, Mat* mv)
 
 static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
 {
+    if (_m.empty() || cv::oclHasForeignBuffer(_m))
+        return false;
+
     int type = _m.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type),
             rowsPerWI = ocl::Device::getDefault().isIntel() ? 4 : 1;
 
@@ -203,15 +206,32 @@ static bool ocl_split( InputArray _m, OutputArrayOfArrays _mv )
     if (k.empty())
         return false;
 
-    Size size = _m.size();
+    UMat src = _m.getUMat();
+    if (cv::oclHasForeignBuffer(src))
+        return false;
+    if (_mv.fixedSize() && cv::oclHasForeignBuffer(_mv))
+        return false;
+    {
+        const std::vector<UMat>& outVec = _mv.getUMatVecRef();
+        for (size_t i = 0, n = std::min((size_t)cn, outVec.size()); i < n; ++i)
+        {
+            if (cv::isSharedUMat(outVec[i]) &&
+                outVec[i].shape() == src.shape() && outVec[i].type() == depth &&
+                cv::oclHasForeignBuffer(outVec[i]))
+                return false;
+        }
+    }
+    Size size = src.size();
     _mv.create(cn, 1, depth);
     for (int i = 0; i < cn; ++i)
-        _mv.create(size, depth, i);
+        _mv.create(src, src.shape(), depth, i);
+    if (cv::oclHasForeignBuffer(_mv))
+        return false;
 
     std::vector<UMat> dst;
     _mv.getUMatVector(dst);
 
-    int argidx = k.set(0, ocl::KernelArg::ReadOnly(_m.getUMat()));
+    int argidx = k.set(0, ocl::KernelArg::ReadOnly(src));
     for (int i = 0; i < cn; ++i)
         argidx = k.set(argidx, ocl::KernelArg::WriteOnlyNoSize(dst[i]));
     k.set(argidx, rowsPerWI);
@@ -229,6 +249,9 @@ void split(InputArray _m, OutputArrayOfArrays _mv)
     CV_OCL_RUN(_m.dims() <= 2 && _mv.isUMatVector(),
                ocl_split(_m, _mv))
 
+    UMat keepSrc;
+    if (_m.isUMat())
+        keepSrc = _m.getUMat();
     Mat m = _m.getMat();
     if( m.empty() )
     {

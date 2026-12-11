@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "opencv2/core/mat.hpp"
+#include "opencv2/core/accel.hpp"
 
 namespace cv {
 
@@ -1980,6 +1981,81 @@ void _OutputArray::fit(const MatShape& shape, int mtype, int i,
 void _OutputArray::fitSameSize(const _InputArray& arr, int mtype) const
 {
     fit(arr.shape(), mtype);
+}
+
+bool isSharedUMat(const UMat& u)
+{
+    return u.u && (u.isSubmatrix() || u.u->urefcount > 1 || u.u->refcount > 0);
+}
+
+// the allocator that holds a UMat's data, or that create() would allocate it with
+static const MatAllocator* umatAllocator(const UMat& m)
+{
+    if (m.u)
+        return m.u->currAllocator;
+    return m.allocator ? m.allocator : UMat::getStdAllocator();
+}
+
+// For a UMat output (the whole output, or element i of a vector of UMats) and a UMat like: allocates the output in
+// the memory that holds like. An output that already matches shape and type stays where it is when it is a submatrix
+// ROI or another header shares its data, and so does a fixed-size output; a resized/retyped submatrix detaches and
+// follows like.
+void _OutputArray::create(const _InputArray& like, const MatShape& shape, int mtype, int i) const
+{
+    const _InputArray::KindFlag k = kind();
+    if (shape.dims < 0 ||
+        !((k == _InputArray::UMAT && i < 0) || (k == _InputArray::STD_VECTOR_UMAT && i >= 0)) ||
+        !like.isUMat())
+    {
+        create(shape, mtype, i);
+        return;
+    }
+
+    UMat& u = getUMatRef(i);
+    if (fixedSize())
+    {
+        create(shape, mtype, i);
+        return;
+    }
+
+    mtype = CV_MAT_TYPE(mtype);
+    if (fixedType())
+    {
+        CV_CheckTypeEQ(u.type(), mtype,
+                       "Can't reallocate UMat with locked type (probably due to misused 'const' modifier)");
+    }
+
+    for (int d = 0; d < shape.dims; ++d)
+        CV_Assert(shape[d] >= 0);
+
+    // create(shape, mtype, i) would keep this buffer: a region of it, or another UMat or Mat that shares it, sees
+    // the result only if it stays
+    if (isSharedUMat(u) && u.type() == mtype)
+    {
+        const int size0 = shape.dims > 0 ? shape[0] : 1;
+        const int size1 = shape.dims > 1 ? shape[1] : 1;
+        if (u.shape() == shape ||
+            (k == _InputArray::UMAT && shape.dims <= 2 && u.dims <= 2 && u.rows == size0 && u.cols == size1))
+        {
+            create(shape, mtype, i);
+            return;
+        }
+    }
+
+    const UMat ref = like.getUMat();
+    const accel::Device device = accel::getDevice(ref);
+    const MatAllocator* refAlloc = device.empty() ? umatAllocator(ref) : 0;
+    const bool sameMemory = (accel::getDevice(u) == device) &&
+                            (!device.empty() || umatAllocator(u) == refAlloc);
+    if (!sameMemory)
+        u.release();
+    u.allocator = (device.empty() && refAlloc != UMat::getStdAllocator())
+                  ? const_cast<MatAllocator*>(refAlloc) : 0;
+
+    if (device.empty())
+        create(shape, mtype, i);
+    else
+        u.createOn(device, shape, mtype);
 }
 
 void _OutputArray::fit(int d, const int* sizes, int mtype, int i,

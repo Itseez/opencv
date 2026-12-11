@@ -564,6 +564,18 @@ CV_EXPORTS void releaseTlsStorageThread();
 
 int cv_snprintf(char* buf, int len, const char* fmt, ...);
 int cv_vsnprintf(char* buf, int len, const char* fmt, va_list args);
+
+#ifdef HAVE_OPENCL
+//! True when arr holds a non-OpenCL / pinned-foreign UMat or a mapped Mat view backed by device memory (ACCEL_MEMORY, CUDA, or handle != 0).
+//! OpenCL paths check their inputs with it; their outputs follow the inputs through _OutputArray::create(like, ...).
+bool oclHasForeignBuffer(InputArray arr);
+//! True when an OpenCL path writes into dst as it is: a Mat or UMat of at most 2 dims with the size of src and the
+//! given type, not held by another device. The kernel's vector width must then fit dst as well as the inputs.
+bool canReuseOclDst(OutputArray dst, InputArray src, int type);
+#endif
+//! True when another header sees the data of u: u is a region of a larger buffer, or another UMat or a Mat holds the
+//! same buffer. _OutputArray::create(like, ...) keeps such an output in place when its shape and type already match.
+bool isSharedUMat(const UMat& u);
 }
 
 #endif  // BUILD_PLUGIN

@@ -30,6 +30,9 @@ BinaryFunc getConvertScaleFunc(int sdepth, int ddepth)
 
 static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha, double beta )
 {
+    if (_src.empty() || cv::oclHasForeignBuffer(_src))
+        return false;
+
     const ocl::Device & d = ocl::Device::getDefault();
 
     int type = _src.type(), depth = CV_MAT_DEPTH(type), cn = CV_MAT_CN(type);
@@ -37,18 +40,18 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
     if (!doubleSupport && depth == CV_64F)
         return false;
 
-    _dst.createSameSize(_src, CV_8UC(cn));
+    const bool reuseDst = cv::canReuseOclDst(_dst, _src, CV_8UC(cn));
     int kercn = 1;
     if (d.isIntel())
     {
         static const int vectorWidths[] = {4, 4, 4, 4, 4, 4, 4, -1};
-        kercn = ocl::checkOptimalVectorWidth( vectorWidths, _src, _dst,
+        kercn = ocl::checkOptimalVectorWidth( vectorWidths, _src, reuseDst ? _dst : noArray(),
                                               noArray(), noArray(), noArray(),
                                               noArray(), noArray(), noArray(),
                                               noArray(), ocl::OCL_VECTOR_MAX);
     }
     else
-        kercn = ocl::predictOptimalVectorWidthMax(_src, _dst);
+        kercn = ocl::predictOptimalVectorWidthMax(_src, reuseDst ? _dst : noArray());
 
     int rowsPerWI = d.isIntel() ? 4 : 1;
     char cvt[2][50];
@@ -68,6 +71,11 @@ static bool ocl_convertScaleAbs( InputArray _src, OutputArray _dst, double alpha
         return false;
 
     UMat src = _src.getUMat();
+    if (cv::oclHasForeignBuffer(src))
+        return false;
+    _dst.create(src, src.shape(), CV_8UC(cn));
+    if (cv::oclHasForeignBuffer(_dst))
+        return false;
     UMat dst = _dst.getUMat();
 
     ocl::KernelArg srcarg = ocl::KernelArg::ReadOnlyNoSize(src),
@@ -91,6 +99,9 @@ void convertScaleAbs(InputArray _src, OutputArray _dst, double alpha, double bet
     CV_OCL_RUN(_src.dims() <= 2 && _dst.isUMat(),
                ocl_convertScaleAbs(_src, _dst, alpha, beta))
 
+    UMat ukeep;
+    if (_dst.isUMat() && _dst.getObj() && _dst.getObj() == _src.getObj())
+        ukeep = _dst.getUMat();
     Mat src = _src.getMat();
     int cn = src.channels();
     double scale[] = {alpha, beta};

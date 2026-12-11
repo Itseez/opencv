@@ -920,6 +920,617 @@ TEST_F(Core_Accel, opencl_image_declines_device_memory)
     cv::ocl::setUseOpenCL(prev);
 }
 
+struct ScopedUseOpenCL
+{
+    bool prev;
+    explicit ScopedUseOpenCL(bool enable) : prev(cv::ocl::useOpenCL()) { cv::ocl::setUseOpenCL(enable); }
+    ~ScopedUseOpenCL() { cv::ocl::setUseOpenCL(prev); }
+    ScopedUseOpenCL(const ScopedUseOpenCL&) = delete;
+    ScopedUseOpenCL& operator=(const ScopedUseOpenCL&) = delete;
+};
+
+TEST_F(Core_Accel, opencl_fallback_does_not_clobber_outputs)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    ScopedUseOpenCL oclGuard(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not active");
+
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+
+    // 1. In-place convertTo with depth change: ocl_convertTo must not overwrite u before declining.
+    {
+        const Mat src = randomMat(Size(37, 29), CV_8UC3);
+        UMat u = src.upload(d);
+        u.convertTo(u, CV_32F, 2.0, -5.0);
+        Mat expected;
+        src.convertTo(expected, CV_32F, 2.0, -5.0);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF)) << "in-place convertTo";
+    }
+
+    // 2. In-place convertScaleAbs (CV_32F -> CV_8U).
+    {
+        const Mat src = randomMat(Size(37, 29), CV_32FC1);
+        UMat u = src.upload(d);
+        cv::convertScaleAbs(u, u, 1.5, -10.0);
+        Mat expected;
+        cv::convertScaleAbs(src, expected, 1.5, -10.0);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(u), NORM_INF)) << "in-place convertScaleAbs";
+    }
+
+    // 3. In-place add with depth promotion (CV_8U -> CV_32F).
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat ua = a.upload(d), ub = b.upload(d);
+        cv::add(ua, ub, ua, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(ua), NORM_INF)) << "in-place add with dtype";
+    }
+
+    // 4. In-place compare (CV_32F -> CV_8U).
+    {
+        const Mat a = randomMat(Size(31, 23), CV_32FC1), b = randomMat(Size(31, 23), CV_32FC1);
+        UMat ua = a.upload(d), ub = b.upload(d);
+        cv::compare(ua, ub, ua, CMP_GT);
+        Mat expected;
+        cv::compare(a, b, expected, CMP_GT);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(ua), NORM_INF)) << "in-place compare";
+    }
+
+    // 5. Aliased merge(planes, planes[0]) and split(planes[0], planes).
+    {
+        std::vector<Mat> hPlanes(3);
+        std::vector<UMat> dPlanes(3);
+        for (int i = 0; i < 3; i++)
+        {
+            hPlanes[i] = randomMat(Size(29, 19), CV_8UC1);
+            dPlanes[i] = hPlanes[i].upload(d);
+        }
+        cv::merge(dPlanes, dPlanes[0]);
+        Mat expectedMerged;
+        cv::merge(hPlanes, expectedMerged);
+        EXPECT_EQ(0, cvtest::norm(expectedMerged, toHost(dPlanes[0]), NORM_INF)) << "aliased merge";
+
+        std::vector<UMat> dSplit(1);
+        dSplit[0] = expectedMerged.upload(d);
+        cv::split(dSplit[0], dSplit);
+        ASSERT_EQ(3u, dSplit.size());
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(dSplit[i]), NORM_INF)) << "aliased split " << i;
+    }
+
+    // 6. Aliased split(mv[0], mv) where mv[0] is OpenCL and mv[2] is a foreign ROI on d.
+    {
+        std::vector<Mat> hPlanes(3);
+        for (int i = 0; i < 3; i++)
+            hPlanes[i] = randomMat(Size(29, 19), CV_8UC1);
+        Mat merged;
+        cv::merge(hPlanes, merged);
+        UMat uMerged;
+        merged.copyTo(uMerged);
+        UMat bigDev = Mat(Mat::zeros(40, 40, CV_8UC1)).upload(d);
+        const Rect roiRect(3, 5, 29, 19);
+        std::vector<UMat> mv(3);
+        mv[0] = uMerged;
+        mv[2] = bigDev(roiRect);
+        cv::split(mv[0], mv);
+        ASSERT_EQ(3u, mv.size());
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(mv[i]), NORM_INF)) << "split foreign roi " << i;
+        Mat expectedBig = Mat::zeros(40, 40, CV_8UC1);
+        hPlanes[2].copyTo(expectedBig(roiRect));
+        EXPECT_EQ(0, cvtest::norm(expectedBig, toHost(bigDev), NORM_INF)) << "split foreign roi parent";
+    }
+
+    // 6b. The same, where mv[2] is a whole buffer on d that another header shares: it stays where it is, so split
+    // must decline before it reallocates mv[0], which is its input.
+    {
+        std::vector<Mat> hPlanes(3);
+        for (int i = 0; i < 3; i++)
+            hPlanes[i] = randomMat(Size(29, 19), CV_8UC1);
+        Mat merged;
+        cv::merge(hPlanes, merged);
+        UMat uMerged;
+        merged.copyTo(uMerged);
+        UMat devPlane = Mat(Mat::zeros(19, 29, CV_8UC1)).upload(d);
+        std::vector<UMat> mv(3);
+        mv[0] = uMerged;
+        mv[2] = devPlane;
+        cv::split(mv[0], mv);
+        ASSERT_EQ(3u, mv.size());
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(mv[i]), NORM_INF)) << "split shared foreign output " << i;
+        EXPECT_EQ(0, cvtest::norm(hPlanes[2], toHost(devPlane), NORM_INF)) << "split shared foreign output, other header";
+    }
+
+    // 7. In-place bitwise_not with mismatched dst/mask type on d and in-place inRange on d.
+    {
+        const Mat src16 = randomMat(Size(27, 19), CV_16UC1);
+        Mat mask8(src16.size(), CV_8UC1, Scalar(0));
+        mask8(Rect(4, 3, 12, 10)).setTo(255);
+        UMat uSrc = src16.upload(d), uMask = mask8.upload(d);
+        cv::bitwise_not(uSrc, uMask, uMask);
+        Mat expected = mask8.clone();
+        cv::bitwise_not(src16, expected, mask8);
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(uMask), NORM_INF)) << "in-place bitwise_not mask alias";
+
+        const Mat src32 = randomMat(Size(27, 19), CV_32FC1);
+        UMat uRange = src32.upload(d);
+        cv::inRange(uRange, Scalar(64.0), Scalar(192.0), uRange);
+        Mat expectedRange;
+        cv::inRange(src32, Scalar(64.0), Scalar(192.0), expectedRange);
+        EXPECT_EQ(0, cvtest::norm(expectedRange, toHost(uRange), NORM_INF)) << "in-place inRange on device";
+    }
+
+    // 8. Empty input to split() with OpenCL enabled must release outputs cleanly without OOB access.
+    {
+        std::vector<UMat> mv(3);
+        cv::split(UMat(), mv);
+        EXPECT_TRUE(mv.empty());
+
+        UMat released3ch = Mat(4, 4, CV_8UC3, Scalar(1, 2, 3)).getUMat(ACCESS_READ).clone();
+        released3ch.release();
+        mv.resize(3);
+        cv::split(released3ch, mv);
+        EXPECT_TRUE(mv.empty());
+    }
+}
+
+static void arithmIntoDepth(int op, InputArray x, InputArray y, OutputArray z, int ddepth)
+{
+    switch (op)
+    {
+    case 0: cv::add(x, y, z, noArray(), ddepth); break;
+    case 1: cv::subtract(x, y, z, noArray(), ddepth); break;
+    case 2: cv::multiply(x, y, z, 0.5, ddepth); break;
+    case 3: cv::divide(x, y, z, 3.0, ddepth); break;
+    default: cv::addWeighted(x, 0.5, y, 0.25, 3.0, z, ddepth); break;
+    }
+}
+
+// Mat-Mat arithmetic into another depth takes its vector width from the inputs and from an output it keeps, so the
+// kernel stays vectorized and still fits an output region that starts one element in.
+TEST_F(Core_Accel, opencl_arithm_into_another_depth_matches_the_cpu)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+    ScopedUseOpenCL oclGuard(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not active");
+
+    static const char* const names[] = {"add", "subtract", "multiply", "divide", "addWeighted"};
+    const Mat a = randomMat(Size(64, 9), CV_8UC1);
+    Mat b = randomMat(Size(64, 9), CV_8UC1);
+    b.setTo(1, b == 0);
+    UMat ua, ub;
+    a.copyTo(ua);
+    b.copyTo(ub);
+    for (int ddepth : {CV_16S, CV_32F})
+    {
+        UMat big(a.rows, a.cols + 1, ddepth, Scalar::all(0));
+        UMat region = big(Rect(1, 0, a.cols, a.rows));
+        for (int op = 0; op < 5; op++)
+        {
+            const double eps = op < 2 ? 0 : (ddepth == CV_32F ? 1e-4 : 1);
+            Mat expected;
+            arithmIntoDepth(op, a, b, expected, ddepth);
+            UMat fresh;
+            arithmIntoDepth(op, ua, ub, fresh, ddepth);
+            EXPECT_LE(cvtest::norm(expected, toHost(fresh), NORM_INF), eps)
+                << names[op] << ", depth " << ddepth << ", new output";
+            arithmIntoDepth(op, ua, ub, region, ddepth);
+            EXPECT_LE(cvtest::norm(expected, toHost(region), NORM_INF), eps)
+                << names[op] << ", depth " << ddepth << ", region output";
+        }
+        EXPECT_EQ(0, cvtest::norm(Mat::zeros(a.rows, 1, ddepth), toHost(big.col(0)), NORM_INF))
+            << "depth " << ddepth << ": the column left of the region";
+    }
+}
+
+TEST_F(Core_Accel, merge_and_split_inplace_aliasing_umats)
+{
+    const int devices[] = { EMU_DISCRETE, EMU_SHARED };
+    for (int di = 0; di < 2; di++)
+    {
+        const accel::Device d = emuDevice(devices[di]);
+        std::vector<Mat> hPlanes(3);
+        std::vector<UMat> dPlanes(3);
+        for (int i = 0; i < 3; i++)
+        {
+            hPlanes[i] = randomMat(Size(25, 17), CV_16UC1);
+            dPlanes[i] = hPlanes[i].upload(d);
+        }
+        cv::merge(dPlanes, dPlanes[0]);
+        Mat expectedMerged;
+        cv::merge(hPlanes, expectedMerged);
+        EXPECT_EQ(0, cvtest::norm(expectedMerged, toHost(dPlanes[0]), NORM_INF));
+
+        std::vector<UMat> dSplit(1);
+        dSplit[0] = expectedMerged.upload(d);
+        cv::split(dSplit[0], dSplit);
+        ASSERT_EQ(3u, dSplit.size());
+        for (int i = 0; i < 3; i++)
+            EXPECT_EQ(0, cvtest::norm(hPlanes[i], toHost(dSplit[i]), NORM_INF));
+    }
+}
+
+TEST_F(Core_Accel, output_created_where_like_is)
+{
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const Mat host = randomMat(Size(21, 13), CV_8UC3);
+    UMat regular, onDevice = host.upload(d);
+    host.copyTo(regular);
+
+    // a device output follows a regular UMat and gets its shape and type
+    {
+        UMat out = randomMat(Size(5, 4), CV_16UC1).upload(d);
+        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(accel::getDevice(out).empty());
+        ASSERT_TRUE(out.u != NULL);
+        EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
+        EXPECT_EQ(regular.size(), out.size());
+        EXPECT_EQ(regular.type(), out.type());
+    }
+
+    // a regular output follows a UMat on the device, and so does an element of a vector of UMats
+    {
+        UMat out;
+        host.copyTo(out);
+        _OutputArray(out).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(d, accel::getDevice(out));
+
+        std::vector<UMat> outs(2);
+        host.copyTo(outs[1]);
+        _OutputArray(outs).create(onDevice, onDevice.shape(), onDevice.type(), 1);
+        EXPECT_EQ(d, accel::getDevice(outs[1]));
+    }
+
+    // a region of a larger UMat and a fixed-size output stay where they are
+    {
+        UMat big;
+        randomMat(Size(30, 20), CV_8UC3).copyTo(big);
+        UMat roi = big(Rect(2, 3, 21, 13));
+        const UMatData* roiData = roi.u;
+        _OutputArray(roi).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(roiData, roi.u);
+        EXPECT_TRUE(accel::getDevice(roi).empty());
+
+        UMat fixedOut;
+        host.copyTo(fixedOut);
+        const UMatData* fixedData = fixedOut.u;
+        _OutputArray(static_cast<const UMat&>(fixedOut)).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(fixedData, fixedOut.u);
+        EXPECT_TRUE(accel::getDevice(fixedOut).empty());
+
+        // const std::vector<UMat> (fixedSize()): matching element stays; mismatched size throws without releasing
+        std::vector<UMat> fixedVec(1);
+        fixedVec[0] = host.upload(d);
+        const UMatData* vecData = fixedVec[0].u;
+        _OutputArray(static_cast<const std::vector<UMat>&>(fixedVec)).create(regular, regular.shape(), regular.type(), 0);
+        EXPECT_EQ(vecData, fixedVec[0].u);
+        EXPECT_EQ(d, accel::getDevice(fixedVec[0]));
+        EXPECT_EQ(0, cvtest::norm(host, toHost(fixedVec[0]), NORM_INF));
+
+        EXPECT_THROW(_OutputArray(static_cast<const std::vector<UMat>&>(fixedVec))
+                     .create(regular, MatShape({3, 3}), regular.type(), 0), cv::Exception);
+        EXPECT_EQ(vecData, fixedVec[0].u);
+        EXPECT_EQ(d, accel::getDevice(fixedVec[0]));
+        EXPECT_EQ(0, cvtest::norm(host, toHost(fixedVec[0]), NORM_INF));
+
+        // empty const UMat (fixedSize()) throws instead of allocating on device
+        UMat emptyFixed;
+        EXPECT_THROW(_OutputArray(static_cast<const UMat&>(emptyFixed))
+                     .create(onDevice, onDevice.shape(), onDevice.type()), cv::Exception);
+        EXPECT_TRUE(emptyFixed.empty());
+
+        // FIXED_TYPE mismatched type throws without releasing existing device buffer
+        UMat fixedTypeU = host.upload(d);
+        const UMatData* ftData = fixedTypeU.u;
+        EXPECT_THROW(_OutputArray(_InputArray::UMAT | _InputArray::FIXED_TYPE, &fixedTypeU)
+                     .create(regular, regular.shape(), CV_32FC3), cv::Exception);
+        EXPECT_EQ(ftData, fixedTypeU.u);
+        EXPECT_EQ(d, accel::getDevice(fixedTypeU));
+    }
+
+    // a mismatched-size submatrix ROI detaches and follows like
+    {
+        const accel::Device d2 = emuDevice(EMU_DISCRETE2);
+        UMat bigDev = randomMat(Size(30, 20), CV_8UC3).upload(d);
+        UMat roi = bigDev(Rect(0, 0, 5, 5));
+        _OutputArray(roi).create(regular, regular.shape(), regular.type());
+        EXPECT_TRUE(accel::getDevice(roi).empty());
+        EXPECT_EQ(regular.size(), roi.size());
+        EXPECT_EQ(regular.u->currAllocator, roi.u->currAllocator);
+
+        UMat roi2 = bigDev(Rect(0, 0, 5, 5));
+        UMat onD2 = host.upload(d2);
+        _OutputArray(roi2).create(onD2, onD2.shape(), onD2.type());
+        EXPECT_EQ(d2, accel::getDevice(roi2));
+        EXPECT_EQ(onD2.size(), roi2.size());
+    }
+
+    // an output that another UMat or a Mat shares stays where it is when it already matches, so they see the result;
+    // one that does not match is created where like is, as create() would give it a new buffer anyway
+    {
+        UMat out = host.upload(d), alias = out;
+        _OutputArray(out).create(regular, regular.shape(), regular.type());
+        EXPECT_EQ(alias.u, out.u);
+        EXPECT_EQ(d, accel::getDevice(out));
+
+        _OutputArray(out).create(regular, regular.shape(), CV_32FC3);
+        EXPECT_TRUE(accel::getDevice(out).empty());
+        EXPECT_EQ(regular.u->currAllocator, out.u->currAllocator);
+        EXPECT_EQ(d, accel::getDevice(alias));
+
+        UMat viewed = host.upload(d);
+        const Mat view = viewed.getMat(ACCESS_READ);
+        _OutputArray(viewed).create(regular, regular.shape(), regular.type());
+        EXPECT_EQ(view.u, viewed.u);
+        EXPECT_EQ(d, accel::getDevice(viewed));
+    }
+
+    // empty MatShape() on empty std::vector<UMat> releases cleanly without out-of-range indexing
+    {
+        std::vector<UMat> emptyVec;
+        EXPECT_NO_THROW(_OutputArray(emptyVec).create(onDevice, MatShape(), CV_8UC1, 0));
+        EXPECT_TRUE(emptyVec.empty());
+    }
+
+    // OpenCL-toggled UMat does not pin stale oclAllocator on u.allocator
+    if (cv::ocl::haveOpenCL())
+    {
+        ScopedUseOpenCL on(true);
+        if (cv::ocl::useOpenCL())
+        {
+            UMat oclRef;
+            host.copyTo(oclRef);
+            UMat u = host.upload(d);
+            _OutputArray(u).create(oclRef, oclRef.shape(), oclRef.type());
+            EXPECT_EQ((MatAllocator*)0, u.allocator);
+            {
+                ScopedUseOpenCL off(false);
+                u.create(Size(25, 17), CV_8UC3);
+                EXPECT_EQ(Mat::getDefaultAllocator(), u.u->currAllocator);
+            }
+        }
+    }
+
+    // a Mat output is created as create() creates it
+    {
+        Mat m;
+        _OutputArray(m).create(onDevice, onDevice.shape(), onDevice.type());
+        EXPECT_EQ(host.size(), m.size());
+        EXPECT_EQ(host.type(), m.type());
+    }
+}
+
+TEST_F(Core_Accel, opencl_output_follows_opencl_inputs)
+{
+    if (!cv::ocl::haveOpenCL())
+        throw SkipTestException("OpenCL is not available");
+
+    ScopedUseOpenCL oclGuard(true);
+    if (!cv::ocl::useOpenCL())
+        throw SkipTestException("OpenCL is not active");
+
+    const accel::Device d = emuDevice(EMU_DISCRETE);
+    const MatAllocator* oclAllocator = cv::ocl::getOpenCLAllocator();
+    auto onOpenCL = [&](const UMat& m) {
+        return accel::getDevice(m).empty() && m.u != NULL && m.u->currAllocator == oclAllocator;
+    };
+    // an output that already has the result's size and type, on the device
+    auto deviceOutput = [&](Size size, int type) { return Mat(size, type, Scalar::all(0)).upload(d); };
+    auto regular = [](const Mat& m) { UMat u; m.copyTo(u); return u; };
+
+    {
+        const Mat a = randomMat(Size(37, 29), CV_8UC3);
+        UMat out = deviceOutput(a.size(), CV_32FC3);
+        regular(a).convertTo(out, CV_32F, 2.0, -5.0);
+        Mat expected;
+        a.convertTo(expected, CV_32F, 2.0, -5.0);
+        EXPECT_TRUE(onOpenCL(out)) << "convertTo";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "convertTo";
+    }
+    {
+        const Mat a = randomMat(Size(37, 29), CV_32FC1);
+        UMat out = deviceOutput(a.size(), CV_8UC1);
+        cv::convertScaleAbs(regular(a), out, 1.5, -10.0);
+        Mat expected;
+        cv::convertScaleAbs(a, expected, 1.5, -10.0);
+        EXPECT_TRUE(onOpenCL(out)) << "convertScaleAbs";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "convertScaleAbs";
+    }
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat out = deviceOutput(a.size(), CV_32FC1);
+        cv::add(regular(a), regular(b), out, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_TRUE(onOpenCL(out)) << "add";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "add";
+    }
+    {
+        const Mat a = randomMat(Size(31, 23), CV_32FC1), b = randomMat(Size(31, 23), CV_32FC1);
+        UMat out = deviceOutput(a.size(), CV_8UC1);
+        cv::compare(regular(a), regular(b), out, CMP_GT);
+        Mat expected;
+        cv::compare(a, b, expected, CMP_GT);
+        EXPECT_TRUE(onOpenCL(out)) << "compare";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "compare";
+    }
+    {
+        std::vector<Mat> planes(3);
+        std::vector<UMat> uplanes(3);
+        for (int i = 0; i < 3; i++)
+        {
+            planes[i] = randomMat(Size(29, 19), CV_8UC1);
+            uplanes[i] = regular(planes[i]);
+        }
+        UMat out = deviceOutput(planes[0].size(), CV_8UC3);
+        cv::merge(uplanes, out);
+        Mat expected;
+        cv::merge(planes, expected);
+        EXPECT_TRUE(onOpenCL(out)) << "merge";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "merge";
+
+        std::vector<UMat> outs(3);
+        for (int i = 0; i < 3; i++)
+            outs[i] = deviceOutput(planes[0].size(), CV_8UC1);
+        cv::split(regular(expected), outs);
+        ASSERT_EQ(3u, outs.size());
+        for (int i = 0; i < 3; i++)
+        {
+            EXPECT_TRUE(onOpenCL(outs[i])) << "split " << i;
+            EXPECT_EQ(0, cvtest::norm(planes[i], toHost(outs[i]), NORM_INF)) << "split " << i;
+        }
+    }
+    // a device output that another UMat shares keeps its buffer, so the call runs on the CPU and that UMat sees
+    // the result
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat out = deviceOutput(a.size(), CV_32FC1), alias = out;
+        cv::add(regular(a), regular(b), out, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_EQ(alias.u, out.u) << "shared add";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(alias), NORM_INF)) << "shared add";
+    }
+    // Masked add reads its output: a pre-filled sentinel output on d stays there (CPU fallback) and keeps the
+    // unmasked pixels
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        const Mat sentinel(a.size(), CV_8UC1, Scalar(77));
+        Mat mask(a.size(), CV_8UC1, Scalar(0));
+        mask(Rect(5, 4, 15, 12)).setTo(255);
+        UMat out = sentinel.upload(d);
+        cv::add(regular(a), regular(b), out, regular(mask));
+        Mat expected = sentinel.clone();
+        cv::add(a, b, expected, mask);
+        EXPECT_EQ(d, accel::getDevice(out)) << "masked add keeps its output";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(out), NORM_INF)) << "masked add preserves unmasked";
+
+        // Masked add into foreign ROI on d: stays on d (CPU fallback) and preserves border + unmasked
+        UMat bigDev = Mat(Size(50, 40), CV_8UC1, Scalar(99)).upload(d);
+        const Rect roiRect(6, 5, a.cols, a.rows);
+        sentinel.upload(d).copyTo(bigDev(roiRect));
+        cv::add(regular(a), regular(b), bigDev(roiRect), regular(mask));
+        Mat expectedBig(Size(50, 40), CV_8UC1, Scalar(99));
+        expected.copyTo(expectedBig(roiRect));
+        EXPECT_EQ(d, accel::getDevice(bigDev)) << "masked add foreign ROI stays on device";
+        EXPECT_EQ(0, cvtest::norm(expectedBig, toHost(bigDev), NORM_INF)) << "masked add foreign ROI";
+    }
+    // In-place type-changing OpenCL ops (src1, src2, convertScaleAbs, compare, inRange)
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        UMat u1 = regular(a), u2 = regular(b);
+        cv::add(u1, u2, u1, noArray(), CV_32F);
+        Mat expected;
+        cv::add(a, b, expected, noArray(), CV_32F);
+        EXPECT_TRUE(onOpenCL(u1)) << "in-place add src1";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(u1), NORM_INF)) << "in-place add src1";
+
+        u1 = regular(a); u2 = regular(b);
+        cv::add(u1, u2, u2, noArray(), CV_32F);
+        EXPECT_TRUE(onOpenCL(u2)) << "in-place add src2";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(u2), NORM_INF)) << "in-place add src2";
+
+        const Mat f = randomMat(Size(37, 29), CV_32FC1);
+        UMat uf = regular(f);
+        cv::convertScaleAbs(uf, uf, 1.5, -10.0);
+        cv::convertScaleAbs(f, expected, 1.5, -10.0);
+        EXPECT_TRUE(onOpenCL(uf)) << "in-place convertScaleAbs";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(uf), NORM_INF)) << "in-place convertScaleAbs";
+
+        const Mat c1 = randomMat(Size(31, 23), CV_32FC1), c2 = randomMat(Size(31, 23), CV_32FC1);
+        UMat uc1 = regular(c1), uc2 = regular(c2);
+        cv::compare(uc1, uc2, uc2, CMP_GT);
+        cv::compare(c1, c2, expected, CMP_GT);
+        EXPECT_TRUE(onOpenCL(uc2)) << "in-place compare src2";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(uc2), NORM_INF)) << "in-place compare src2";
+
+        UMat ur = regular(f);
+        cv::inRange(ur, Scalar(64.0), Scalar(192.0), ur);
+        cv::inRange(f, Scalar(64.0), Scalar(192.0), expected);
+        EXPECT_TRUE(onOpenCL(ur)) << "in-place inRange";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(ur), NORM_INF)) << "in-place inRange";
+
+        // Foreign dst follows OpenCL input in inRange
+        UMat rangeOut = deviceOutput(f.size(), CV_8UC1);
+        cv::inRange(regular(f), Scalar(64.0), Scalar(192.0), rangeOut);
+        EXPECT_TRUE(onOpenCL(rangeOut)) << "inRange follows input";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(rangeOut), NORM_INF)) << "inRange follows input";
+    }
+    // In-place UMat scalar aliasing in add and compare
+    {
+        const Mat img = randomMat(Size(29, 21), CV_32FC1);
+        const Mat scMat(1, 1, CV_64FC1, Scalar(127.5));
+        UMat uImg = regular(img), uSc = regular(scMat);
+        cv::add(uImg, uSc, uSc);
+        Mat expected;
+        cv::add(img, Scalar(127.5), expected);
+        EXPECT_TRUE(onOpenCL(uSc)) << "in-place UMat scalar add";
+        EXPECT_LE(cvtest::norm(expected, toHost(uSc), NORM_INF), 1e-4) << "in-place UMat scalar add";
+
+        uSc = regular(scMat);
+        cv::compare(uImg, uSc, uSc, CMP_GT);
+        cv::compare(img, Scalar(127.5), expected, CMP_GT);
+        EXPECT_TRUE(onOpenCL(uSc)) << "in-place UMat scalar compare";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(uSc), NORM_INF)) << "in-place UMat scalar compare";
+    }
+    // Non-contiguous OpenCL ROI output (2-D ROI and 1-D unaligned ROI with 2-D 1xW inputs)
+    {
+        const Mat a = randomMat(Size(32, 24), CV_8UC1), b = randomMat(Size(32, 24), CV_8UC1);
+        UMat bigOut = regular(Mat::zeros(Size(40, 30), CV_8UC1));
+        const Rect roiRect(1, 2, 32, 24);
+        cv::add(regular(a), regular(b), bigOut(roiRect));
+        Mat expectedBig = Mat::zeros(Size(40, 30), CV_8UC1);
+        cv::add(a, b, expectedBig(roiRect));
+        EXPECT_EQ(0, cvtest::norm(expectedBig, toHost(bigOut), NORM_INF)) << "non-contiguous OpenCL ROI add";
+
+        const Mat f = randomMat(Size(32, 24), CV_32FC1);
+        UMat bigCsa = regular(Mat::zeros(Size(40, 30), CV_8UC1));
+        cv::convertScaleAbs(regular(f), bigCsa(roiRect), 1.5, -10.0);
+        Mat expCsa = Mat::zeros(Size(40, 30), CV_8UC1);
+        cv::convertScaleAbs(f, expCsa(roiRect), 1.5, -10.0);
+        EXPECT_EQ(0, cvtest::norm(expCsa, toHost(bigCsa), NORM_INF)) << "non-contiguous OpenCL ROI convertScaleAbs";
+
+        // 1-D unaligned OpenCL ROI reused for 2-D 1x32 inputs
+        const Mat a1 = randomMat(Size(32, 1), CV_8UC1), b1 = randomMat(Size(32, 1), CV_8UC1);
+        const int sz1d[1] = {40};
+        Mat hostBig1d(1, sz1d, CV_8UC1, Scalar(0));
+        UMat big1d = regular(hostBig1d);
+        Range r1[1] = {Range(1, 33)};
+        UMat roi1d = big1d(r1);
+        const UMatData* roi1dData = roi1d.u;
+        cv::add(regular(a1), regular(b1), roi1d);
+        EXPECT_EQ(roi1dData, roi1d.u) << "1-D ROI reused";
+        Mat exp1d;
+        cv::add(a1, b1, exp1d);
+        EXPECT_EQ(0, cvtest::norm(exp1d.reshape(1, 32), toHost(roi1d).reshape(1, 32), NORM_INF)) << "1-D unaligned ROI add";
+    }
+    // bitwise_and with UMat (empty & pre-filled sentinel on d + mask) and Mat dst + mask
+    {
+        const Mat a = randomMat(Size(33, 25), CV_8UC1), b = randomMat(Size(33, 25), CV_8UC1);
+        const Mat sentinel(a.size(), CV_8UC1, Scalar(123));
+        Mat mask(a.size(), CV_8UC1, Scalar(0));
+        mask(Rect(4, 3, 16, 12)).setTo(255);
+
+        UMat outMasked = sentinel.upload(d);
+        cv::bitwise_and(regular(a), regular(b), outMasked, regular(mask));
+        Mat expected = sentinel.clone();
+        cv::bitwise_and(a, b, expected, mask);
+        EXPECT_EQ(d, accel::getDevice(outMasked)) << "masked bitwise_and keeps its output";
+        EXPECT_EQ(0, cvtest::norm(expected, toHost(outMasked), NORM_INF)) << "masked bitwise_and";
+
+        Mat matOut = sentinel.clone();
+        cv::bitwise_and(regular(a), regular(b), matOut, regular(mask));
+        EXPECT_EQ(0, cvtest::norm(expected, matOut, NORM_INF)) << "masked bitwise_and Mat dst";
+    }
+}
+
 TEST_F(Core_Accel, each_thread_has_its_own_stream)
 {
     const accel::Device d = emuDevice(EMU_DISCRETE);
