@@ -445,6 +445,14 @@ static bool ocl_cornerMinEigenValVecs(InputArray _src, OutputArray _dst, int blo
 
 static bool ocl_preCornerDetect( InputArray _src, OutputArray _dst, int ksize, int borderType, int depth )
 {
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+    if (!(borderTypeNI == BORDER_CONSTANT || borderTypeNI == BORDER_REPLICATE ||
+          borderTypeNI == BORDER_REFLECT || borderTypeNI == BORDER_REFLECT_101))
+        return false;
+
+    if (ksize < 1 || ksize > 31 || (ksize & 1) == 0)
+        return false;
+
     UMat Dx, Dy, D2x, D2y, Dxy;
 
     if (!extractCovData(_src, Dx, Dy, depth, 1, ksize, borderType))
