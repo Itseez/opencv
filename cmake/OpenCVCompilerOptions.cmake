@@ -64,6 +64,26 @@ macro(add_extra_compiler_option_force option)
   set(OPENCV_EXTRA_C_FLAGS "${OPENCV_EXTRA_C_FLAGS} ${option}")
 endmacro()
 
+macro(add_extra_lto_option option)
+  set(_saved_CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${option}")
+  ocv_check_flag_support(CXX "${option}" _cxx_varname "${OPENCV_EXTRA_CXX_FLAGS}")
+  if(${_cxx_varname})
+    set(OPENCV_EXTRA_CXX_FLAGS "${OPENCV_EXTRA_CXX_FLAGS} ${option}")
+  endif()
+
+  ocv_check_flag_support(C "${option}" _c_varname "${OPENCV_EXTRA_C_FLAGS}")
+  if(${_c_varname})
+    set(OPENCV_EXTRA_C_FLAGS "${OPENCV_EXTRA_C_FLAGS} ${option}")
+  endif()
+  if(${_cxx_varname} OR ${_c_varname})
+    set(OPENCV_EXTRA_SHARED_LINKER_FLAGS "${OPENCV_EXTRA_SHARED_LINKER_FLAGS} ${option}")
+    set(OPENCV_EXTRA_MODULE_LINKER_FLAGS "${OPENCV_EXTRA_MODULE_LINKER_FLAGS} ${option}")
+  else()
+    set(CMAKE_EXE_LINKER_FLAGS "${_saved_CMAKE_EXE_LINKER_FLAGS}")
+  endif()
+endmacro()
+
 
 # Gets environment variable and puts its value to the corresponding preprocessor definition
 # Useful for WINRT that has no access to environment variables
@@ -274,13 +294,13 @@ if(CV_GCC OR CV_CLANG OR CV_ICX)
 
   if(ENABLE_LTO)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12)
-      add_extra_compiler_option(-flto=auto)
+      add_extra_lto_option(-flto=auto)
     else()
-      add_extra_compiler_option(-flto)
+      add_extra_lto_option(-flto)
     endif()
   endif()
   if(ENABLE_THIN_LTO)
-    add_extra_compiler_option(-flto=thin)
+    add_extra_lto_option(-flto=thin)
   endif()
 
   set(OPENCV_EXTRA_FLAGS_RELEASE "${OPENCV_EXTRA_FLAGS_RELEASE} -DNDEBUG")
