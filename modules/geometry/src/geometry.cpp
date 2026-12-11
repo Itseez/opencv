@@ -84,13 +84,33 @@ double cv::pointPolygonTest( InputArray _contour, Point2f pt, bool measureDist )
                 continue;
             }
 
-            int64 dist = static_cast<int64>(ip.y - v0.y)*(v.x - v0.x)
-                       - static_cast<int64>(ip.x - v0.x)*(v.y - v0.y);
-            if( dist == 0 )
+            const int64_t dy1 = static_cast<int64_t>(ip.y) - v0.y;
+            const int64_t dx  = static_cast<int64_t>(v.x)  - v0.x;
+            const int64_t dx1 = static_cast<int64_t>(ip.x) - v0.x;
+            const int64_t dy  = static_cast<int64_t>(v.y)  - v0.y;
+
+            const uint32_t udy1 = static_cast<uint32_t>(dy1 < 0 ? -dy1 : dy1);
+            const uint32_t udx  = static_cast<uint32_t>(dx  < 0 ? -dx  : dx);
+            const uint32_t udx1 = static_cast<uint32_t>(dx1 < 0 ? -dx1 : dx1);
+            const uint32_t udy  = static_cast<uint32_t>(dy  < 0 ? -dy  : dy);
+
+            const uint64_t p1 = static_cast<uint64_t>(udy1) * udx;
+            const uint64_t p2 = static_cast<uint64_t>(udx1) * udy;
+
+            const int s1 = (p1 == 0) ? 0 : (((dy1 < 0) ^ (dx < 0)) ? -1 : 1);
+            const int s2 = (p2 == 0) ? 0 : (((dx1 < 0) ^ (dy < 0)) ? -1 : 1);
+
+            int dist_sign = 0;
+            if( s1 != s2 )
+                dist_sign = (s1 > s2) ? 1 : -1;
+            else if( p1 != p2 )
+                dist_sign = ((p1 > p2) ^ (s1 < 0)) ? 1 : -1;
+
+            if( dist_sign == 0 )
                 return 0;
             if( v.y < v0.y )
-                dist = -dist;
-            counter += dist > 0;
+                dist_sign = -dist_sign;
+            counter += dist_sign > 0;
         }
 
         result = counter % 2 == 0 ? -1 : 1;

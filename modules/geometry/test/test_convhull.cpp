@@ -747,6 +747,24 @@ TEST(Imgproc_PointPolygonTest, regression_10222)
     EXPECT_GT(result, 0) << "Desired result: point is inside polygon - actual result: point is not inside polygon";
 }
 
+TEST(Imgproc_PointPolygonTest, regression_31467)
+{
+    const int lo = -1073741824;
+    const int hi = 1073741824;
+
+    vector<Point> contour = {
+        Point(lo, lo),
+        Point(hi, lo),
+        Point(hi, hi),
+        Point(lo, hi)
+    };
+
+    const Point2f point(0, 0);
+    const double result = cv::pointPolygonTest(contour, point, false);
+
+    EXPECT_GT(result, 0) << "Point should be inside the polygon";
+}
+
 TEST(Imgproc_minEnclosingTriangle, regression_17585)
 {
     const int N = 3;
