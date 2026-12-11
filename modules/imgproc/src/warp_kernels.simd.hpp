@@ -7071,7 +7071,7 @@ bicubicCoeffs(float xs0, float ys0,
     return all_inliers;
 }
 
-template<typename _Tp, typename _Fp>
+template<bool perLaneBackground, typename _Tp, typename _Fp>
 CV_DISABLE_UBSAN
 static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn,
                                const int32_t* tl_x, const int32_t* tl_y,
@@ -7084,6 +7084,13 @@ static void bicubicFetchPixels(const _Tp* src, size_t srcstep, Size size, int cn
         _Tp defR = defVal[0], defG = cn > 1 ? defVal[1] : _Tp();
         _Tp defB = cn > 2 ? defVal[2] : _Tp(), defA = cn > 3 ? defVal[3] : _Tp();
         for (int i = 0; i < len; i++) {
+            if constexpr (perLaneBackground) {
+                defR = defVal[0];
+                defG = cn > 1 ? defVal[1] : _Tp();
+                defB = cn > 2 ? defVal[2] : _Tp();
+                defA = cn > 3 ? defVal[3] : _Tp();
+                defVal += cn;
+            }
             int x0 = tl_x[i], y0 = tl_y[i] + row;
             int x1 = x0 + 1, x2 = x0 + 2, x3 = x0 + 3;
             int my = int((unsigned)y0 < (unsigned)height);
@@ -7324,8 +7331,8 @@ static void bicubicRef(const float* srcx, const float* srcy, int len,
             float wys[] = {wy0, wy1, wy2, wy3};
             const chtype* defVal = borderType == BORDER_TRANSPARENT ? dst : borderVal;
             for (int row = 0; row < 4; row++) {
-                bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, &tl_x, &tl_y,
-                                   goodx, row, &pixbuf[0][0], 1, borderType, defVal);
+                bicubicFetchPixels<false>((const chtype*)src, srcstep, size, NCHANNELS, &tl_x, &tl_y,
+                                          goodx, row, &pixbuf[0][0], 1, borderType, defVal);
                 float wy = wys[row];
                 for (int c = 0; c < NCHANNELS; c++) {
                     V0 = acctype(pixbuf[c][0]);
@@ -8290,14 +8297,25 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
             continue;
         } else {
-            const chtype* defVal = borderType == BORDER_TRANSPARENT ? dst : borderVal;
+            const bool transparent = borderType == BORDER_TRANSPARENT;
+            const chtype* defVal = transparent ? dst : borderVal;
+            chtype tail[BATCH*NCHANNELS];
+            if (transparent && dlen < BATCH) {
+                memcpy(tail, dst, dlen*BPP);
+                std::fill(tail + dlen*NCHANNELS, tail + BATCH*NCHANNELS, chtype());
+                defVal = tail;
+            }
             vecfptype wys[4] = {wy0, wy1, wy2, wy3};
             vecbuftype V0, V1, V2, V3;
             acc_r = acc_g = acc_b = acc_a = v_setzero_<vecfptype>();
 
             for (int row = 0; row < 4; row++) {
-                bicubicFetchPixels((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
-                                    goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
+                if (transparent)
+                    bicubicFetchPixels<true>((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
+                                             goodx, row, &pixbuf[0][0], BATCH, BORDER_TRANSPARENT, defVal);
+                else
+                    bicubicFetchPixels<false>((const chtype*)src, srcstep, size, NCHANNELS, tl_x, tl_y,
+                                              goodx, row, &pixbuf[0][0], BATCH, borderType, defVal);
                 vecfptype wy = wys[row];
                 V0 = vx_load(&pixbuf[0][0]);
                 V1 = vx_load(&pixbuf[0][BATCH]);
@@ -8443,7 +8461,16 @@ bicubicVec(const float* srcx, const float* srcy, int len,
             }
         }
 
-        memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
+        if (borderType == BORDER_TRANSPARENT && code == 0) {
+            // Like bicubicRef, leave pixels whose whole footprint is outside the image untouched.
+            for (int j = 0; j < dlen; j++) {
+                if ((unsigned)(tl_x[j] + 4) < (unsigned)(size.width + 4) &&
+                    (unsigned)(tl_y[j] + 4) < (unsigned)(size.height + 4))
+                    memcpy(dst + j*NCHANNELS, outbuf + j*NCHANNELS, BPP);
+            }
+        } else {
+            memcpy(dst, outbuf, dlen*NCHANNELS*sizeof(dst[0]));
+        }
     }
 }
 #endif

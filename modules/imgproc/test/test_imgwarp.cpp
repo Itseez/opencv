@@ -1495,6 +1495,78 @@ TEST_P(Imgproc_Warp_NearestNewDepths, accuracy)
 INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Warp_NearestNewDepths,
     testing::Values(CV_16F, CV_16BF, CV_Bool, CV_64U, CV_64S, CV_32U, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+typedef testing::TestWithParam<tuple<int, int> > Imgproc_CubicTransparent;
+
+TEST_P(Imgproc_CubicTransparent, uses_each_destination_pixel)
+{
+    const int depth = get<0>(GetParam());
+    const int cn = get<1>(GetParam());
+    const int width = 35;
+    const uchar background[] = {53, 70, 101, 84};
+    const Mat src(8, 8, CV_MAKETYPE(depth, cn), Scalar::all(113));
+    // Every third pixel samples entirely outside the image, so full and partial
+    // footprints share SIMD batches.
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    for (int x = 0; x < width; ++x)
+        mapx.at<float>(x) = x % 3 == 0 ? -10.f : -0.75f;
+    Mat bg(1, width, CV_8UC(cn));
+    for (int x = 0; x < width; ++x)
+        for (int c = 0; c < cn; ++c)
+            bg.ptr<uchar>()[x*cn + c] = background[(x + c) % 4];
+
+    std::vector<uchar> pixels(width*src.elemSize());
+    Mat dst(1, width, src.type(), pixels.data());
+    bg.convertTo(dst, depth);
+
+    // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
+    Mat expected, unchanged;
+    bg.convertTo(expected, depth, 99./128, 113*29./128);
+    bg.convertTo(unchanged, depth);
+    for (int x = 0; x < width; x += 3)
+        unchanged.col(x).copyTo(expected.col(x));
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+    EXPECT_EQ(0, cvtest::norm(expected, dst, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparent, testing::Combine(
+    testing::Values(CV_8U, CV_16U, CV_32F), testing::Values(1, 3, 4)));
+
+typedef testing::TestWithParam<int> Imgproc_CubicTransparentOutside;
+
+TEST_P(Imgproc_CubicTransparentOutside, keeps_fully_outside_pixels)
+{
+    const int cn = GetParam();
+    const int width = 35;
+    const float inf = std::numeric_limits<float>::infinity();
+    const Mat src(8, 8, CV_32FC(cn), Scalar::all(113));
+    Mat mapx(1, width, CV_32F), mapy(1, width, CV_32F, Scalar(5.25));
+    Mat dst(1, width, src.type());
+    for (int x = 0; x < width; ++x)
+    {
+        const bool outside = x % 3 == 0;
+        mapx.at<float>(x) = outside ? -10.f : -0.75f;
+        float* pixel = dst.ptr<float>() + x*cn;
+        std::fill(pixel, pixel + cn, outside ? inf : 50.f);
+    }
+
+    remap(src, dst, mapx, mapy, INTER_CUBIC, BORDER_TRANSPARENT);
+
+    // At x = -0.75 the in-bounds taps have a combined weight of 29/128.
+    const float partial = 50.f*99/128 + 113.f*29/128;
+    for (int x = 0; x < width; ++x)
+        for (int c = 0; c < cn; ++c)
+        {
+            const float value = dst.ptr<float>()[x*cn + c];
+            if (x % 3 == 0)
+                EXPECT_EQ(inf, value) << "x=" << x << " c=" << c;
+            else
+                EXPECT_NEAR(partial, value, 1e-3) << "x=" << x << " c=" << c;
+        }
+}
+
+INSTANTIATE_TEST_CASE_P(ImgProc, Imgproc_CubicTransparentOutside, testing::Values(1, 3, 4));
+
 // https://github.com/opencv/opencv/issues/29589
 TEST(Imgproc_Warp, reject_nd_input)
 {
