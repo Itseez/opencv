@@ -551,6 +551,50 @@ static void checkThresholdAccuracyTypes(const int* threshTypes, size_t numTypes)
     }
 }
 
+static void checkThresholdInplaceAndRoi(const int* threshTypes, size_t numTypes)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16S, CV_16U, CV_32F, CV_64F };
+    const Size roiSize(19, 15);
+    const Rect roi(5, 3, roiSize.width, roiSize.height);
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        const double thresh = (depth == CV_32F || depth == CV_64F) ? 0.25 : 80.0;
+        const double maxval = (depth == CV_32F || depth == CV_64F) ? 1.5 : 210.0;
+        const double tol = (depth == CV_32F) ? 1e-5 : (depth == CV_64F ? 1e-12 : 0.0);
+
+        Mat bigSrc(roiSize.height + 8, roiSize.width + 11, CV_MAKETYPE(depth, 1));
+        rng.fill(bigSrc, RNG::UNIFORM, Scalar::all(0.0), Scalar::all(depth == CV_32F || depth == CV_64F ? 2.0 : 255.0));
+        Mat srcRoi = bigSrc(roi);
+
+        for (size_t ti = 0; ti < numTypes; ++ti)
+        {
+            const int ttype = threshTypes[ti];
+            Mat ref;
+            calcThresholdRef(srcRoi, ref, thresh, maxval, ttype);
+
+            Mat inplace = srcRoi.clone();
+            cv::threshold(inplace, inplace, thresh, maxval, ttype);
+            EXPECT_LE(cvtest::norm(inplace, ref, NORM_INF), tol)
+                << "in-place mismatch: depth=" << depth << " type=" << ttype;
+
+            Mat bigDst(bigSrc.size(), bigSrc.type(), Scalar::all(42.0));
+            Mat dstRoi = bigDst(roi);
+            cv::threshold(srcRoi, dstRoi, thresh, maxval, ttype);
+            EXPECT_LE(cvtest::norm(dstRoi, ref, NORM_INF), tol)
+                << "ROI mismatch: depth=" << depth << " type=" << ttype;
+
+            Mat borderMask(bigDst.size(), CV_8UC1, Scalar(255));
+            borderMask(roi).setTo(Scalar(0));
+            Mat expectedBorder(bigDst.size(), bigDst.type(), Scalar::all(42.0));
+            EXPECT_EQ(0.0, cvtest::norm(bigDst, expectedBorder, NORM_INF, borderMask))
+                << "ROI border overwritten: depth=" << depth << " type=" << ttype;
+        }
+    }
+}
+
 TEST(Imgproc_Threshold, accuracy)
 {
     const int threshTypes[] = {
@@ -561,6 +605,7 @@ TEST(Imgproc_Threshold, accuracy)
         THRESH_TOZERO_INV
     };
     checkThresholdAccuracyTypes(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
+    checkThresholdInplaceAndRoi(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
 }
 
 }} // namespace
