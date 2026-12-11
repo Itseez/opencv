@@ -104,7 +104,8 @@ struct ModelFusionAttention
     }
 
     bool isScalarBinOp(const vector<Ptr<LayerInfo>>& prog, int idx,
-                       NaryEltwiseLayer::OPERATION op, float* val) const
+                       NaryEltwiseLayer::OPERATION op, float* val,
+                       bool commutative = true) const
     {
         if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
             return false;
@@ -113,7 +114,8 @@ struct ModelFusionAttention
             return false;
         const auto& inputs = prog[idx]->inputs;
         if (inputs.size() != 2) return false;
-        for (int k = 0; k < 2; k++) {
+        const int start_k = commutative ? 0 : 1;
+        for (int k = start_k; k < 2; k++) {
             Arg inp = inputs[k];
             if (netimpl->isConstArg(inp) && !netimpl->isConstArg(inputs[1 - k])) {
                 Mat t = netimpl->argTensor(inp);
@@ -131,29 +133,14 @@ struct ModelFusionAttention
 
     bool isScalarMul(const vector<Ptr<LayerInfo>>& prog, int idx, float* val) const
     {
-        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::PROD, val);
+        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::PROD, val, true);
     }
 
     // Div is not commutative: only match (dividend / const_scalar) with a finite non-zero divisor.
     bool isScalarDiv(const vector<Ptr<LayerInfo>>& prog, int idx, Arg dividend, float* val) const
     {
-        if (idx < 0 || idx >= (int)prog.size() || !prog[idx])
-            return false;
-        NaryEltwiseLayer* elt = dynamic_cast<NaryEltwiseLayer*>(prog[idx].get());
-        if (!elt || elt->op != NaryEltwiseLayer::OPERATION::DIV)
-            return false;
-        const auto& inputs = prog[idx]->inputs;
-        if (inputs.size() != 2 || inputs[0].idx != dividend.idx ||
-            netimpl->isConstArg(inputs[0]) || !netimpl->isConstArg(inputs[1]))
-            return false;
-        Mat t = netimpl->argTensor(inputs[1]);
-        if (t.total() != 1 || t.type() != CV_32F)
-            return false;
-        float v = t.at<float>(0);
-        if (!std::isfinite(v) || v == 0.f)
-            return false;
-        *val = v;
-        return true;
+        return isScalarBinOp(prog, idx, NaryEltwiseLayer::OPERATION::DIV, val, false) &&
+               prog[idx]->inputs[0].idx == dividend.idx;
     }
 
     // True if `arg` is produced by the dynamic scale chain Sqrt<-Cast<-Div(1,.)<-Sqrt<-Cast<-Slice<-Shape; visited ops are appended to `chain_ops`.

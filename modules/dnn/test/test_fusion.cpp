@@ -1355,11 +1355,9 @@ enum class AttentionScaleMode
     VIT_NAN_MUL
 };
 
-static Net buildThreeProjAttentionNet(AttentionScaleMode mode, float scalarVal,
-                                      bool enableFusion = true)
+static Net buildThreeProjAttentionNet(AttentionScaleMode mode, float scalarVal)
 {
     Net net;
-    net.enableFusion(enableFusion);
     Net::Impl* impl = net.getImpl();
 
     Arg xArg = impl->newArg("x", DNN_ARG_INPUT);
@@ -1473,6 +1471,62 @@ static Net buildThreeProjAttentionNet(AttentionScaleMode mode, float scalarVal,
     return net;
 }
 
+static Mat refThreeProjAttention(const Mat& x, AttentionScaleMode mode, float scalarVal)
+{
+    Mat x2d = x.reshape(1, 4);
+    Mat proj[3];
+    for (int p = 0; p < 3; p++) {
+        Mat W = formulaWeights({8, 8}, 10 + p * 7);
+        if (p < 2) {
+            for (int r = 0; r < 8; r++)
+                W.at<float>(r, r) += 0.75f;
+        }
+        proj[p] = x2d * W;
+    }
+
+    Mat outHeads[2];
+    for (int h = 0; h < 2; h++) {
+        Range hr(h * 4, (h + 1) * 4);
+        Mat Q = proj[0].colRange(hr).clone();
+        Mat KT = proj[1].colRange(hr).t();
+        Mat V = proj[2].colRange(hr).clone();
+
+        if (mode == AttentionScaleMode::VIT_VALID_MUL) {
+            Q *= 0.5f;
+            KT *= scalarVal;
+        }
+
+        Mat scores = Q * KT;
+        if (mode == AttentionScaleMode::FORWARD_DIV) {
+            scores /= scalarVal;
+        } else if (mode == AttentionScaleMode::RECIPROCAL_DIV) {
+            for (int r = 0; r < scores.rows; r++)
+                for (int c = 0; c < scores.cols; c++)
+                    scores.at<float>(r, c) = scalarVal / scores.at<float>(r, c);
+        }
+
+        Mat probs(scores.size(), CV_32F);
+        for (int r = 0; r < scores.rows; r++) {
+            float maxVal = scores.at<float>(r, 0);
+            for (int c = 1; c < scores.cols; c++)
+                maxVal = std::max(maxVal, scores.at<float>(r, c));
+            float sum = 0.f;
+            for (int c = 0; c < scores.cols; c++) {
+                float e = std::exp(scores.at<float>(r, c) - maxVal);
+                probs.at<float>(r, c) = e;
+                sum += e;
+            }
+            for (int c = 0; c < scores.cols; c++)
+                probs.at<float>(r, c) /= sum;
+        }
+        outHeads[h] = probs * V;
+    }
+
+    Mat out2d;
+    cv::hconcat(outHeads[0], outHeads[1], out2d);
+    return out2d.reshape(1, std::vector<int>{1, 4, 8}).clone();
+}
+
 } // namespace
 
 TEST(Fusion, AttentionDivOperandOrderAndScaleGuards)
@@ -1483,43 +1537,36 @@ TEST(Fusion, AttentionDivOperandOrderAndScaleGuards)
             x.at<float>(0, t, c) = 0.25f * (float)(t + 1) + 0.1f * (float)((t + c) % 5 + 1);
 
     // 1. Non-commutative Div(const, scores) must NOT fuse into Attention(scale=const),
-    //    and its forward output must match the unfused graph.
+    //    and its forward output must match the independent direct computation.
     {
-        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, true);
-        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, false);
-
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f);
         netFused.setInput(x, "x");
-        netRef.setInput(x, "x");
         Mat out = netFused.forward();
-        Mat ref = netRef.forward();
+        Mat ref = refThreeProjAttention(x, AttentionScaleMode::RECIPROCAL_DIV, 2.0f);
 
         EXPECT_EQ(0, fusedCount(netFused, "Attention"))
             << "Div(const, scores) must not be fused as scores / const";
         normAssert(ref, out, "reciprocal_div");
     }
 
-    // 2. Valid Div(scores, const) DOES fuse into Attention and matches unfused output.
+    // 2. Valid Div(scores, const) DOES fuse into Attention and matches the independent reference.
     {
-        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::FORWARD_DIV, 2.0f, true);
-        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::FORWARD_DIV, 2.0f, false);
-
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::FORWARD_DIV, 2.0f);
         netFused.setInput(x, "x");
-        netRef.setInput(x, "x");
         Mat out = netFused.forward();
-        Mat ref = netRef.forward();
+        Mat ref = refThreeProjAttention(x, AttentionScaleMode::FORWARD_DIV, 2.0f);
 
         EXPECT_EQ(1, fusedCount(netFused, "Attention"));
         normAssert(ref, out, "forward_div");
 
         // Sanity check that the test graph separates Div(const, scores) from Div(scores, const).
-        Net netRecip = buildThreeProjAttentionNet(AttentionScaleMode::RECIPROCAL_DIV, 2.0f, true);
-        netRecip.setInput(x, "x");
-        EXPECT_GT(cvtest::norm(netRecip.forward(), out, NORM_INF), 1e-2);
+        Mat refRecip = refThreeProjAttention(x, AttentionScaleMode::RECIPROCAL_DIV, 2.0f);
+        EXPECT_GT(cvtest::norm(refRecip, out, NORM_INF), 1e-2);
     }
 
     // 3. Zero divisor Div(scores, 0) must NOT fuse into Attention(scale=0 -> inf).
     {
-        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::ZERO_DIV, 0.0f, true);
+        Net netFused = buildThreeProjAttentionNet(AttentionScaleMode::ZERO_DIV, 0.0f);
         netFused.setInput(x, "x");
         netFused.forward();
         EXPECT_EQ(0, fusedCount(netFused, "Attention"))
@@ -1528,29 +1575,27 @@ TEST(Fusion, AttentionDivOperandOrderAndScaleGuards)
 
     // 4. ViT-style Q*s_q, K*s_k: valid non-zero scales fuse; zero, underflowed, and NaN scales do not.
     {
-        Net netValid = buildThreeProjAttentionNet(AttentionScaleMode::VIT_VALID_MUL, 0.5f, true);
-        Net netRef = buildThreeProjAttentionNet(AttentionScaleMode::VIT_VALID_MUL, 0.5f, false);
+        Net netValid = buildThreeProjAttentionNet(AttentionScaleMode::VIT_VALID_MUL, 0.5f);
         netValid.setInput(x, "x");
-        netRef.setInput(x, "x");
         Mat out = netValid.forward();
-        Mat ref = netRef.forward();
+        Mat ref = refThreeProjAttention(x, AttentionScaleMode::VIT_VALID_MUL, 0.5f);
         EXPECT_EQ(1, fusedCount(netValid, "Attention"));
         normAssert(ref, out, "vit_valid_mul");
 
-        Net netZero = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 0.0f, true);
+        Net netZero = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 0.0f);
         netZero.setInput(x, "x");
         netZero.forward();
         EXPECT_EQ(0, fusedCount(netZero, "Attention"))
             << "Mul(K, 0) must not divide by zero in param_scale";
 
-        Net netUnderflow = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 1e-45f, true);
+        Net netUnderflow = buildThreeProjAttentionNet(AttentionScaleMode::VIT_ZERO_MUL, 1e-45f);
         netUnderflow.setInput(x, "x");
         netUnderflow.forward();
         EXPECT_EQ(0, fusedCount(netUnderflow, "Attention"))
             << "Underflowing q_scale * k_scale must not fuse into inf param_scale";
 
         Net netNaN = buildThreeProjAttentionNet(AttentionScaleMode::VIT_NAN_MUL,
-                                                std::numeric_limits<float>::quiet_NaN(), true);
+                                                std::numeric_limits<float>::quiet_NaN());
         netNaN.setInput(x, "x");
         netNaN.forward();
         EXPECT_EQ(0, fusedCount(netNaN, "Attention"))
