@@ -316,9 +316,13 @@ void bilateralFilter( InputArray _src, OutputArray _dst, int d,
 
     CV_Assert(!_src.empty());
 
+    constexpr double eps = 1e-6;
+    CV_ACCEL_RUN(_src.isUMat() && sigmaColor > eps && sigmaSpace > eps,
+                 accel::run(&accel::ImgprocOps::bilateralFilter, "imgproc", _src, _dst, _src.size(), _src.type(),
+                            d, sigmaColor, sigmaSpace, borderType))
+
     _dst.create( _src.size(), _src.type() );
 
-    constexpr double eps = 1e-6;
     if( sigmaColor <= eps || sigmaSpace <= eps )
     {
         _src.copyTo(_dst);

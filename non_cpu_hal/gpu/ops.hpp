@@ -13,11 +13,17 @@
 #include "common.hpp"
 
 #include "core/src/ops.hpp"
+#if defined(HAVE_OPENCV_IMGPROC) && defined(CV_ACCEL_GPU_HIP)   // imgproc has HIP kernels only
+#include "imgproc/src/ops.hpp"
+#endif
 
 namespace cv { namespace accel { namespace CV_GPU_NS { namespace {
 void createModuleOps(std::map<std::string, Ptr<Ops> >& ops)
 {
     ops["core"] = makePtr<GpuCoreOps>();
+#if defined(HAVE_OPENCV_IMGPROC) && defined(CV_ACCEL_GPU_HIP)
+    ops["imgproc"] = makePtr<GpuImgprocOps>();
+#endif
 }
 }}}}
 
