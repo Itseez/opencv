@@ -778,23 +778,32 @@ int fit_quad(const DetectorParameters &_params, const Mat im, zarray_t *cluster,
                 }
             }
         } else {
-            // we now undo our fixed-point arithmetic.
-            double delta = 0.5; // adjust for pixel center bias
-            double x = p->x * .5 + delta;
-            double y = p->y * .5 + delta;
-            int ix = cvFloor(x), iy = cvFloor(y);
-            double W = 1;
+            // we now undo our fixed-point arithmetic. OpenCV convention: pixel
+            // centers are at integer coordinates, so no +0.5 offset is added.
+            double x = p->x * .5;
+            double y = p->y * .5;
+            double W = 0;
+            int nW = 0;
 
-            if (ix > 0 && ix+1 < im.cols && iy > 0 && iy+1 < im.rows) {
-                int grad_x = im.data[iy * im.cols + ix + 1] -
-                        im.data[iy * im.cols + ix - 1];
+            // p->x (p->y) is odd when the point lies between two pixels: average
+            // the gradient weight over the pixels on both sides of the boundary
+            // so the weight does not favour one side.
+            for (int iy = p->y >> 1; iy <= (p->y + 1) >> 1; iy++) {
+                for (int ix = p->x >> 1; ix <= (p->x + 1) >> 1; ix++) {
+                    if (ix > 0 && ix+1 < im.cols && iy > 0 && iy+1 < im.rows) {
+                        int grad_x = im.data[iy * im.cols + ix + 1] -
+                                im.data[iy * im.cols + ix - 1];
 
-                int grad_y = im.data[(iy+1) * im.cols + ix] -
-                        im.data[(iy-1) * im.cols + ix];
+                        int grad_y = im.data[(iy+1) * im.cols + ix] -
+                                im.data[(iy-1) * im.cols + ix];
 
-                // XXX Tunable. How to shape the gradient magnitude?
-                W = std::sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
+                        // XXX Tunable. How to shape the gradient magnitude?
+                        W += std::sqrt(grad_x*grad_x + grad_y*grad_y) + 1;
+                        nW++;
+                    }
+                }
             }
+            W = nW > 0 ? W / nW : 1;
 
             double fx = x, fy = y;
             lfps[i].Mx  += W * fx;
@@ -1587,14 +1596,16 @@ void _apriltag(Mat im_orig, const DetectorParameters & _params, std::vector<std:
     CV_Assert(quads != NULL);
 
     // adjust centers of pixels so that they correspond to the
-    // original full-resolution image.
+    // original full-resolution image. With INTER_AREA, decimated pixel i
+    // covers full-resolution pixels [i*d, (i+1)*d), whose center is (i+0.5)*d-0.5.
     if (_params.aprilTagQuadDecimate > 1) {
+        const float d = _params.aprilTagQuadDecimate;
         for (int i = 0; i < _zarray_size(quads); i++) {
             struct sQuad *q;
             _zarray_get_volatile(quads, i, &q);
             for (int j = 0; j < 4; j++) {
-                q->p[j][0] *= _params.aprilTagQuadDecimate;
-                q->p[j][1] *= _params.aprilTagQuadDecimate;
+                q->p[j][0] = (q->p[j][0] + 0.5f) * d - 0.5f;
+                q->p[j][1] = (q->p[j][1] + 0.5f) * d - 0.5f;
             }
         }
     }
