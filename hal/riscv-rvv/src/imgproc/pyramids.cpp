@@ -450,7 +450,7 @@ void PyrDownInvoker<RVV>::operator()(const Range& range) const
                 // tabR
                 for (int x_ = 0; x < _dst_width; x++, x_++)
                 {
-                    int tx = (x_ / cn) * 2 * cn + x_ % cn;
+                    int tx = tabM[x_];
                     row[x] = src[tabR[tx+cn*2]]*6 + (src[tabR[tx+cn]] + src[tabR[tx+cn*3]])*4 +
                         src[tabR[tx]] + src[tabR[tx+cn*4]];
                 }

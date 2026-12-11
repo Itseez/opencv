@@ -1099,7 +1099,7 @@ void PyrDownInvoker<CastOp>::operator()(const Range& range) const
                 const int* tabR = *_tabR;
                 for (int x_ = 0; x < dsize.width; x++, x_++)
                 {
-                    int tx = (x_ / cn) * 2 * cn + x_ % cn;
+                    int tx = (*_tabM)[x_];
                     row[x] = src[tabR[tx + cn * 2]] * 6 +
                              (src[tabR[tx + cn]] + src[tabR[tx + cn * 3]]) * 4 +
                              src[tabR[tx]] + src[tabR[tx + cn * 4]];
