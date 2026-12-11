@@ -172,6 +172,14 @@ TEST(Imgproc_PyrDown, border_isolated)
     EXPECT_EQ(0.0, cvtest::norm(u_dst_submat.getMat(ACCESS_READ), u_dst_clone.getMat(ACCESS_READ), NORM_INF));
     EXPECT_LE(cvtest::norm(u_dst_clone.getMat(ACCESS_READ), dst_clone, NORM_INF), 1.0);
 
+    pyrDown(isolated_clone, dst_clone, dsize, BORDER_REPLICATE);
+    pyrDown(parent(roi), dst_submat, dsize, BORDER_REPLICATE | BORDER_ISOLATED);
+    EXPECT_EQ(0.0, cvtest::norm(dst_submat, dst_clone, NORM_INF));
+
+    pyrDown(u_isolated_clone, u_dst_clone, dsize, BORDER_REPLICATE);
+    pyrDown(u_parent(roi), u_dst_submat, dsize, BORDER_REPLICATE | BORDER_ISOLATED);
+    EXPECT_EQ(0.0, cvtest::norm(u_dst_submat.getMat(ACCESS_READ), u_dst_clone.getMat(ACCESS_READ), NORM_INF));
+
     Mat tmp;
     EXPECT_THROW(pyrDown(isolated_clone, tmp, dsize, BORDER_CONSTANT | BORDER_ISOLATED), cv::Exception);
 }
