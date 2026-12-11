@@ -167,6 +167,36 @@ TEST(Photo_AlignMTB, regression)
     ASSERT_TRUE(errors < 5) << errors << " errors";
 }
 
+TEST(Photo_AlignMTB, flat_image_zero_shift)
+{
+    Ptr<AlignMTB> align = createAlignMTB();
+    Mat flat(64, 64, CV_8UC1, Scalar(128));
+    EXPECT_EQ(Point(0, 0), align->calculateShift(flat, flat));
+}
+
+TEST(Photo_AlignMTB, small_images)
+{
+    Ptr<AlignMTB> align = createAlignMTB();
+    RNG& rng = theRNG();
+    for (Size size : {Size(64, 48), Size(640, 40), Size(640, 20), Size(64, 16)}) {
+        Mat img(size, CV_8UC1), shifted;
+        rng.fill(img, RNG::UNIFORM, 0, 256);
+        Point shift(-100, -100);
+        EXPECT_NO_THROW(shift = align->calculateShift(img, img)) << size;
+        EXPECT_EQ(Point(0, 0), shift) << size;
+        align->shiftMat(img, shifted, Point(3, 2));
+        EXPECT_NO_THROW(align->calculateShift(img, shifted)) << size;
+    }
+}
+
+TEST(Photo_AlignMTB, shiftMat_out_of_range)
+{
+    Ptr<AlignMTB> align = createAlignMTB();
+    Mat img(16, 16, CV_8UC1, Scalar(200)), res;
+    EXPECT_NO_THROW(align->shiftMat(img, res, Point(20, 0)));
+    EXPECT_EQ(0, countNonZero(res));
+}
+
 TEST(Photo_MergeMertens, regression)
 {
     string test_path = string(cvtest::TS::ptr()->get_data_path()) + "hdr/";
