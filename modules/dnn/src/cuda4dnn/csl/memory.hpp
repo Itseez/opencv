@@ -13,6 +13,7 @@
 #include <cuda_runtime_api.h>
 
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 #include <memory>
 #include <utility>
@@ -46,8 +47,11 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
 
         /** allocates device memory for \p count number of element */
         ManagedPtr(size_type count) {
-            if (count <= 0) {
+            if (count == 0) {
                 CV_Error(Error::StsBadArg, "number of elements is zero or negative");
+            }
+            if (count > std::numeric_limits<size_type>::max() / sizeof(element_type)) {
+                CV_Error(Error::StsNoMem, "allocation byte size overflows size_t");
             }
 
             void* temp = nullptr;
@@ -98,6 +102,10 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl {
          * Exception Guarantee: Strong
          */
         void reset(size_type count) {
+            if (count == 0) {
+                CV_Error(Error::StsBadArg, "number of elements is zero or negative");
+            }
+
             /* we need to fully own the memory to perform optimizations */
             if (wrapped.use_count() == 1) {
                 /* avoid reallocation if the existing capacity is sufficient */

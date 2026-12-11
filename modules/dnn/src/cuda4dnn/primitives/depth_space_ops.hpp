@@ -13,6 +13,7 @@
 #include "../csl/memory.hpp"
 #include "../kernels/permute.hpp"
 
+#include <limits>
 #include <utility>
 
 namespace cv { namespace dnn { namespace cuda4dnn {
@@ -32,7 +33,10 @@ namespace cv { namespace dnn { namespace cuda4dnn {
                 transposed_internal_shape[i] = internal_shape[permutation[i]];
             }
 
-            size_t num_elements = std::accumulate(internal_shape.begin(), internal_shape.end(), 1, std::multiplies<size_t>());
+            size_t num_elements = csl::detail::checked_shape_product(
+                internal_shape.begin(), internal_shape.end(),
+                std::numeric_limits<std::size_t>::max() / sizeof(T),
+                Error::StsNoMem, "workspace size overflows size_t");
             csl::WorkspaceBuilder builder;
             builder.require<T>(num_elements);
             scratch_mem_in_bytes = builder.required_workspace_size();
