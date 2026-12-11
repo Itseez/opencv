@@ -44,6 +44,7 @@
 
 #include <opencv2/dnn/dnn.hpp>
 #include <opencv2/core/cvdef.h>  // CV_MAX_DIM
+#include <climits>
 #include <iostream>
 #include <ostream>
 #include <sstream>
@@ -148,7 +149,34 @@ MatShape shape(InputArray input)
 }
 #endif
 
-namespace {inline bool is_neg(int i) { return i < 0; }}
+namespace {
+inline bool is_neg(int i) { return i < 0; }
+
+// Shared by both total() overloads. The callers return 0 first for shapes
+// with a zero dimension, so every factor seen here is non-zero and |elems|
+// never decreases.
+static inline int totalImpl(const int* dims, int start, int end)
+{
+    // The product must fit into int, i.e. lie in [INT_MIN, INT_MAX]. That
+    // range is not symmetric: INT_MIN is a valid result although
+    // |INT_MIN| = INT_MAX + 1, so a single |elems| <= INT_MAX bound would
+    // reject total({INT_MIN}). Intermediate products are therefore bounded
+    // by |INT_MIN| (at most |INT_MIN| * |INT_MIN| = 2^62 in int64), which
+    // also keeps the permutations of INT_MIN such as {32768, 65536, -1}
+    // order-independent; only the final product is tightened to INT_MAX.
+    const int64 maxAbs = -(int64)INT_MIN;
+    int64 elems = 1;
+    for (int i = start; i < end; i++)
+    {
+        elems *= dims[i];
+        if (elems < -maxAbs || elems > maxAbs)
+            CV_Error(Error::StsOutOfRange, "DNN/shape: element count does not fit into int");
+    }
+    if (elems > INT_MAX)
+        CV_Error(Error::StsOutOfRange, "DNN/shape: element count does not fit into int");
+    return (int)elems;
+}
+}  // namespace
 
 static inline MatShape shape(int a0, int a1=-1, int a2=-1, int a3=-1)
 {
@@ -172,12 +200,15 @@ static inline int total(const MatShape& shape, int start = -1, int end = -1)
     CV_CheckLE(start, end, "");
     CV_CheckLE(end, dims, "");
 
-    int elems = 1;
+    // A zero dimension anywhere in [start, end) makes the exact product 0
+    // regardless of dimension order or the magnitude of the other factors.
     for (int i = start; i < end; i++)
     {
-        elems *= shape[i];
+        if (shape[i] == 0)
+            return 0;
     }
-    return elems;
+
+    return totalImpl(shape.data(), start, end);
 }
 
 // TODO: rename to countDimsElements()
@@ -195,12 +226,9 @@ static inline int total(const Mat& mat, int start = -1, int end = -1)
     CV_CheckLE(start, end, "");
     CV_CheckLE(end, dims, "");
 
-    int elems = 1;
-    for (int i = start; i < end; i++)
-    {
-        elems *= mat.size[i];
-    }
-    return elems;
+    // mat.empty() has already returned for a zero-sized Mat, so no zero
+    // scan is needed here.
+    return totalImpl(mat.size.p, start, end);
 }
 
 static inline MatShape concat(const MatShape& a, const MatShape& b)
