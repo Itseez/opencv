@@ -62,7 +62,7 @@ static size_t param_maxFileSize = utils::getConfigurationParameterSizeT("OPENCV_
 
 // Minimum WebP size: RIFF header (12) + VP8L chunk header (8) + VP8L frame header (5).
 static const size_t WEBP_MIN_HEADER_SIZE = 25;
-static const size_t WEBP_HEADER_SIZE = 32;
+static const size_t WEBP_MAX_HEADER_SIZE = 32;
 
 WebPDecoder::WebPDecoder()
 {
@@ -82,7 +82,7 @@ void WebPDecoder::UniquePtrDeleter::operator()(WebPAnimDecoder* decoder) const
 
 size_t WebPDecoder::signatureLength() const
 {
-    return WEBP_HEADER_SIZE;
+    return WEBP_MAX_HEADER_SIZE;
 }
 
 bool WebPDecoder::checkSignature(const String & signature) const
@@ -93,7 +93,7 @@ bool WebPDecoder::checkSignature(const String & signature) const
     {
         WebPBitstreamFeatures features;
         if(VP8_STATUS_OK == WebPGetFeatures((uint8_t *)signature.c_str(),
-                                            std::min(signature.size(), WEBP_HEADER_SIZE), &features))
+                                            std::min(signature.size(), WEBP_MAX_HEADER_SIZE), &features))
         {
             ret = true;
         }
@@ -114,7 +114,7 @@ bool WebPDecoder::readHeader()
         return true;
     }
 
-    uint8_t header[WEBP_HEADER_SIZE] = { 0 };
+    uint8_t header[WEBP_MAX_HEADER_SIZE] = { 0 };
     size_t header_size = 0;
     if (m_buf.empty())
     {
@@ -128,7 +128,7 @@ bool WebPDecoder::readHeader()
 
         header_size = std::min(fs_size, sizeof(header));
         fs.read((char*)header, header_size);
-        CV_Assert(fs && "Can't read WEBP_HEADER_SIZE bytes");
+        CV_Assert(fs && "Can't read WEBP_MAX_HEADER_SIZE bytes");
     }
     else
     {
