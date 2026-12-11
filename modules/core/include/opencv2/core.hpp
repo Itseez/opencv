@@ -729,6 +729,9 @@ each row of `src1`, in ascending order, and `nidx` contains the corresponding ro
          clamped to `src2.rows`. Pass 0 to return all pairwise distances.
 @param mask optional `CV_8U` `src1.rows` by `src2.rows` mask. A non-zero entry permits the
             corresponding pairwise comparison; a zero entry excludes it.
+            When `K > 0` and `update == 0`, if the mask permits fewer than `min(K, src2.rows)`
+            candidates for a row, each unused column has `-1` in `nidx` and either `INT_MAX`
+            (`CV_32S` output) or `FLT_MAX` (`CV_32F` output) in `dist`.
 @param update index offset added to entries in `nidx`, used to accumulate nearest neighbours
               across consecutive `src2` batches. With `update == 0` (the first batch), `dist` and
               `nidx` are reset. With a non-zero `update`, the new results are merged into the
