@@ -825,7 +825,8 @@ void cv::reduce(InputArray _src, OutputArray _dst, int dim, int op, int dtype)
         src.convertTo(_dst, dtype);
         return;
     }
-    if (sdepth == CV_16F)
+    if (sdepth == CV_16F || sdepth == CV_16BF || sdepth == CV_Bool ||
+        sdepth == CV_32U || sdepth == CV_64U || sdepth == CV_64S)
     {
         if (src.dims <= 1)
         {

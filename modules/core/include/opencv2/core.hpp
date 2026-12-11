@@ -897,7 +897,9 @@ obtained. For example, the function can be used to compute horizontal and vertic
 raster image. In case of #REDUCE_MAX and #REDUCE_MIN, the output image should have the same type as the source one.
 In case of #REDUCE_SUM, #REDUCE_SUM2 and #REDUCE_AVG, the output may have a larger element bit-depth to preserve accuracy.
 And multi-channel arrays are also supported in these two reduction modes.
-On the CPU, CV_16F inputs use the n-dimensional reduction kernels (see cv::ReduceParams).
+For CV_16F, CV_16BF, CV_Bool, CV_32U, CV_64U and CV_64S inputs on the CPU, #REDUCE_SUM, #REDUCE_AVG and #REDUCE_SUM2
+accumulate in float or double (double for 32- and 64-bit integers and for CV_64F output), so CV_64S and CV_64U sums
+beyond 2^53 are rounded. These three operations do not support CV_Bool output for such inputs.
 
 The following code demonstrates its usage for a single channel matrix.
 @snippet snippets/core_reduce.cpp example
@@ -949,6 +951,7 @@ input. The input may be non-continuous (e.g. a sub-array) and of any depth.
 The accumulation is done in the source type for #REDUCE_MAX and #REDUCE_MIN (in float for 16-bit
 floating-point types) and in float or double for the other operations (double for 32- and 64-bit
 integers, for CV_64F, and when the output depth is CV_64F).
+CV_Bool output is supported only for #REDUCE_MAX and #REDUCE_MIN.
 
 @code{.cpp}
     Mat blob(std::vector<int>{1, 256, 80, 80}, CV_32F), channelMeans;
