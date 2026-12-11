@@ -1460,6 +1460,8 @@ Ptr<BaseRowFilter> getRowSumFilter(int srcType, int sumType, int ksize, int anch
         return makePtr<RowSum<int, int> >(ksize, anchor);
     if( sdepth == CV_16S && ddepth == CV_64F )
         return makePtr<RowSum<short, double> >(ksize, anchor);
+    if( sdepth == CV_16F && ddepth == CV_64F )
+        return makePtr<RowSum<hfloat, double> >(ksize, anchor);
     if( sdepth == CV_32F && ddepth == CV_64F )
         return makePtr<RowSum<float, double> >(ksize, anchor);
     if( sdepth == CV_64F && ddepth == CV_64F )
@@ -1492,6 +1494,8 @@ static Ptr<BaseColumnFilter> makeColumnSumFilter(int sdepth, int ddepth, int ksi
         return makePtr<ColumnSum<SCALING, int, int> >(ksize, anchor, scale);
     if( ddepth == CV_32F && sdepth == CV_32S )
         return makePtr<ColumnSum<SCALING, int, float> >(ksize, anchor, scale);
+    if( ddepth == CV_16F && sdepth == CV_64F )
+        return makePtr<ColumnSum<SCALING, double, hfloat> >(ksize, anchor, scale);
     if( ddepth == CV_32F && sdepth == CV_64F )
         return makePtr<ColumnSum<SCALING, double, float> >(ksize, anchor, scale);
     if( ddepth == CV_64F && sdepth == CV_32S )
