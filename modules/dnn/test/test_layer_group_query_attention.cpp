@@ -138,15 +138,7 @@ static void feedGQANet(Net& net, int S, int keyS, int pastLen, int pastHeads, in
     net.setInput(Mat(std::vector<int>{B, keyS, GQA_KV_NUM_HEADS * D}, CV_32F, Scalar(0.1f)), "value");
     net.setInput(Mat(std::vector<int>{B, pastHeads, pastLen, pastD}, CV_32F, Scalar(0.1f)), "past_key");
     net.setInput(Mat(std::vector<int>{B, pastHeads, pastLen, pastD}, CV_32F, Scalar(0.1f)), "past_value");
-    Mat seqlensMat(std::vector<int>{B}, seqlensType);
-    for (int b = 0; b < B; ++b)
-    {
-        if (seqlensType == CV_32S)
-            seqlensMat.ptr<int32_t>()[b] = static_cast<int32_t>(seqlens);
-        else
-            seqlensMat.ptr<int64_t>()[b] = seqlens;
-    }
-    net.setInput(seqlensMat, "seqlens_k");
+    net.setInput(Mat(std::vector<int>{B}, seqlensType, Scalar((double)seqlens)), "seqlens_k");
 }
 
 // Control: an over-strict guard would fail here rather than in the rejection tests below.
