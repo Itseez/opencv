@@ -4011,11 +4011,14 @@ TEST(Core_MeanStdDev, bool_input)
     Scalar m, sd;
     meanStdDev(src, m, sd);
     EXPECT_EQ(0.5, m[0]);
-    EXPECT_EQ(0.5, sd[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 
+    // an all-ones mask selects every element, so it must reproduce the unmasked result
     Mat mask(1, 6, CV_8U, Scalar(1));
-    EXPECT_THROW(cv::mean(src, mask), cv::Exception);
-    EXPECT_THROW(meanStdDev(src, m, sd, mask), cv::Exception);
+    EXPECT_EQ(0.5, cv::mean(src, mask)[0]);
+    meanStdDev(src, m, sd, mask);
+    EXPECT_EQ(0.5, m[0]);
+    EXPECT_NEAR(0.5, sd[0], 1e-12);
 }
 
 // Related issue : https://github.com/opencv/opencv/issues/26861
@@ -5452,28 +5455,6 @@ TEST(Core_Arithm, inRange_unsupported_depth_30153)
     }
 }
 
-TEST(Core_Arithm, sum_unsupported_depth)
-{
-    for (int depth : {CV_Bool})
-    {
-        for (int cn : {1, 3})
-        {
-            if (depth == CV_Bool && cn == 1)
-                continue; // single-channel CV_Bool is supported by cv::sum
-            cv::Mat src(4, 4, CV_MAKETYPE(depth, cn), cv::Scalar::all(0));
-            try
-            {
-                cv::sum(src);
-                ADD_FAILURE() << "cv::sum did not throw for " << cv::typeToString(src.type());
-            }
-            catch (const cv::Exception& e)
-            {
-                EXPECT_NE(std::string::npos, e.err.find(cv::typeToString(src.type()))) << e.err;
-            }
-        }
-    }
-}
-
 TEST(Core_Arithm, min_empty)
 {
   cv::Mat A, B, C;
@@ -5913,6 +5894,100 @@ TEST(Core_ExpLog, regression_31309)
             }
         }
     }
+}
+
+// CV_Bool reductions must agree with a CV_8U matrix holding the same 0/1 bytes.
+typedef testing::TestWithParam< tuple<int, int> > Core_BoolReductions;
+
+TEST_P(Core_BoolReductions, match_uchar_reference)
+{
+    const int len = get<0>(GetParam());
+    const int cn  = get<1>(GetParam());
+    SCOPED_TRACE(cv::format("len=%d cn=%d", len, cn));
+
+    cv::RNG& rng = cv::theRNG();
+    cv::Mat b(1, len, CV_MAKETYPE(CV_Bool, cn));
+    cv::Mat u(1, len, CV_MAKETYPE(CV_8U, cn));
+    for (int i = 0; i < len * cn; i++)
+    {
+        const uchar v = (uchar)rng.uniform(0, 2);
+        b.data[i] = v;
+        u.data[i] = v;
+    }
+    cv::Mat mask(1, len, CV_8U);
+    for (int i = 0; i < len; i++)
+        mask.data[i] = (uchar)(rng.uniform(0, 2) ? 255 : 0);
+
+    const cv::Scalar sb = cv::sum(b), su = cv::sum(u);
+    for (int c = 0; c < cn; c++)
+        EXPECT_DOUBLE_EQ(su[c], sb[c]) << "sum, channel " << c;
+
+    for (int withMask = 0; withMask < 2; withMask++)
+    {
+        const cv::Mat m = withMask ? mask : cv::Mat();
+        const cv::Scalar mb = cv::mean(b, m), mu = cv::mean(u, m);
+        cv::Scalar eb, db, eu, du;
+        cv::meanStdDev(b, eb, db, m);
+        cv::meanStdDev(u, eu, du, m);
+        for (int c = 0; c < cn; c++)
+        {
+            EXPECT_DOUBLE_EQ(mu[c], mb[c]) << "mean, mask=" << withMask << ", channel " << c;
+            EXPECT_DOUBLE_EQ(eu[c], eb[c]) << "meanStdDev mean, mask=" << withMask << ", channel " << c;
+            // Not exact: different accumulation paths, and the square root amplifies a
+            // few-ULP variance difference to about its own square root.
+            EXPECT_NEAR(du[c], db[c], 1e-12) << "meanStdDev stddev, mask=" << withMask << ", channel " << c;
+        }
+    }
+}
+
+// Lengths cover the vector body, the scalar tail and the partial-sum block boundary.
+INSTANTIATE_TEST_CASE_P(/**/, Core_BoolReductions, testing::Combine(
+    testing::Values(1, 7, 8, 127, 1000, (1 << 15) + 1),
+    testing::Values(1, 2, 3, 4)));
+
+// Regression guard for the existing single-channel countNonZero fast path, which this patch moves.
+TEST(Core_BoolReductionsUniform, equal_elements_have_no_deviation)
+{
+    for (int len : {1, 64, 100000})
+        for (int val = 0; val <= 1; val++)
+        {
+            SCOPED_TRACE(cv::format("len=%d val=%d", len, val));
+            cv::Mat b(1, len, CV_BoolC1, cv::Scalar(val));
+            EXPECT_DOUBLE_EQ((double)val * len, cv::sum(b)[0]);
+            EXPECT_DOUBLE_EQ((double)val, cv::mean(b)[0]);
+            cv::Scalar mu, sd;
+            cv::meanStdDev(b, mu, sd);
+            EXPECT_DOUBLE_EQ((double)val, mu[0]);
+            // 1e-7, not 1e-15: the true variance is zero, so a few-ULP residue of order 1e-16
+            // becomes order 1e-8 once the square root is taken.
+            EXPECT_NEAR(0.0, sd[0], 1e-7) << "equal elements have no deviation";
+        }
+}
+
+// A Mat wrapping an external buffer skips saturate_cast<bool>, so a CV_Bool byte can hold any
+// value; sum, mean and meanStdDev must read it as one, like norm and countNonZero.
+TEST(Core_BoolReductionsRaw, non_canonical_bytes_count_as_one)
+{
+    for (int len : {1, 7, 64, 1000})
+        for (int cn : {1, 2, 3, 4})
+            for (uchar raw : {(uchar)1, (uchar)2, (uchar)127, (uchar)255})
+            {
+                SCOPED_TRACE(cv::format("len=%d cn=%d raw=%d", len, cn, (int)raw));
+                std::vector<uchar> buf((size_t)len * cn, raw);
+                cv::Mat b(1, len, CV_BoolC(cn), buf.data());
+
+                cv::Scalar s = cv::sum(b);
+                cv::Scalar mu, sd;
+                cv::meanStdDev(b, mu, sd);
+                for (int k = 0; k < cn; k++)
+                {
+                    EXPECT_DOUBLE_EQ((double)len, s[k]) << "channel " << k;
+                    EXPECT_DOUBLE_EQ(1.0, mu[k]) << "channel " << k;
+                    EXPECT_NEAR(0.0, sd[k], 1e-7) << "channel " << k;
+                }
+                EXPECT_DOUBLE_EQ((double)len * cn, cv::norm(b, cv::NORM_L1))
+                    << "sum must agree with norm on the same bytes";
+            }
 }
 
 }} // namespace
