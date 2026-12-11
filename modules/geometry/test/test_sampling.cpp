@@ -136,6 +136,118 @@ TEST_F(SamplingTest, VoxelGridFilterSampling)
     testVoxelGridFilterSampling(mask_vec_int, pts_mat_32FC3_Nx1, side3, 17, ans3, combination4);
 }
 
+void checkVoxelGridSampling(const std::vector<Point3f>& pts,
+        const int expected_n, const std::vector<uchar>& expected_flags,
+        const float length = 1.0f, const float width = 1.0f, const float height = 1.0f)
+{
+    std::vector<uchar> flags;
+    EXPECT_EQ(expected_n, voxelGridSampling(flags, pts, length, width, height));
+    EXPECT_EQ(expected_flags, flags);
+}
+
+TEST_F(SamplingTest, VoxelGridSamplingPlanarAndCollinear)
+{
+    // YZ, XZ, XY planar clouds (constant along one axis)
+    const std::vector<Point3f> planes[] = {
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 10.0f, 0.0f}, {0.0f, 0.0f, 10.0f}, {0.0f, 10.0f, 10.0f}},
+        {{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 10.0f}, {10.0f, 0.0f, 10.0f}},
+        {{0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f}, {0.0f, 10.0f, 0.0f}, {10.0f, 10.0f, 0.0f}}
+    };
+    for (const auto& plane : planes)
+        checkVoxelGridSampling(plane, 4, {1, 1, 1, 1});
+
+    // Planar cloud with multiple points falling inside the same voxel
+    checkVoxelGridSampling(
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.25f, 0.25f}, {0.0f, 10.0f, 0.0f}, {0.0f, 0.0f, 10.0f}, {0.0f, 10.0f, 10.0f}},
+        4, {1, 0, 1, 1, 1});
+
+    // X-, Y-, and Z-aligned collinear clouds
+    const std::vector<Point3f> lines[] = {
+        {{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, {0.0f, 5.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 2.0f}, {0.0f, 0.0f, 5.0f}}
+    };
+    for (const auto& line : lines)
+        checkVoxelGridSampling(line, 3, {1, 1, 1});
+}
+
+TEST_F(SamplingTest, VoxelGridSamplingExtentsAndCentroid)
+{
+    // Exact-integer and non-integer bounding-box extents (previously collided on linearized keys)
+    const std::vector<Point3f> extent_cases[] = {
+        {{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+        {{0.0f, 0.0f, 0.0f}, {1.5f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 1.5f, 0.0f}, {0.0f, 0.0f, 1.0f}}
+    };
+    for (const auto& pts : extent_cases)
+        checkVoxelGridSampling(pts, 3, {1, 1, 1});
+    // Non-degenerate 3D exact-integer extent (previously collided in Y-Z via offset_z)
+    checkVoxelGridSampling({{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+                           4, {1, 1, 1, 1});
+
+    // Multiple points in the same voxel: centroid selection (>2 pts) and first-point selection (<=2 pts)
+    checkVoxelGridSampling({
+        {0.1f, 0.1f, 0.1f}, // voxel (0,0,0), index 0
+        {0.5f, 0.5f, 0.5f}, // voxel (0,0,0), index 1 (closest to centroid (0.467,0.467,0.467))
+        {0.8f, 0.8f, 0.8f}, // voxel (0,0,0), index 2
+        {2.5f, 0.1f, 0.1f}, // voxel (2,0,0), index 3 (first of 2 points -> selected)
+        {2.9f, 0.9f, 0.9f}  // voxel (2,0,0), index 4
+    }, 2, {0, 1, 0, 1, 0});
+
+    // Tie-breaking for >2 points in one voxel: indices 0 and 1 tie cleanly for centroid (0.5, 0.5, 0.5)
+    checkVoxelGridSampling({
+        {0.25f, 0.5f, 0.5f},
+        {0.75f, 0.5f, 0.5f},
+        {0.5f, 0.125f, 0.5f},
+        {0.5f, 0.875f, 0.5f}
+    }, 1, {1, 0, 0, 0});
+}
+
+TEST_F(SamplingTest, VoxelGridSamplingEdgeCasesAndValidation)
+{
+    // Single point and large multi-axis coordinates
+    checkVoxelGridSampling({{1.5f, -2.5f, 3.5f}}, 1, {1}, 0.5f, 0.5f, 0.5f);
+    checkVoxelGridSampling({
+        {0.0f, 0.0f, 0.0f},
+        {1e5f, 0.0f, 0.0f},
+        {0.0f, 1e5f, 0.0f},
+        {0.0f, 0.0f, 1e5f},
+        {1e5f, 1e5f, 1e5f}
+    }, 5, {1, 1, 1, 1, 1}, 0.01f, 0.01f, 0.01f);
+
+    // Empty vector and empty Mat inputs
+    {
+        std::vector<uchar> flags = {1, 2};
+        EXPECT_EQ(0, voxelGridSampling(flags, std::vector<Point3f>(), 1.0f, 1.0f, 1.0f));
+        EXPECT_TRUE(flags.empty());
+    }
+    {
+        Mat flags = Mat::ones(2, 1, CV_8U);
+        EXPECT_EQ(0, voxelGridSampling(flags, Mat(0, 3, CV_32F), 1.0f, 1.0f, 1.0f));
+        EXPECT_TRUE(flags.empty());
+    }
+
+    // Invalid voxel dimensions
+    const float nan_val = std::numeric_limits<float>::quiet_NaN();
+    const float inf_val = std::numeric_limits<float>::infinity();
+    const std::vector<Point3f> valid_pts = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
+    std::vector<uchar> flags;
+    EXPECT_THROW(voxelGridSampling(flags, valid_pts, 0.0f, 1.0f, 1.0f), cv::Exception);
+    EXPECT_THROW(voxelGridSampling(flags, valid_pts, 1.0f, -1.0f, 1.0f), cv::Exception);
+    EXPECT_THROW(voxelGridSampling(flags, valid_pts, 1.0f, 1.0f, nan_val), cv::Exception);
+    EXPECT_THROW(voxelGridSampling(flags, valid_pts, inf_val, 1.0f, 1.0f), cv::Exception);
+
+    // Non-finite coordinates and out-of-int64-range voxel indices
+    const std::vector<Point3f> invalid_clouds[] = {
+        {{0.0f, 0.0f, 0.0f}, {nan_val, 0.0f, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {0.0f, inf_val, 0.0f}},
+        {{0.0f, 0.0f, 0.0f}, {1e20f, 0.0f, 0.0f}}
+    };
+    for (const auto& cloud : invalid_clouds)
+        EXPECT_THROW(voxelGridSampling(flags, cloud, 1.0f, 1.0f, 1.0f), cv::Exception);
+}
+
 TEST_F(SamplingTest, RandomSampling)
 {
     vector<float> pts_info = {0, 0, 0, 1, 0, 0, 1, 2, 0, 0, 2, 0,
