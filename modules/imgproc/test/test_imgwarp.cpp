@@ -1877,6 +1877,27 @@ INSTANTIATE_TEST_CASE_P(/**/, Imgproc_Remap_Cubic8U, testing::Combine(
     testing::Values(1, 3, 4),
     testing::Values((int)BORDER_CONSTANT, (int)BORDER_REPLICATE, (int)BORDER_TRANSPARENT)));
 
+typedef testing::TestWithParam<tuple<perf::MatType, int, bool>> Imgproc_RemapSharedMaps;
+
+TEST_P(Imgproc_RemapSharedMaps, regression_31532)
+{
+    const int type = get<0>(GetParam()), interpolation = get<1>(GetParam());
+    const int flags = interpolation | (get<2>(GetParam()) ? (int)WARP_RELATIVE_MAP : 0);
+    RNG& rng = theRNG();
+    Mat src(67, 83, type), map(41, 79, CV_32FC1), expected, dst;
+    rng.fill(src, RNG::UNIFORM, 0, 256);
+    rng.fill(map, RNG::UNIFORM, -10.f, 90.f);
+
+    remap(src, expected, map, map.clone(), flags, BORDER_REFLECT);
+    remap(src, dst, map, map, flags, BORDER_REFLECT);
+
+    EXPECT_EQ(0, cvtest::norm(dst, expected, NORM_INF));
+}
+
+INSTANTIATE_TEST_CASE_P(/**/, Imgproc_RemapSharedMaps, testing::Combine(
+    testing::Values(CV_8UC1, CV_8UC3, CV_8UC4, CV_16UC1, CV_16UC3, CV_16UC4, CV_32FC1, CV_32FC3, CV_32FC4),
+    testing::Values((int)INTER_NEAREST, (int)INTER_LINEAR),
+    testing::Bool()));
 
 }} // namespace
 /* End of file. */
