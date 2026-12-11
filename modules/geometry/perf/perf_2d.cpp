@@ -66,4 +66,43 @@ PERF_TEST_P(TestMinEnclosingCircleWorstCase, minEnclosingCircle_sequential,
     SANITY_CHECK_NOTHING();
 }
 
+
+typedef TestBaseWithParam<int> TestIntersectConvexConvex;
+PERF_TEST_P(TestIntersectConvexConvex, intersectConvexConvex_regular_polygons,
+            Values(4, 64, 1024))
+{
+    const int n = GetParam();
+    const float radius = 100.f;
+    const float offset = 25.f;
+
+    vector<Point2f> polygon1, polygon2;
+    polygon1.reserve(n);
+    polygon2.reserve(n);
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float angle = static_cast<float>(i * 2.0 * CV_PI / n);
+        const float x = radius * cos(angle);
+        const float y = radius * sin(angle);
+
+        polygon1.push_back(Point2f(x, y));
+        polygon2.push_back(Point2f(x + offset, y));
+    }
+
+    vector<Point2f> intersection;
+    intersection.resize(2 * n + 1);
+    float area = 0.f;
+
+    declare.in(polygon1, WARMUP_READ)
+           .in(polygon2, WARMUP_READ)
+           .out(intersection);
+
+    TEST_CYCLE()
+    {
+        area = intersectConvexConvex(polygon1, polygon2, intersection);
+    }
+
+    CV_Assert(!intersection.empty() && area > 0.f);
+    SANITY_CHECK_NOTHING();
+}
 }} // namespace

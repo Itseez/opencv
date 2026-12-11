@@ -42,6 +42,9 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include "opencv2/core/softfloat.hpp"
 
+#include <cmath>
+#include <limits>
+
 using namespace cv;
 
 double cv::pointPolygonTest( InputArray _contour, Point2f pt, bool measureDist )
@@ -214,13 +217,143 @@ namespace cv
 {
 typedef enum { Pin, Qin, Unknown } tInFlag;
 
-static int areaSign( Point2f a, Point2f b, Point2f c )
+struct ExactDifference
 {
-    static const double eps = 1e-5;
-    double area2 = (b.x - a.x) * (double)(c.y - a.y) - (c.x - a.x ) * (double)(b.y - a.y);
-    return area2 > eps ? 1 : area2 < -eps ? -1 : 0;
+    double hi;
+    double lo;
+};
+
+static ExactDifference twoDiff( float a, float b, double hi )
+{
+    const double bvirt = static_cast<double>(a) - hi;
+    const double avirt = hi + bvirt;
+    const double bround = bvirt - static_cast<double>(b);
+    const double around = static_cast<double>(a) - avirt;
+    return ExactDifference{ hi, around + bround };
 }
 
+static void twoSum( double a, double b, double& x, double& y )
+{
+    x = a + b;
+    const double bvirt = x - a;
+    const double avirt = x - bvirt;
+    const double bround = b - bvirt;
+    const double around = a - avirt;
+    y = around + bround;
+}
+
+struct Expansion
+{
+    double values[32];
+    int size;
+
+    Expansion() : size(0) {}
+
+    void add( double value )
+    {
+        if (value == 0.)
+            return;
+
+        double q = value;
+        int resultSize = 0;
+        for (int i = 0; i < size; i++)
+        {
+            double sum, error;
+            twoSum(q, values[i], sum, error);
+            if (error != 0.)
+            {
+                CV_Assert(resultSize < 32);
+                values[resultSize++] = error;
+            }
+            q = sum;
+        }
+        if (q != 0.)
+        {
+            CV_Assert(resultSize < 32);
+            values[resultSize++] = q;
+        }
+
+        size = resultSize;
+    }
+
+    void addProduct( double a, double b, double sign )
+    {
+        const double product = a * b;
+        const double error = std::fma(a, b, -product);
+        add(sign * error);
+        add(sign * product);
+    }
+
+    double estimate() const
+    {
+        double result = 0.;
+        for (int i = 0; i < size; i++)
+            result += values[i];
+        return result;
+    }
+
+    int sign() const
+    {
+        return size == 0 ? 0 : (values[size - 1] > 0. ? 1 : -1);
+    }
+};
+
+static int crossSignImpl(Point2f a, Point2f b, Point2f c, Point2f d, double* determinant)
+{
+    const double abx = static_cast<double>(b.x) - static_cast<double>(a.x);
+    const double aby = static_cast<double>(b.y) - static_cast<double>(a.y);
+    const double cdx = static_cast<double>(d.x) - static_cast<double>(c.x);
+    const double cdy = static_cast<double>(d.y) - static_cast<double>(c.y);
+    const double left = abx * cdy;
+    const double right = aby * cdx;
+    const double det = left - right;
+
+    if (determinant)
+        *determinant = det;
+
+    const double determinantSum = std::abs(left) + std::abs(right);
+    // Conservative bound for the rounded coordinate differences and determinant operations.
+    const double errorBound = 8. * std::numeric_limits<double>::epsilon() * determinantSum;
+    if (det > errorBound)
+        return 1;
+    if (det < -errorBound)
+        return -1;
+
+    const ExactDifference exactAbx = twoDiff(b.x, a.x, abx);
+    const ExactDifference exactAby = twoDiff(b.y, a.y, aby);
+    const ExactDifference exactCdx = twoDiff(d.x, c.x, cdx);
+    const ExactDifference exactCdy = twoDiff(d.y, c.y, cdy);
+
+    Expansion expansion;
+    expansion.addProduct(exactAbx.hi, exactCdy.hi, 1.);
+    expansion.addProduct(exactAbx.hi, exactCdy.lo, 1.);
+    expansion.addProduct(exactAbx.lo, exactCdy.hi, 1.);
+    expansion.addProduct(exactAbx.lo, exactCdy.lo, 1.);
+    expansion.addProduct(exactAby.hi, exactCdx.hi, -1.);
+    expansion.addProduct(exactAby.hi, exactCdx.lo, -1.);
+    expansion.addProduct(exactAby.lo, exactCdx.hi, -1.);
+    expansion.addProduct(exactAby.lo, exactCdx.lo, -1.);
+
+    if (determinant)
+        *determinant = expansion.estimate();
+
+    return expansion.sign();
+}
+
+static int crossSign(Point2f a, Point2f b, Point2f c, Point2f d)
+{
+    return crossSignImpl(a, b, c, d, nullptr);
+}
+
+static int crossSign(Point2f a, Point2f b, Point2f c, Point2f d, double& determinant)
+{
+    return crossSignImpl(a, b, c, d, &determinant);
+}
+
+static int areaSign(Point2f a, Point2f b, Point2f c)
+{
+    return crossSign(a, b, a, c);
+}
 //---------------------------------------------------------------------
 // Returns true iff point c lies on the closed segment ab.
 // Assumes it is already known that abc are collinear.
@@ -272,10 +405,11 @@ static LineSegmentIntersection parallelInt( Point2f a, Point2f b, Point2f c, Poi
 static LineSegmentIntersection intersectLineSegments( Point2f a, Point2f b, Point2f c,
                                                       Point2f d, Point2f& p, Point2f& q )
 {
-    double denom = ((double)a.x - b.x) * ((double)d.y - c.y) - ((double)a.y - b.y) * ((double)d.x - c.x);
+    double denom;
+    const int denomSign = crossSign(b, a, c, d, denom);
 
     // If denom is zero, then segments are parallel: handle separately.
-    if( denom == 0. )
+    if( denomSign == 0 )
         return parallelInt(a, b, c, d, p, q);
 
     double num = ((double)d.y - a.y) * ((double)a.x - c.x) + ((double)a.x - d.x) * ((double)a.y - c.y);
@@ -329,7 +463,6 @@ static int intersectConvexConvex_( const Point2f* P, int n, const Point2f* Q, in
     Point2f* result0 = result;
     // P has n vertices, Q has m vertices.
     int     a=0, b=0;       // indices on P and Q (resp.)
-    Point2f Origin(0,0);
     tInFlag inflag=Unknown; // {Pin, Qin, Unknown}: which inside
     int     aa=0, ba=0;     // # advances on a & b indices (after 1st inter.)
     bool    FirstPoint=true;// Is this the first point? (used to initialize).
@@ -344,7 +477,7 @@ static int intersectConvexConvex_( const Point2f* P, int n, const Point2f* Q, in
 
         Point2f A = P[a] - P[a1], B = Q[b] - Q[b1]; // directed edges on P and Q (resp.)
 
-        int cross = areaSign( Origin, A, B );    // sign of z-component of A x B
+        int cross = crossSign(P[a1], P[a], Q[b1], Q[b]); // sign of z-component of A x B
         int aHB = areaSign( Q[b1], Q[b], P[a] ); // a in H(b).
         int bHA = areaSign( P[a1], P[a], Q[b] ); // b in H(A);
 
@@ -987,10 +1120,9 @@ float intersectConvexConvex( InputArray _p1, InputArray _p2, OutputArray _p12, b
         Mat temp(p.size(), CV_MAKETYPE(CV_32F, p.channels()), dst);
         p.convertTo(temp, CV_32F);
         CV_Assert( temp.ptr<Point2f>() == dst );
-        Point2f diff0 = dst[0] - dst[len-1];
         for( int i = 1; i < len; i++ )
         {
-            double s = diff0.cross(dst[i] - dst[i-1]);
+            int s = crossSign(dst[len-1], dst[0], dst[i-1], dst[i]);
             if( s != 0 )
             {
                 if( s < 0 )

@@ -255,6 +255,100 @@ TEST(Imgproc_IntersectConvexConvex, intersection_4)
     EXPECT_NEAR(area, 391500, std::numeric_limits<float>::epsilon());
 }
 
+TEST(Imgproc_IntersectConvexConvex, issue_22812_reporter)
+{
+    const std::vector<cv::Point2f> convex1 = {
+        {0.29191044f, 1.2570167f},
+        {0.037910465f, 1.2571087f},
+        {0.037893265f, 1.2571062f},
+        {0.037817374f, 1.0475562f},
+        {0.29181734f, 1.0474641f},
+        {0.29183453f, 1.0474666f},
+    };
+    const std::vector<cv::Point2f> convex2 = {
+        {0.2784909f, 1.0457377f},
+        {0.27847248f, 1.0457454f},
+        {0.024497004f, 1.0492755f},
+        {0.02158466f, 0.83974582f},
+        {0.021603081f, 0.83973807f},
+        {0.27557856f, 0.83620799f},
+    };
+
+    std::vector<cv::Point2f> intersection;
+    const float area = cv::intersectConvexConvex(convex1, convex2, intersection);
+
+    EXPECT_FALSE(intersection.empty());
+    EXPECT_NEAR(area, 8.6937444e-5f, 1e-7f);
+}
+
+TEST(Imgproc_IntersectConvexConvex, near_parallel_overlap_small_determinant)
+{
+    // Recorded target_near_parallel_overlap case 1057.
+    const std::vector<cv::Point2f> convex1 = {
+        {15.99814510345459f, -31.997812271118164f},
+        {15.999691009521484f, -31.99761199951172f},
+        {16.00193214416504f, -31.998577117919922f},
+        {16.0024471282959f, -31.999670028686523f},
+        {16.002534866333008f, -32.001041412353516f},
+        {16.000446319580078f, -32.002601623535156f},
+        {15.997110366821289f, -32.00233459472656f},
+        {15.997801780700684f, -31.99929428100586f},
+    };
+    const std::vector<cv::Point2f> convex2 = {
+        {15.997244834899902f, -32.00248336791992f},
+        {16.000591278076172f, -32.0025749206543f},
+        {16.002593994140625f, -32.00090789794922f},
+        {16.00243377685547f, -31.999542236328125f},
+        {16.001861572265625f, -31.998477935791016f},
+        {15.999571800231934f, -31.99763298034668f},
+        {15.998039245605469f, -31.997913360595703f},
+        {15.997774124145508f, -31.999412536621094f},
+    };
+
+    std::vector<cv::Point2f> intersection;
+    const float area = cv::intersectConvexConvex(convex1, convex2, intersection);
+
+    EXPECT_FALSE(intersection.empty());
+    EXPECT_NEAR(area, 1.9810107e-5f, 1e-7f);
+}
+
+TEST(Imgproc_IntersectConvexConvex, nonzero_uncertain_segment_denominator)
+{
+    const float e = 2.98023223876953125e-8f; // 2^-25
+    // The first edge pair has exact denominator 2^-50, below the double filter bound.
+    const std::vector<cv::Point2f> convex1 = {
+        {1.f, 1.f},
+        {0.f, 1.f},
+        {-e, 0.f},
+    };
+    const std::vector<cv::Point2f> convex2 = {
+        {1.f, 1.f},
+        {0.f, 1.f},
+        {0.f, e},
+    };
+
+    std::vector<cv::Point2f> intersection;
+    const float area = cv::intersectConvexConvex(convex1, convex2, intersection);
+
+    EXPECT_FALSE(intersection.empty());
+    EXPECT_NEAR(area, 0.5f, 1e-6f);
+}
+
+TEST(Imgproc_IntersectConvexConvex, exact_zero_uncertain_determinant)
+{
+    const std::vector<cv::Point2f> convex = {
+        {2.f, 2.f},
+        {0.f, 2.f},
+        {0.f, 0.f},
+    };
+
+    std::vector<cv::Point2f> intersection;
+    const float area = cv::intersectConvexConvex(convex, convex, intersection);
+
+    EXPECT_EQ(intersection, convex);
+    EXPECT_NEAR(area, 2.f, std::numeric_limits<float>::epsilon());
+}
+
 // The inputs are not convex and cuased buffer overflow
 // See https://github.com/opencv/opencv/issues/25259
 TEST(Imgproc_IntersectConvexConvex, not_convex)
