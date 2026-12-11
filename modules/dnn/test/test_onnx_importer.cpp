@@ -3727,6 +3727,207 @@ TEST(Test_ONNX_Importer, QuantizationScaleTypes)
     expectONNXScaleImportRejected(qMatrix(true, INT8, bytes({2, 3})), scaleType);
 }
 
+// The ONNX Clip node reads its optional min and max constants as float scalars.
+// Both must be a single CV_32F element; anything else (another element type, more
+// than one element, or an empty payload) is rejected instead of being reinterpreted
+// as a 4-byte float read.
+class Test_ONNX_Importer_ClipScalar : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        using namespace onnx_fixture;
+
+        clip.opType = "Clip";
+        clip.graphName = "clip";
+        clip.nodeInputs.push_back("x");
+        clip.nodeInputs.push_back("clip_min");
+        clip.nodeInputs.push_back("clip_max");
+        clip.inputName = "x";
+        clip.outputName = "y";
+        clip.inputType = FLOAT;
+        clip.outputType = FLOAT;
+        clip.inputDims = std::vector<int>{1, 4};
+        clip.outputDims = clip.inputDims;
+    }
+
+    // Clip(X, min, max)
+    onnx_fixture::Model withBothBounds(const std::string& minTensorProto,
+                                       const std::string& maxTensorProto) const
+    {
+        onnx_fixture::Model m = clip;
+        m.initializers.push_back(std::make_pair("clip_min", minTensorProto));
+        m.initializers.push_back(std::make_pair("clip_max", maxTensorProto));
+        return m;
+    }
+
+    // Clip(X, min): the max input is omitted.
+    onnx_fixture::Model withMin(const std::string& tensorProto) const
+    {
+        onnx_fixture::Model m = clip;
+        m.nodeInputs.resize(2);
+        m.initializers.push_back(std::make_pair("clip_min", tensorProto));
+        return m;
+    }
+
+    // Clip(X, "", max): the min input is an empty name.
+    onnx_fixture::Model withMax(const std::string& tensorProto) const
+    {
+        onnx_fixture::Model m = clip;
+        m.nodeInputs[1].clear();
+        m.initializers.push_back(std::make_pair("clip_max", tensorProto));
+        return m;
+    }
+
+    // Imports the model, feeds it {-1, -0.25, 0.25, 1} and requires the output to be
+    // exactly that input clipped to the imported bounds. Every bound used with this
+    // helper changes at least one element of the input, so a bound that is dropped or
+    // read with a wrong value fails the check.
+    void expectClipsTo(const onnx_fixture::Model& m, const float (&expected)[4]) const
+    {
+        const std::string data = onnx_fixture::serialize(m);
+        Net net;
+        ASSERT_NO_THROW(net = readNetFromONNX(data.data(), data.size()));
+        ASSERT_FALSE(net.empty());
+        float input[] = {-1.f, -0.25f, 0.25f, 1.f};
+        net.setInput(Mat(1, 4, CV_32F, input));
+        Mat out = net.forward();
+        ASSERT_EQ(out.total(), (size_t)4);
+        const float* outData = out.ptr<float>();
+        for (int i = 0; i < 4; i++)
+            EXPECT_FLOAT_EQ(outData[i], expected[i]) << "element " << i;
+    }
+
+    // The ONNX data types a Clip bound must be rejected with, each as a zero-filled
+    // element of its own size: INT8, UINT8, INT32 and INT64.
+    static std::vector<std::pair<int, std::string> > wrongElementTypes()
+    {
+        using namespace onnx_fixture;
+        std::vector<std::pair<int, std::string> > types;
+        types.push_back(std::make_pair(INT8, bytes({0})));
+        types.push_back(std::make_pair(2 /*UINT8*/, bytes({0})));
+        types.push_back(std::make_pair(6 /*INT32*/, bytes({0, 0, 0, 0})));
+        types.push_back(std::make_pair(7 /*INT64*/, bytes({0, 0, 0, 0, 0, 0, 0, 0})));
+        return types;
+    }
+
+    void expectRejected(const onnx_fixture::Model& m, const char* reason) const
+    {
+        SCOPED_TRACE(reason);
+        const std::string data = onnx_fixture::serialize(m);
+        try
+        {
+            (void)readNetFromONNX(data.data(), data.size());
+            FAIL() << "Clip model with an invalid min/max scalar was accepted";
+        }
+        catch (const cv::Exception& e)
+        {
+            EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+        }
+    }
+
+    onnx_fixture::Model clip;
+};
+
+// Benign control: FLOAT min and max become the bounds of a working Clip node.
+TEST_F(Test_ONNX_Importer_ClipScalar, accepts_float_min_and_max_and_clips)
+{
+    using namespace onnx_fixture;
+    const float expected[] = {-0.5f, -0.25f, 0.25f, 0.5f};
+    expectClipsTo(withBothBounds(scalarFloat("clip_min", -0.5f), scalarFloat("clip_max", 0.5f)),
+                  expected);
+}
+
+// Clip(X, min): the max input is omitted and the min bound clips -1 to -0.5.
+TEST_F(Test_ONNX_Importer_ClipScalar, accepts_single_float_min_scalar)
+{
+    using namespace onnx_fixture;
+    const float expected[] = {-0.5f, -0.25f, 0.25f, 1.f};
+    expectClipsTo(withMin(scalarFloat("clip_min", -0.5f)), expected);
+}
+
+// Clip(X, "", max): the min input is an empty name and the max bound clips 1 to 0.5.
+TEST_F(Test_ONNX_Importer_ClipScalar, accepts_single_float_max_scalar)
+{
+    using namespace onnx_fixture;
+    const float expected[] = {-1.f, -0.25f, 0.25f, 0.5f};
+    expectClipsTo(withMax(scalarFloat("clip_max", 0.5f)), expected);
+}
+
+// A single element with a non-vector shape is still a scalar.
+TEST_F(Test_ONNX_Importer_ClipScalar, accepts_min_scalar_with_non_vector_shape)
+{
+    using namespace onnx_fixture;
+    const float expected[] = {-0.5f, -0.25f, 0.25f, 1.f};
+    expectClipsTo(withMin(tensor("clip_min", std::vector<int>{1, 1}, FLOAT, floats({-0.5f}))),
+                  expected);
+}
+
+// A DOUBLE scalar is converted to CV_32F first.
+TEST_F(Test_ONNX_Importer_ClipScalar, accepts_max_double_scalar)
+{
+    using namespace onnx_fixture;
+    const float expected[] = {-1.f, -0.25f, 0.25f, 0.5f};
+    expectClipsTo(withMax(tensor("clip_max", std::vector<int>(), 11 /*DOUBLE*/,
+                                 std::string("\x00\x00\x00\x00\x00\x00\xE0\x3F", 8))),
+                  expected);
+}
+
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_min_scalar_of_wrong_element_type)
+{
+    using namespace onnx_fixture;
+    const std::vector<std::pair<int, std::string> > types = wrongElementTypes();
+    for (size_t i = 0; i < types.size(); i++)
+    {
+        SCOPED_TRACE(types[i].first);
+        expectRejected(withMin(tensor("clip_min", std::vector<int>(), types[i].first, types[i].second)),
+                       "scalar Mat type mismatch");
+    }
+}
+
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_max_scalar_of_wrong_element_type)
+{
+    using namespace onnx_fixture;
+    const std::vector<std::pair<int, std::string> > types = wrongElementTypes();
+    for (size_t i = 0; i < types.size(); i++)
+    {
+        SCOPED_TRACE(types[i].first);
+        expectRejected(withMax(tensor("clip_max", std::vector<int>(), types[i].first, types[i].second)),
+                       "scalar Mat type mismatch");
+    }
+}
+
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_min_scalar_with_more_than_one_element)
+{
+    using namespace onnx_fixture;
+    expectRejected(withMin(tensor("clip_min", std::vector<int>{2}, FLOAT, floats({0.f, 1.f}))),
+                   "m.total() == 1");
+}
+
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_max_scalar_with_more_than_one_element)
+{
+    using namespace onnx_fixture;
+    expectRejected(withMax(tensor("clip_max", std::vector<int>{2}, FLOAT, floats({0.f, 1.f}))),
+                   "m.total() == 1");
+}
+
+// An initializer without a payload reaches the importer as an empty Mat.
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_min_scalar_without_payload)
+{
+    using namespace onnx_fixture;
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), FLOAT, std::string())),
+                   "m.total() == 1");
+    expectRejected(withMin(tensor("clip_min", std::vector<int>(), INT8, std::string())),
+                   "m.total() == 1");
+}
+
+TEST_F(Test_ONNX_Importer_ClipScalar, rejects_max_scalar_without_payload)
+{
+    using namespace onnx_fixture;
+    expectRejected(withMax(tensor("clip_max", std::vector<int>(), FLOAT, std::string())),
+                   "m.total() == 1");
+}
+
 TEST(Test_ONNX_Importer, QuantizationScalarHelper)
 {
     using namespace onnx_fixture;
