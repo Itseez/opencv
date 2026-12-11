@@ -16,6 +16,40 @@ namespace cv {
 //! @addtogroup _3d
 //! @{
 
+namespace {
+
+struct VoxelKey
+{
+    int64_t x, y, z;
+
+    bool operator==(const VoxelKey& other) const
+    {
+        return x == other.x && y == other.y && z == other.z;
+    }
+};
+
+struct VoxelKeyHash
+{
+    size_t operator()(const VoxelKey& k) const
+    {
+        const std::hash<int64_t> hasher;
+        size_t seed = hasher(k.x);
+        seed ^= hasher(k.y) + 0x9e3779b9U + (seed << 6) + (seed >> 2);
+        seed ^= hasher(k.z) + 0x9e3779b9U + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+inline int64_t computeVoxelCoord(const float value, const float min_value, const float step)
+{
+    const double q = (static_cast<double>(value) - static_cast<double>(min_value)) / static_cast<double>(step);
+    CV_CheckTrue(std::isfinite(q) && q >= 0.0 && q < static_cast<double>(1ULL << 63),
+            "Voxel coordinate out of int64_t range");
+    return static_cast<int64_t>(q);
+}
+
+} // namespace
+
 template<typename Tp>
 static inline void _swap(Tp &n, Tp &m)
 {
@@ -27,79 +61,56 @@ static inline void _swap(Tp &n, Tp &m)
 int voxelGridSampling(OutputArray sampled_point_flags, InputArray input_pts,
         const float length, const float width, const float height)
 {
-    CV_CheckGT(length, 0.0f, "Invalid length of grid");
-    CV_CheckGT(width, 0.0f, "Invalid width of grid");
-    CV_CheckGT(height, 0.0f, "Invalid height of grid");
+    CV_CheckTrue(std::isfinite(length) && length > 0.0f, "Invalid length of grid");
+    CV_CheckTrue(std::isfinite(width) && width > 0.0f, "Invalid width of grid");
+    CV_CheckTrue(std::isfinite(height) && height > 0.0f, "Invalid height of grid");
 
     // Get input point cloud data
     Mat ori_pts;
     getPointsMatFromInputArray(input_pts, ori_pts, 0);
 
     const int ori_pts_size = ori_pts.rows;
-
-    float *const ori_pts_ptr = (float *) ori_pts.data;
-
-    // Compute the minimum and maximum bounding box values
-    float x_min, x_max, y_min, y_max, z_min, z_max;
-    x_max = x_min = ori_pts_ptr[0];
-    y_max = y_min = ori_pts_ptr[1];
-    z_max = z_min = ori_pts_ptr[2];
-
-    for (int i = 1; i < ori_pts_size; ++i)
+    if (ori_pts_size == 0)
     {
-        float *const ptr_base = ori_pts_ptr + 3 * i;
-        float x = ptr_base[0], y = ptr_base[1], z = ptr_base[2];
-
-        x_min = std::min(x_min, x);
-        x_max = std::max(x_max, x);
-
-        y_min = std::min(y_min, y);
-        y_max = std::max(y_max, y);
-
-        z_min = std::min(z_min, z);
-        z_max = std::max(z_max, z);
+        if (sampled_point_flags.needed())
+            sampled_point_flags.release();
+        return 0;
     }
 
-    // Up to 2^64 grids for key type int64_t
-    // For larger point clouds or smaller grid sizes, use string or hierarchical map
-    typedef int64_t keyType;
-    std::unordered_map<keyType, std::vector<int>> grids;
+    const float *const ori_pts_ptr = ori_pts.ptr<float>();
 
-//    int init_size = ori_pts_size * 0.02;
-//    grids.reserve(init_size);
-
-    // Divide points into different grids
-
-    keyType offset_y = static_cast<keyType>(cvCeil((x_max - x_min) / length));
-    keyType offset_z = offset_y * static_cast<keyType>(cvCeil((y_max - y_min) / width));
-
+    // Compute the minimum bounding box values and validate coordinates
+    float x_min = FLT_MAX, y_min = FLT_MAX, z_min = FLT_MAX;
     for (int i = 0; i < ori_pts_size; ++i)
     {
-        int ii = 3 * i;
-        keyType hx = static_cast<keyType>((ori_pts_ptr[ii] - x_min) / length);
-        keyType hy = static_cast<keyType>((ori_pts_ptr[ii + 1] - y_min) / width);
-        keyType hz = static_cast<keyType>((ori_pts_ptr[ii + 2] - z_min) / height);
-        // Convert three-dimensional coordinates to one-dimensional coordinates key
-        // Place the stacked three-dimensional grids(boxes) into one dimension (placed in a straight line)
-        keyType key = hx + hy * offset_y + hz * offset_z;
+        const float *const ptr_base = ori_pts_ptr + 3 * i;
+        const float x = ptr_base[0], y = ptr_base[1], z = ptr_base[2];
+        CV_CheckTrue(std::isfinite(x) && std::isfinite(y) && std::isfinite(z),
+                "Non-finite coordinate in input point cloud");
 
-        std::unordered_map<keyType, std::vector<int>>::iterator iter = grids.find(key);
-        if (iter == grids.end())
-            grids[key] = {i};
-        else
-            iter->second.push_back(i);
+        x_min = std::min(x_min, x);
+        y_min = std::min(y_min, y);
+        z_min = std::min(z_min, z);
     }
 
-    const int pts_new_size = static_cast<int>(grids.size());
+    std::unordered_map<VoxelKey, std::vector<int>, VoxelKeyHash> grids;
+    for (int i = 0; i < ori_pts_size; ++i)
+    {
+        const float *const ptr_base = ori_pts_ptr + 3 * i;
+        grids[VoxelKey{
+            computeVoxelCoord(ptr_base[0], x_min, length),
+            computeVoxelCoord(ptr_base[1], y_min, width),
+            computeVoxelCoord(ptr_base[2], z_min, height)
+        }].push_back(i);
+    }
+
     std::vector<char> _sampled_point_flags(ori_pts_size, 0);
 
     // Take out the points in the grid and calculate the point closest to the centroid
-    std::unordered_map<keyType, std::vector<int>>::iterator grid_iter = grids.begin();
-
-    for (int label_id = 0; label_id < pts_new_size; ++label_id, ++grid_iter)
+    for (const auto& entry : grids)
     {
-        std::vector<int> grid_pts = grid_iter->second;
-        int grid_pts_cnt = static_cast<int>(grid_iter->second.size());
+        const std::vector<int>& grid_pts = entry.second;
+        int grid_pts_cnt = static_cast<int>(grid_pts.size());
         int sampled_point_idx = grid_pts[0];
         // 1. one point in the grid, select it directly, no need to calculate.
         // 2. two points in the grid, the distance from these two points to their centroid is the same,
@@ -110,7 +121,7 @@ int voxelGridSampling(OutputArray sampled_point_flags, InputArray input_pts,
             float sum_x = 0, sum_y = 0, sum_z = 0;
             for (const int &item: grid_pts)
             {
-                float *const ptr_base = ori_pts_ptr + 3 * item;
+                const float *const ptr_base = ori_pts_ptr + 3 * item;
                 sum_x += ptr_base[0];
                 sum_y += ptr_base[1];
                 sum_z += ptr_base[2];
@@ -123,7 +134,7 @@ int voxelGridSampling(OutputArray sampled_point_flags, InputArray input_pts,
             float min_dist_square = FLT_MAX;
             for (const int &item: grid_pts)
             {
-                float *const ptr_base = ori_pts_ptr + item * 3;
+                const float *const ptr_base = ori_pts_ptr + item * 3;
                 float x = ptr_base[0], y = ptr_base[1], z = ptr_base[2];
 
                 float dist_square = (x - centroid_x) * (x - centroid_x) +
@@ -141,7 +152,7 @@ int voxelGridSampling(OutputArray sampled_point_flags, InputArray input_pts,
     }
     Mat(_sampled_point_flags).copyTo(sampled_point_flags);
 
-    return pts_new_size;
+    return static_cast<int>(grids.size());
 } // voxelGrid()
 
 void
