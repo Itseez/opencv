@@ -497,4 +497,67 @@ static double calcOtsuThreshRef(const Mat& src)
     return static_cast<double>(best1 + best2) * 0.5;
 }
 
+static void checkThresholdAccuracyTypes(const int* threshTypes, size_t numTypes)
+{
+    RNG& rng = theRNG();
+    const int depths[] = { CV_8U, CV_16S, CV_16U, CV_32F, CV_64F };
+    const int channels[] = { 1, 3, 4 };
+    const Size sizes[] = { Size(1, 1), Size(17, 13), Size(64, 48) };
+
+    for (size_t di = 0; di < sizeof(depths) / sizeof(depths[0]); ++di)
+    {
+        const int depth = depths[di];
+        double minVal = 0.0, maxRange = 255.0;
+        if (depth == CV_16S)
+        {
+            minVal = -500.0;
+            maxRange = 500.0;
+        }
+        else if (depth == CV_16U)
+        {
+            minVal = 0.0;
+            maxRange = 2000.0;
+        }
+        else if (depth == CV_32F || depth == CV_64F)
+        {
+            minVal = -10.0;
+            maxRange = 10.0;
+        }
+
+        for (size_t ci = 0; ci < sizeof(channels) / sizeof(channels[0]); ++ci)
+        {
+            const int cn = channels[ci];
+            for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); ++si)
+            {
+                const Size sz = sizes[si];
+                Mat src(sz, CV_MAKETYPE(depth, cn));
+                rng.fill(src, RNG::UNIFORM, Scalar::all(minVal), Scalar::all(maxRange));
+
+                const double thresh = (depth == CV_32F || depth == CV_64F) ? 1.25 : (minVal + (maxRange - minVal) * 0.4 + 0.5);
+                const double maxval = (depth == CV_32F || depth == CV_64F) ? 3.5 : 200.6;
+
+                for (size_t ti = 0; ti < numTypes; ++ti)
+                {
+                    const int ttype = threshTypes[ti];
+                    Mat dst, ref;
+                    cv::threshold(src, dst, thresh, maxval, ttype);
+                    calcThresholdRef(src, ref, thresh, maxval, ttype);
+                    const double tol = (depth == CV_32F) ? 1e-5 : (depth == CV_64F ? 1e-12 : 0.0);
+                    EXPECT_LE(cvtest::norm(dst, ref, NORM_INF), tol)
+                        << "depth=" << depth << " cn=" << cn << " size=" << sz << " type=" << ttype;
+                }
+            }
+        }
+    }
+}
+
+TEST(Imgproc_Threshold, accuracy)
+{
+    const int threshTypes[] = {
+        THRESH_BINARY,
+        THRESH_BINARY_INV
+    };
+    checkThresholdAccuracyTypes(threshTypes, sizeof(threshTypes) / sizeof(threshTypes[0]));
+}
+
 }} // namespace
