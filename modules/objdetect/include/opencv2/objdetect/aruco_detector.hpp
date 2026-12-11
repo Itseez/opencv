@@ -61,6 +61,8 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
         minSideLengthCanonicalImg = 32;
         minMarkerLengthRatioOriginalImg = 0.0;
         validBitIdThreshold = DEFAULT_VALID_BIT_ID_THRESHOLD;
+        contrastEnhancementClipLimit = 0.0;
+        contrastEnhancementTileGrid = 16;
     }
 
     /** @brief Read a new set of DetectorParameters from FileNode (use FileStorage.root()).
@@ -248,6 +250,19 @@ struct CV_EXPORTS_W_SIMPLE DetectorParameters {
 
     /// range [0,1], define the acceptable threshold when comparing the detected marker to the dictionary during marker identification.
     CV_PROP_RW float validBitIdThreshold;
+
+    /** @brief clip limit of an extra detection pass on a contrast-enhanced copy of the image (default 0, disabled).
+     *
+     * When greater than 0, markers are also detected in a copy of the image enhanced with CLAHE (see createCLAHE())
+     * using this clip limit, and the markers found only in that copy are added to the result. This helps with markers
+     * whose cells have little contrast, e.g. small or distant markers whose cells are blurred, or markers greyed by
+     * reflections on a glossy print. Values of 2 to 3 work well. The detection takes about twice as long, and with
+     * large dictionaries a few more false detections can appear.
+     */
+    CV_PROP_RW double contrastEnhancementClipLimit;
+
+    /// number of CLAHE tiles along each image side for the contrast-enhanced pass (default 16).
+    CV_PROP_RW int contrastEnhancementTileGrid;
 };
 
 /** @brief struct RefineParameters is used by ArucoDetector

@@ -54,6 +54,8 @@ static inline bool readWrite(DetectorParameters &params, const FileNode* readNod
     check |= readWriteParameter("errorCorrectionRate", params.errorCorrectionRate, readNode, writeStorage);
     check |= readWriteParameter("minGroupDistance", params.minGroupDistance, readNode, writeStorage);
     check |= readWriteParameter("detectNestedMarkers", params.detectNestedMarkers, readNode, writeStorage);
+    check |= readWriteParameter("contrastEnhancementClipLimit", params.contrastEnhancementClipLimit, readNode, writeStorage);
+    check |= readWriteParameter("contrastEnhancementTileGrid", params.contrastEnhancementTileGrid, readNode, writeStorage);
     // new aruco 3 functionality
     check |= readWriteParameter("useAruco3Detection", params.useAruco3Detection, readNode, writeStorage);
     check |= readWriteParameter("minSideLengthCanonicalImg", params.minSideLengthCanonicalImg, readNode, writeStorage);
@@ -736,6 +738,11 @@ struct ArucoDetector::ArucoDetectorImpl {
         Mat grey;
         _convertToGrey(_image, grey);
 
+        if (detectorParams.contrastEnhancementClipLimit > 0) {
+            detectMarkersWithContrastPass(grey, _corners, _ids, _rejectedImgPoints, _dictIndices, _markersConfidence, dictMode);
+            return;
+        }
+
         // Aruco3 functionality is the extension of Aruco.
         // The description can be found in:
         // [1] Speeded up detection of squared fiducial markers, 2018, FJ Romera-Ramirez et al.
@@ -920,6 +927,81 @@ struct ArucoDetector::ArucoDetectorImpl {
         if (_markersConfidence.needed()) {
             Mat(markersConfidence).copyTo(_markersConfidence);
         }
+    }
+
+    /**
+     * @brief Detect markers in the image and in a CLAHE-enhanced copy of it, and add the markers found only in the copy
+     */
+    void detectMarkersWithContrastPass(const Mat& grey, OutputArrayOfArrays _corners, OutputArray _ids,
+            OutputArrayOfArrays _rejectedImgPoints, OutputArray _dictIndices, OutputArray _markersConfidence,
+            DictionaryMode dictMode) const {
+        CV_Assert(detectorParams.contrastEnhancementTileGrid > 0);
+        DetectorParameters params = detectorParams;
+        params.contrastEnhancementClipLimit = 0;
+        const bool confidenceNeeded = _markersConfidence.needed();
+
+        Mat enhanced;
+        const int tiles = detectorParams.contrastEnhancementTileGrid;
+        createCLAHE(detectorParams.contrastEnhancementClipLimit, Size(tiles, tiles))->apply(grey, enhanced);
+
+        // pass 0 on the image as it is, pass 1 on the enhanced copy
+        const Mat images[2] = {grey, enhanced};
+        vector<vector<Point2f>> corners[2], rejected[2];
+        vector<int> ids[2], dictIndices[2];
+        vector<float> confidence[2];
+        for (int pass = 0; pass < 2; pass++) {
+            ArucoDetectorImpl detector(dictionaries, params, refineParams);
+            if (confidenceNeeded)
+                detector.detectMarkers(images[pass], corners[pass], ids[pass], rejected[pass], dictIndices[pass],
+                                       confidence[pass], dictMode);
+            else
+                detector.detectMarkers(images[pass], corners[pass], ids[pass], rejected[pass], dictIndices[pass],
+                                       noArray(), dictMode);
+        }
+
+        // two quads are at the same place if their centres are closer than half the side of the first one
+        auto samePlace = [](const vector<Point2f>& a, const vector<Point2f>& b) {
+            const Point2f centreA = (a[0] + a[1] + a[2] + a[3]) * 0.25f;
+            const Point2f centreB = (b[0] + b[1] + b[2] + b[3]) * 0.25f;
+            return norm(centreA - centreB) < 0.125 * arcLength(a, true);
+        };
+        const size_t firstPassCount = ids[0].size();
+        for (size_t j = 0; j < ids[1].size(); j++) {
+            bool alreadyFound = false;
+            for (size_t i = 0; i < firstPassCount && !alreadyFound; i++) {
+                const bool sameDictionary = dictIndices[0].empty() || dictIndices[0][i] == dictIndices[1][j];
+                alreadyFound = ids[0][i] == ids[1][j] && sameDictionary && samePlace(corners[0][i], corners[1][j]);
+            }
+            if (alreadyFound)
+                continue;
+            corners[0].push_back(corners[1][j]);
+            ids[0].push_back(ids[1][j]);
+            if (!dictIndices[1].empty())
+                dictIndices[0].push_back(dictIndices[1][j]);
+            if (confidenceNeeded)
+                confidence[0].push_back(confidence[1][j]);
+        }
+
+        // rejected candidates of both passes, except those where a marker was found
+        vector<vector<Point2f>> rejectedOut;
+        for (int pass = 0; pass < 2; pass++) {
+            for (const auto& candidate : rejected[pass]) {
+                bool atMarker = false;
+                for (size_t i = 0; i < corners[0].size() && !atMarker; i++)
+                    atMarker = samePlace(corners[0][i], candidate);
+                if (!atMarker)
+                    rejectedOut.push_back(candidate);
+            }
+        }
+
+        _copyVector2Output(corners[0], _corners);
+        Mat(ids[0]).copyTo(_ids);
+        if (_rejectedImgPoints.needed())
+            _copyVector2Output(rejectedOut, _rejectedImgPoints);
+        if (_dictIndices.needed())
+            Mat(dictIndices[0]).copyTo(_dictIndices);
+        if (confidenceNeeded)
+            Mat(confidence[0]).copyTo(_markersConfidence);
     }
 
     /**

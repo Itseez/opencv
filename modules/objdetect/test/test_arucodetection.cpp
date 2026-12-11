@@ -1625,6 +1625,84 @@ TEST(CV_ArucoDetectMarkers, regression_contour_24220)
     }
 }
 
+// Board of small markers on the ground seen at a grazing angle: the farther cells blur to low contrast
+static Mat groundBoardView(const aruco::Dictionary& dictionary, float squash, float scale,
+                           map<int, vector<Point2f> >& truth)
+{
+    const int cols = 6, rows = 5, side = 84, pitch = 2 * side;
+    Mat top(rows * pitch, cols * pitch, CV_8UC1, Scalar::all(255));
+    map<int, vector<Point2f> > topCorners;
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < cols; c++) {
+            const int id = r * cols + c, x0 = c * pitch + side / 2, y0 = r * pitch + side / 2;
+            Mat marker;
+            aruco::generateImageMarker(dictionary, id, side, marker);
+            marker.copyTo(top(Rect(x0, y0, side, side)));
+            const float x = x0 - 0.5f, y = y0 - 0.5f;
+            topCorners[id] = {Point2f(x, y), Point2f(x + side, y), Point2f(x + side, y + side), Point2f(x, y + side)};
+        }
+    }
+    const float w = (float)top.cols, h = (float)top.rows, H = (float)(int)(h / squash);
+    const Point2f src[4] = {Point2f(0, 0), Point2f(w, 0), Point2f(w, h), Point2f(0, h)};
+    const Point2f dst[4] = {Point2f(0.2f * w, 0), Point2f(0.8f * w, 0), Point2f(w, H), Point2f(0, H)};
+    const Mat M = getPerspectiveTransform(src, dst);
+    Mat view, image;
+    warpPerspective(top, view, M, Size((int)w, (int)H), INTER_LINEAR, BORDER_CONSTANT, Scalar::all(255));
+    resize(view, image, Size(), scale, scale, INTER_AREA);
+    for (const auto& marker : topCorners) {
+        vector<Point2f> projected;
+        perspectiveTransform(marker.second, projected, M);
+        for (Point2f& p : projected)
+            p = (p + Point2f(0.5f, 0.5f)) * scale - Point2f(0.5f, 0.5f);
+        truth[marker.first] = projected;
+    }
+    return image;
+}
+
+TEST(CV_ArucoDetectMarkers, contrastEnhancementPass)
+{
+    const aruco::Dictionary dictionary = aruco::getPredefinedDictionary(aruco::DICT_5X5_100);
+    aruco::DetectorParameters params;
+    params.cornerRefinementMethod = (int)aruco::CORNER_REFINE_SUBPIX;
+    size_t foundPlain = 0, foundEnhanced = 0;
+    const Vec2f views[] = {Vec2f(2.5f, 0.2f), Vec2f(3.f, 0.25f)};
+    for (const Vec2f& view : views) {
+        map<int, vector<Point2f> > truth;
+        const Mat image = groundBoardView(dictionary, view[0], view[1], truth);
+        vector<vector<Point2f> > corners[2];
+        vector<int> ids[2];
+        for (int pass = 0; pass < 2; pass++) {
+            params.contrastEnhancementClipLimit = pass == 0 ? 0. : 2.;
+            aruco::ArucoDetector(dictionary, params).detectMarkers(image, corners[pass], ids[pass]);
+        }
+        // every marker of the plain detection is kept, and every marker found is where the board puts it
+        for (int id : ids[0])
+            EXPECT_TRUE(std::find(ids[1].begin(), ids[1].end(), id) != ids[1].end()) << "id " << id;
+        for (size_t i = 0; i < ids[1].size(); i++) {
+            ASSERT_TRUE(truth.count(ids[1][i])) << "id " << ids[1][i];
+            for (int k = 0; k < 4; k++)
+                EXPECT_LE(cv::norm(corners[1][i][k] - truth[ids[1][i]][k]), 1.5) << "id " << ids[1][i];
+        }
+        foundPlain += ids[0].size();
+        foundEnhanced += ids[1].size();
+    }
+    EXPECT_GT(foundEnhanced, foundPlain);
+}
+
+TEST(CV_ArucoDetectMarkers, contrastEnhancementParametersSerialization)
+{
+    aruco::DetectorParameters params;
+    params.contrastEnhancementClipLimit = 2.5;
+    params.contrastEnhancementTileGrid = 8;
+    FileStorage fs(".yml", FileStorage::WRITE | FileStorage::MEMORY);
+    ASSERT_TRUE(params.writeDetectorParameters(fs));
+    FileStorage input(fs.releaseAndGetString(), FileStorage::READ | FileStorage::MEMORY);
+    aruco::DetectorParameters restored;
+    ASSERT_TRUE(restored.readDetectorParameters(input.root()));
+    EXPECT_EQ(2.5, restored.contrastEnhancementClipLimit);
+    EXPECT_EQ(8, restored.contrastEnhancementTileGrid);
+}
+
 TEST(CV_ArucoDetectMarkers, regression_26922)
 {
     const auto arucoDict = aruco::getPredefinedDictionary(aruco::DICT_4X4_1000);
