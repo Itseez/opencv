@@ -539,7 +539,7 @@ void GaussianBlur(InputArray _src, OutputArray _dst, Size ksize,
     _dst.create( size, type );
 
     if( (borderType & ~BORDER_ISOLATED) != BORDER_CONSTANT &&
-        ((borderType & BORDER_ISOLATED) != 0 || !_src.getMat().isSubmatrix()) )
+        ((borderType & BORDER_ISOLATED) != 0 || !_src.isSubmatrix()) )
     {
         if( size.height == 1 )
             ksize.height = 1;
