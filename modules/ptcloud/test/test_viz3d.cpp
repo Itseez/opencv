@@ -331,6 +331,133 @@ TEST(Splat, load_ply_rejects_huge_vertex_count)
     EXPECT_TRUE(splats.empty());
 }
 
+static void writeBinaryFloat(std::ofstream& f, float v, bool bigEndian)
+{
+    uchar b[4];
+    std::memcpy(b, &v, 4);
+#ifdef WORDS_BIGENDIAN
+    const bool needSwap = !bigEndian;
+#else
+    const bool needSwap = bigEndian;
+#endif
+    if (needSwap)
+        std::reverse(b, b + 4);
+    f.write(reinterpret_cast<const char*>(b), 4);
+}
+
+typedef ::testing::TestWithParam<bool> SplatBinaryPly;
+
+// Binary 3DGS PLY (both endiannesses) with extra skipped f_rest_* properties.
+TEST_P(SplatBinaryPly, load_ply_binary)
+{
+    const bool bigEndian = GetParam();
+    std::string path = tempfile(bigEndian ? "splats_be.ply" : "splats_le.ply");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "ply\n"
+          << "format " << (bigEndian ? "binary_big_endian" : "binary_little_endian") << " 1.0\n"
+          << "element vertex 2\n"
+          << "property float x\nproperty float y\nproperty float z\n"
+          << "property float nx\nproperty float ny\nproperty float nz\n"
+          << "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n";
+        for (int k = 0; k < 45; k++)
+            f << "property float f_rest_" << k << "\n";
+        f << "property float opacity\n"
+          << "property float scale_0\nproperty float scale_1\nproperty float scale_2\n"
+          << "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n"
+          << "end_header\n";
+
+        for (int i = 0; i < 2; i++)
+        {
+            writeBinaryFloat(f, 1.f + 3.f * i, bigEndian);
+            writeBinaryFloat(f, 2.f + 3.f * i, bigEndian);
+            writeBinaryFloat(f, 3.f + 3.f * i, bigEndian);
+            for (int k = 0; k < 3; k++)
+                writeBinaryFloat(f, 99.f, bigEndian); // nx, ny, nz (skipped)
+            for (int k = 0; k < 3; k++)
+                writeBinaryFloat(f, 0.f, bigEndian);  // f_dc_0..2
+            for (int k = 0; k < 45; k++)
+                writeBinaryFloat(f, -42.f, bigEndian); // f_rest_0..44 (skipped)
+            writeBinaryFloat(f, 0.f, bigEndian);      // opacity -> 0.5
+            writeBinaryFloat(f, std::log(2.f), bigEndian);
+            writeBinaryFloat(f, std::log(3.f), bigEndian);
+            writeBinaryFloat(f, std::log(4.f), bigEndian);
+            writeBinaryFloat(f, 1.f, bigEndian);      // identity quat
+            writeBinaryFloat(f, 0.f, bigEndian);
+            writeBinaryFloat(f, 0.f, bigEndian);
+            writeBinaryFloat(f, 0.f, bigEndian);
+        }
+    }
+
+    Mat splats;
+    loadGaussianSplats(path, splats);
+    remove(path.c_str());
+
+    ASSERT_EQ(splats.rows, 2) << "bigEndian=" << bigEndian;
+    ASSERT_EQ(splats.cols, (int)GAUSSIAN_SPLAT_STRIDE);
+    EXPECT_NEAR(splats.ptr<float>(0)[GAUSSIAN_SPLAT_POS + 0], 1.f, 1e-6f);
+    EXPECT_NEAR(splats.ptr<float>(1)[GAUSSIAN_SPLAT_POS + 2], 6.f, 1e-6f);
+    for (int i = 0; i < 2; i++)
+    {
+        const float* d = splats.ptr<float>(i);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 0], 4.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 3], 9.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 5], 16.f, 1e-4f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_RGB + 0], 0.5f, 1e-5f);
+        EXPECT_NEAR(d[GAUSSIAN_SPLAT_ALPHA], 0.5f, 1e-5f);
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Splat, SplatBinaryPly, ::testing::Values(false, true));
+
+// A truncated binary PLY with a large vertex count (below INT_MAX) must be rejected before allocating.
+TEST(Splat, load_ply_rejects_truncated_binary)
+{
+    std::string path = tempfile("truncated_bin.ply");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "ply\nformat binary_little_endian 1.0\nelement vertex 1000000000\n";
+        for (const String& name : getGaussianSplatPlyPropNames())
+            f << "property float " << name << "\n";
+        f << "end_header\n";
+        const float dummy[14] = { 0.f };
+        f.write(reinterpret_cast<const char*>(dummy), sizeof(dummy));
+    }
+
+    Mat splats;
+    EXPECT_NO_THROW(loadGaussianSplats(path, splats));
+    remove(path.c_str());
+
+    EXPECT_TRUE(splats.empty());
+}
+
+// Signed short/int properties in ASCII PLY must parse negative values cleanly.
+TEST(Splat, load_ply_ascii_signed_int_props)
+{
+    std::string path = tempfile("signed_ascii.ply");
+    {
+        std::ofstream f(path);
+        f << "ply\nformat ascii 1.0\nelement vertex 1\n"
+          << "property float x\nproperty float y\nproperty float z\n"
+          << "property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n"
+          << "property short opacity\n"
+          << "property int scale_0\nproperty float scale_1\nproperty float scale_2\n"
+          << "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n"
+          << "end_header\n"
+          << "1 2 3 0 0 0 -2 -1 0 0 1 0 0 0\n";
+    }
+
+    Mat splats;
+    loadGaussianSplats(path, splats);
+    remove(path.c_str());
+
+    ASSERT_EQ(splats.rows, 1);
+    const float* d = splats.ptr<float>(0);
+    EXPECT_NEAR(d[GAUSSIAN_SPLAT_ALPHA], splat::sigmoid(-2.f), 1e-5f);
+    EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 0], std::exp(-2.f), 1e-5f);
+    EXPECT_NEAR(d[GAUSSIAN_SPLAT_COV + 3], 1.f, 1e-5f);
+}
+
 static void writeSplatFile(const std::string& path, int n)
 {
     std::ofstream f(path, std::ios::binary);

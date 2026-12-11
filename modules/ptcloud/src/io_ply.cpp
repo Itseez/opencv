@@ -10,6 +10,8 @@
 #include <string>
 #include <iomanip>
 #include <cstddef>
+#include <cstring>
+#include <algorithm>
 
 namespace cv {
 
@@ -433,15 +435,50 @@ static float readPropertyValue(std::ifstream &file, int valType, DataFormat form
     case CV_16U:
         return (float)readNext<ushort>(file, format);
     case CV_16S:
-        return (float)(short)readNext<ushort>(file, format);
+        return (float)readNext<short>(file, format);
     case CV_32U:
         return (float)readNext<uint>(file, format);
     case CV_32S:
-        return (float)(int)readNext<uint>(file, format);
+        return (float)readNext<int>(file, format);
     case CV_32F:
         return readNext<float>(file, format);
     case CV_64F:
         return (float)readNext<double>(file, format);
+    default:
+        return 0.f;
+    }
+}
+
+template <typename T>
+static T decodeBinaryScalar(const uchar* p, bool needSwap)
+{
+    T val;
+    std::memcpy(&val, p, sizeof(T));
+    if (needSwap)
+        swapEndian<T>(val);
+    return val;
+}
+
+static float decodeBinaryProperty(const uchar* p, int valType, bool needSwap)
+{
+    switch (valType)
+    {
+    case CV_8U:
+        return (float)p[0];
+    case CV_8S:
+        return (float)(schar)p[0];
+    case CV_16U:
+        return (float)decodeBinaryScalar<ushort>(p, needSwap);
+    case CV_16S:
+        return (float)decodeBinaryScalar<short>(p, needSwap);
+    case CV_32U:
+        return (float)decodeBinaryScalar<uint>(p, needSwap);
+    case CV_32S:
+        return (float)decodeBinaryScalar<int>(p, needSwap);
+    case CV_32F:
+        return decodeBinaryScalar<float>(p, needSwap);
+    case CV_64F:
+        return (float)decodeBinaryScalar<double>(p, needSwap);
     default:
         return 0.f;
     }
@@ -486,6 +523,87 @@ bool PlyDecoder::readNamedProperties(const std::vector<std::string>& names, Mat&
     {
         CV_LOG_ERROR(NULL, "PLY vertex count " << m_vertexCount << " is too large");
         return false;
+    }
+
+    if (m_inputDataFormat != DataFormat::ASCII)
+    {
+        struct BinaryField
+        {
+            size_t offset;
+            int valType;
+            int dstCol;
+        };
+
+        std::vector<BinaryField> fields;
+        fields.reserve(names.size());
+        size_t vertexStride = 0;
+        for (size_t j = 0; j < nProps; j++)
+        {
+            const int valType = m_vertexDescription.properties[j].valType;
+            const size_t sz = CV_ELEM_SIZE1(valType);
+            if (sz == 0)
+            {
+                CV_LOG_ERROR(NULL, "Unsupported PLY property type");
+                return false;
+            }
+            if (colOf[j] >= 0)
+                fields.push_back({ vertexStride, valType, colOf[j] });
+            vertexStride += sz;
+        }
+
+        const std::streamoff dataPos = file.tellg();
+        file.seekg(0, std::ios::end);
+        const std::streamoff endPos = file.tellg();
+        if (dataPos < 0 || endPos < dataPos || vertexStride == 0)
+        {
+             CV_LOG_ERROR(NULL, "Failed to determine PLY data size");
+            return false;
+        }
+        const uint64_t remaining = (uint64_t)(endPos - dataPos);
+        if ((uint64_t)m_vertexCount > remaining / (uint64_t)vertexStride)
+        {
+            CV_LOG_ERROR(NULL, "PLY file is too short for " << m_vertexCount << " vertices");
+            return false;
+        }
+        file.seekg(dataPos, std::ios::beg);
+
+        values.create((int)m_vertexCount, (int)names.size(), CV_32F);
+        if (m_vertexCount == 0)
+            return true;
+
+#ifdef WORDS_BIGENDIAN
+        const bool needSwap = (m_inputDataFormat != DataFormat::BinaryBigEndian);
+#else
+        const bool needSwap = (m_inputDataFormat == DataFormat::BinaryBigEndian);
+#endif
+
+        const size_t maxChunkBytes = (size_t)1 << 20; // 1 MiB
+        const size_t chunkVerts = std::min<size_t>(
+            m_vertexCount, std::max<size_t>((size_t)1, maxChunkBytes / vertexStride));
+        std::vector<uchar> buf(chunkVerts * vertexStride);
+
+        size_t done = 0;
+        while (done < m_vertexCount)
+        {
+            const size_t batch = std::min(chunkVerts, m_vertexCount - done);
+            const size_t batchBytes = batch * vertexStride;
+            if (!file.read(reinterpret_cast<char*>(buf.data()), (std::streamsize)batchBytes))
+            {
+                CV_LOG_ERROR(NULL, "PLY file ended after " << done << " of " << m_vertexCount << " vertices");
+                values.release();
+                return false;
+            }
+
+            const uchar* src = buf.data();
+            for (size_t i = 0; i < batch; i++, src += vertexStride)
+            {
+                float* row = values.ptr<float>((int)(done + i));
+                for (size_t f = 0; f < fields.size(); f++)
+                    row[fields[f].dstCol] = decodeBinaryProperty(src + fields[f].offset, fields[f].valType, needSwap);
+            }
+            done += batch;
+        }
+        return true;
     }
 
     values.create((int)m_vertexCount, (int)names.size(), CV_32F);
