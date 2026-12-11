@@ -12,6 +12,11 @@
 #include "opencv2/core/hal/intrin.hpp"
 #include <opencv2/core/utils/configuration.private.hpp>
 
+#ifdef HAVE_CUDA
+#include "../op_cuda.hpp"
+#include "../cuda4dnn/primitives/conv_transpose2.hpp"
+#endif
+
 namespace cv
 {
 namespace dnn
@@ -96,6 +101,61 @@ public:
         return inptype0;
     }
 
+    virtual bool supportBackend(int backendId) CV_OVERRIDE
+    {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // FP32 only; the FP16 target keeps the CPU path
+            if (preferableTarget == DNN_TARGET_CUDA_FP16)
+                return false;
+            // weights and bias come as device inputs, or packed into the layer (constant ones)
+            const bool packed = inputs.size() == 1 && !origWeights.empty();
+            if (packed)
+                return origWeights.dims == 4;
+            return inputs.size() >= 2 && inputs.size() <= 3;
+        }
+#endif
+        return backendId == DNN_BACKEND_OPENCV;
+    }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_, InputArrayOfArrays inputs_arr, InputArrayOfArrays outputs_arr) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const int nsd = 2;
+        CV_CheckEQ(inputs_arr.dims(0), nsd + 2, "ConvTranspose2: the CUDA path is 2-D only");
+        CV_CheckDepthEQ(inputs_arr.depth(0), CV_32F, "ConvTranspose2: the CUDA path is FP32 only");
+
+        const bool packed = inputs_arr.total() == 1;
+        cuda4dnn::ConvTranspose2Configuration config;
+        config.input_shape = inputs_arr.shape(0);
+        config.weight_shape = packed ? origWeights.shape() : inputs_arr.shape(1);
+        config.output_shape = outputs_arr.shape(0);
+        config.groups = ngroups;
+        // same pads as the CPU path; output_padding only grows the end, which the output shape carries
+        for (int i = 0; i < nsd; i++) {
+            const int stride = strides.empty() ? 1 : strides[i];
+            const int dil = dilations.empty() ? 1 : dilations[i];
+            int pb = pads.empty() ? 0 : pads[i];
+            if (auto_pad != AUTO_PAD_NONE || !explicit_out_shape.empty()) {
+                const int adj_i = adjust_pads.empty() ? 0 : adjust_pads[i];
+                int total = (config.input_shape[2 + i] - 1) * stride + dil * (config.weight_shape[2 + i] - 1) + 1 +
+                            adj_i - config.output_shape[2 + i];
+                total = std::max(total, 0);
+                pb = (auto_pad == AUTO_PAD_SAME_UPPER) ? total / 2 : total - total / 2;
+            }
+            config.strides.push_back(stride);
+            config.dilations.push_back(dil);
+            config.pads_begin.push_back(pb);
+        }
+        if (packed)
+            return make_cuda_node<cuda4dnn::ConvTranspose2Op>(preferableTarget, std::move(context->stream),
+                                                              std::move(context->cublas_handle), config, origWeights, bias);
+        return make_cuda_node<cuda4dnn::ConvTranspose2Op>(preferableTarget, std::move(context->stream),
+                                                          std::move(context->cublas_handle), config);
+    }
+#endif
+
     virtual void setWeights(InputArray weights_arr, InputArray bias_arr,
                             int C0, int /*accuracy*/) CV_OVERRIDE
     {
@@ -110,6 +170,9 @@ public:
             rawWeights.convertTo(wfloat, CV_32F);
         else
             wfloat = rawWeights;
+#ifdef HAVE_CUDA
+        origWeights = wfloat;  // shares the unpacked [Cin, Cout/g, kh, kw] filter; the packers only read it
+#endif
         packGemmWeights(wfloat, C0);
         weights.release();
         if (gemmWeights.empty())
@@ -594,6 +657,7 @@ public:
     std::vector<int> emptyKernelShape;
     std::vector<int> explicit_out_shape;
     Mat weights, bias;
+    Mat origWeights;  // unpacked FP32 filter from setWeights(), kept for the CUDA path
     Mat gemmWeights;  // MLAS-packed B per (group, channel chunk), empty without MLAS
     size_t gemmChunkStep = 0;
     int gemmCg = 0, gemmKg = 0, gemmKgp = 0, gemmKC = 0, gemmChunks = 0, gemmKsize = 0, gemmC0 = 0;

@@ -41,7 +41,7 @@ public:
                 return false;
             // an intermediate arg has no type until the first forward; refuse only a known unsupported one
             const int t = netimpl_->argData(this->inputs[0]).type;
-            if (t >= 0 && !isCudaNodeType(t, false))
+            if (t >= 0 && !isCudaNodeType(t))
                 return false;
             return netimpl_->argData(this->outputs[0]).shape.dims <= cuda4dnn::kernels::kMaxBroadcastRank;
         }
@@ -55,6 +55,9 @@ public:
                               InputArrayOfArrays) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        // a copy only moves bytes, so bool runs as Expand2 runs it
+        if (inputs_arr.depth(0) == CV_Bool)
+            return make_cuda_node_bool<cuda4dnn::BroadcastCopyOp>(std::move(context->stream));
         return make_cuda_node_with_type<cuda4dnn::BroadcastCopyOp>(preferableTarget, inputs_arr.type(0),
                                                                    std::move(context->stream));
     }

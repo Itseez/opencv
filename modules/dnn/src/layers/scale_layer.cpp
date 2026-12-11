@@ -81,6 +81,15 @@ public:
         if (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
             return axis > 0;
 #endif
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // classic-engine nets carry no graph args
+            if (inputs.empty())
+                return true;
+            // the UMat forward of ScaleShiftOp takes constant scale/shift blobs only
+            return !blobs.empty() && inputs.size() == 1;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_CUDA ||
                (backendId == DNN_BACKEND_WEBNN && axis >0);
@@ -214,13 +223,13 @@ public:
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(
         void *context_,
-        const std::vector<Ptr<BackendWrapper>>& inputs,
-        const std::vector<Ptr<BackendWrapper>>& outputs
+        InputArrayOfArrays inputs_arr,
+        InputArrayOfArrays
     ) override
     {
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
 
-        CV_Assert(!blobs.empty() || inputs.size() == 2);
+        CV_Assert(!blobs.empty() || inputs_arr.total() == 2);
 
         auto weightsMat = Mat(), biasMat = Mat();
 

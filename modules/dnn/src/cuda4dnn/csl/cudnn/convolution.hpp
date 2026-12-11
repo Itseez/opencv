@@ -204,6 +204,8 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
 
             CUDA4DNN_CHECK_CUDNN(cudnnCreateConvolutionDescriptor(&descriptor));
             try {
+                // half accumulates in FP32, as the JIT conv, cuBLAS and ONNX Runtime do; FP16 accumulation loses precision
+                const cudnnDataType_t computeType = std::is_same<T, half>::value ? CUDNN_DATA_FLOAT : detail::get_data_type<T>();
                 const auto rank = zero_padding.size();
                 if (rank == 2) {
                     CUDA4DNN_CHECK_CUDNN(
@@ -213,7 +215,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                             stride[0], stride[1],
                             dilation[0], dilation[1],
                             CUDNN_CROSS_CORRELATION,
-                            detail::get_data_type<T>()
+                            computeType
                         )
                     );
                 } else {
@@ -225,7 +227,7 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace csl { namespace cu
                             descriptor,
                             rank, ipadding.data(), istride.data(), idilation.data(),
                             CUDNN_CROSS_CORRELATION,
-                            detail::get_data_type<T>()
+                            computeType
                         )
                     );
                 }

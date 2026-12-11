@@ -43,6 +43,11 @@ public:
         if (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
             return true;
 #endif
+#ifdef HAVE_CUDA
+        // classic-engine nets carry no graph args; the new engine passes X, scale and bias
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.empty() || this->inputs.size() == 3;
+#endif
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_CUDA;
             //    backendId == DNN_BACKEND_CANN; // not supported due to 1d mat shape issue
@@ -265,15 +270,15 @@ public:
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void *context_,
-                              const std::vector<Ptr<BackendWrapper>>& inputs,
-                              const std::vector<Ptr<BackendWrapper>>& outputs) override {
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE {
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
 
-        auto input_wrapper = inputs[0].dynamicCast<CUDABackendWrapper>();
-        auto input_shape = input_wrapper->getShape();
+        const MatShape input_shape = inputs_arr.shape(0);
         size_t loops = static_cast<size_t>(total(input_shape, 0, 2));
+        size_t norm_size = static_cast<size_t>(total(input_shape, 2));
 
-        return make_cuda_node<cuda4dnn::InstanceNormOp>(preferableTarget, std::move(context->stream), epsilon, loops);
+        return make_cuda_node<cuda4dnn::InstanceNormOp>(preferableTarget, std::move(context->stream), epsilon, loops, norm_size);
     }
 #endif // HAVE_CUDA
 

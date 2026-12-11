@@ -3,6 +3,11 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
+#include "layers_common.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/trilu.hpp"
+#endif
 #include <opencv2/dnn/shape_utils.hpp>
 using namespace std;
 namespace cv { namespace dnn {
@@ -12,7 +17,29 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
         TriluLayerImpl(const LayerParams &params) {
             setParamsFrom(params);
             upperTri = params.get<bool>("upper", true);
+            kAttr = params.get<int>("k", 0);
         }
+
+        virtual bool supportBackend(int backendId) CV_OVERRIDE
+        {
+#ifdef HAVE_CUDA
+            // the importer folds a constant k into kAttr; a second input is a runtime k
+            if (backendId == DNN_BACKEND_CUDA)
+                return this->inputs.size() == 1;
+#endif
+            return backendId == DNN_BACKEND_OPENCV;
+        }
+
+#ifdef HAVE_CUDA
+        Ptr<BackendNode> initCUDA(void* context_,
+                                  InputArrayOfArrays inputs_arr,
+                                  InputArrayOfArrays) CV_OVERRIDE
+        {
+            auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+            return make_cuda_node_with_type<cuda4dnn::TriluOp>(preferableTarget, inputs_arr.type(0),
+                                                              std::move(context->stream), kAttr, upperTri);
+        }
+#endif
 
         virtual bool getMemoryShapes(const std::vector<MatShape> &inputs,
                                     const int requiredOutputs,
@@ -35,7 +62,7 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
             const int w = inputs[0].size[shape_input.size() - 1];
             const int h = shape_input.size() >= 2 ? inputs[0].size[shape_input.size() - 2] : 1;
 
-            int64_t kRaw = 0;
+            int64_t kRaw = kAttr;
             if (inputs.size() > 1)
             {
                 CV_CheckTypeEQ(inputs[1].type(), CV_64S, "Trilu: k must be int64");
@@ -80,6 +107,7 @@ class TriluLayerImpl CV_FINAL : public TriluLayer {
 
     private:
         bool upperTri;
+        int kAttr;  // constant k folded by the importer
 };
 
 Ptr<TriluLayer> TriluLayer::create(const LayerParams& params)

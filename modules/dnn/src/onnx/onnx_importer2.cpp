@@ -4,6 +4,7 @@
 
 #include "../precomp.hpp"
 #include "../net_impl.hpp"
+#include "../layers/layers_common.hpp"
 
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/dnn/layer_reg.private.hpp>
@@ -1701,7 +1702,7 @@ void ONNXImporter2::parseImageScaler(LayerParams& layerParams, const opencv_onnx
 void ONNXImporter2::parseClip(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "Clip";
-    float min_value = -FLT_MAX, max_value = FLT_MAX;
+    double min_value = -FLT_MAX, max_value = FLT_MAX;
     int input_size = node_proto.input_size();
     CV_Check(input_size, 1 <= input_size && input_size <= 3, "");
 
@@ -1710,9 +1711,9 @@ void ONNXImporter2::parseClip(LayerParams& layerParams, const opencv_onnx::NodeP
         if (net.isConstArg(node_inputs[1]))
         {
             Mat m = net.argTensor(node_inputs[1]);
-            m.convertTo(m, CV_32F);
+            m.convertTo(m, CV_64F);
             CV_Assert(m.total() == 1);
-            min_value = m.at<float>(0);
+            min_value = m.at<double>(0);
             layerParams.set("min", min_value);
         }
     }
@@ -1722,9 +1723,9 @@ void ONNXImporter2::parseClip(LayerParams& layerParams, const opencv_onnx::NodeP
         if (net.isConstArg(node_inputs[2]))
         {
             Mat m = net.argTensor(node_inputs[2]);
-            m.convertTo(m, CV_32F);
+            m.convertTo(m, CV_64F);
             CV_Assert(m.total() == 1);
-            max_value = m.at<float>(0);
+            max_value = m.at<double>(0);
             layerParams.set("max", max_value);
         }
     }
@@ -2005,7 +2006,35 @@ void ONNXImporter2::parseReshape(LayerParams& layerParams, const opencv_onnx::No
 void ONNXImporter2::parsePad(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "Pad2";
-    addLayer(layerParams, node_proto);
+    int ninputs = node_proto.input_size();
+    // constant pads and value become attributes, so the CUDA gate needs no graph reads
+    const bool hasAxes = ninputs >= 4 && !node_proto.input(3).empty();
+    const bool hasValue = ninputs >= 3 && !node_proto.input(2).empty();
+    if (ninputs >= 2 && !node_proto.input(1).empty() && !hasAxes && net.isConstArg(node_inputs[1]) &&
+        (!hasValue || net.isConstArg(node_inputs[2])))
+    {
+        std::vector<int> pads;
+        tensorToIntVec(net.argTensor(node_inputs[1]), pads);
+        const double value = hasValue ? tensorToScalar<double>(net.argTensor(node_inputs[2])) : 0.;
+        const int dims = (int)pads.size() / 2;
+        // the layer keeps the value as a float; a value it cannot hold stays a tensor input
+        if (dims > 0 && (double)(float)value == value)
+        {
+            CV_CheckEQ((int)pads.size(), dims*2, "Pad: pads must hold a begin and an end per axis");
+            // begin0, end0, begin1, end1, ... like the 'pads' attribute
+            std::vector<int> paddings;
+            paddings.reserve(pads.size());
+            for (int i = 0; i < dims; i++)
+            {
+                paddings.push_back(pads[i]);
+                paddings.push_back(pads[dims + i]);
+            }
+            layerParams.set("paddings", DictValue::arrayInt(paddings.data(), (int)paddings.size()));
+            layerParams.set("value", (float)value);
+            ninputs = 1;
+        }
+    }
+    addLayer(layerParams, node_proto, ninputs);
 }
 
 void ONNXImporter2::parseShape(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
@@ -2426,6 +2455,14 @@ void ONNXImporter2::parseTrilu(LayerParams& layerParams, const opencv_onnx::Node
 {
     int ninputs = node_proto.input_size();
     layerParams.type = "Trilu";
+    if (ninputs == 2 && !node_proto.input(1).empty() && net.isConstArg(node_inputs[1]))
+    {
+        Mat kTensor;
+        net.argTensor(node_inputs[1]).convertTo(kTensor, CV_32S);
+        CV_Assert(kTensor.total() == 1);
+        layerParams.set("k", kTensor.at<int>(0));
+        ninputs = 1;
+    }
     addLayer(layerParams, node_proto, ninputs);
 
 }
@@ -2445,6 +2482,9 @@ void ONNXImporter2::parseIsInf(LayerParams& layerParams, const opencv_onnx::Node
 void ONNXImporter2::parseOneHot(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
     layerParams.type = "OneHot";
+    // constant values become a blob, so the CUDA gate needs no graph reads
+    if (node_proto.input_size() == 3 && net.isConstArg(node_inputs[2]))
+        layerParams.blobs.push_back(net.argTensor(node_inputs[2]));
     addLayer(layerParams, node_proto);
 }
 
@@ -2597,6 +2637,23 @@ void ONNXImporter2::parseUpsample(LayerParams& layerParams, const opencv_onnx::N
             layerParams.set("zoom_factor_y", scales.at<float>(2));
             layerParams.set("zoom_factor_x", scales.at<float>(3));
             n_inputs = 1;
+        } else if (layerParams.get<String>("mode", "nearest") != "nearest" ||
+                   (!layerParams.get<bool>("align_corners", false) &&
+                    !layerParams.get<bool>("half_pixel_centers", false))) {
+            // runtime scales go to Resize2, which can stay on CUDA; nearest only in its plain
+            // asymmetric form, since that is the one Resize2 can match exactly
+            layerParams.type = "Resize2";
+            // keep the legacy layer's sampling, which only the two flags selected
+            if (!layerParams.has("coordinate_transformation_mode")) {
+                const bool halfPixel = layerParams.get<String>("mode") == "opencv_linear" ||
+                                       layerParams.get<bool>("half_pixel_centers", false);
+                layerParams.set("coordinate_transformation_mode",
+                                halfPixel ? "half_pixel" :
+                                layerParams.get<bool>("align_corners", false) ? "align_corners" : "asymmetric");
+            }
+            // the legacy nearest path (cv::resize INTER_NEAREST) rounds down
+            if (layerParams.get<String>("mode", "nearest") == "nearest" && !layerParams.has("nearest_mode"))
+                layerParams.set("nearest_mode", "floor");
         }
     }
     replaceLayerParam(layerParams, "mode", "interpolation");

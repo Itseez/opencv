@@ -950,6 +950,9 @@ public:
         Net::Impl* netimpl_ = getNetImpl(this);
         if (!netimpl_)
             return true;
+        // a second input of rank 4 or more (5 in block layout) is a reference tensor: only its shape sizes the output
+        if (ninputs == 2 && netimpl_->argData(inputs[1]).shape.dims >= 4)
+            return false;
         for (size_t i = 1; i < ninputs; i++) {
             if (!netimpl_->isConstArg(inputs[i]))
                 return true;
@@ -1024,8 +1027,10 @@ public:
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
         size_t ninputs = inputs.size();
-        CV_Assert(ninputs == 1 || ninputs == 2 || ninputs >= 4);
+        // 3 inputs is ONNX (X, roi, scales); the scales branch below reads index 2
+        CV_Assert(ninputs >= 1);
         outputs.resize(1, inputs[0]);
+        resolvedScales.clear();
 
         // Rank-3 (N,C,W): 1-D resize of the W axis; width baked into params, stays rank-3.
         if (inputs[0].dims == 3) {
@@ -1054,7 +1059,7 @@ public:
         if (ninputs == 1) {
             outputs[0][2] = zoomFactorHeight > 0 ? cvFloor(inputs[0][2] * zoomFactorHeight) : outHeight0;
             outputs[0][3] = zoomFactorWidth > 0 ? cvFloor(inputs[0][3] * zoomFactorWidth) : outWidth0;
-        } else if (ninputs == 2 && inputs[1].dims == 4) {
+        } else if (ninputs == 2 && inputs[1].dims >= 4) {
             outputs[0][2] = inputs[1][2];
             outputs[0][3] = inputs[1][3];
         } else {
@@ -1069,6 +1074,7 @@ public:
             Mat scalesTensor = netimpl_->argTensor(this->inputs[(ninputs == 2) ? 1 : 2]);
             tensorToFloatVec(scalesTensor, scales);
             outputs[0] = getOutShape(inputs[0], sizes, scales);
+            resolvedScales = scales;
         }
         // We can work in-place (do nothing) if input shape == output shape.
         return (outputs[0][2] == inputs[0][2]) && (outputs[0][3] == inputs[0][3]);
@@ -1092,8 +1098,17 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
-        if (backendId == DNN_BACKEND_CUDA)
-            return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // classic-engine nets carry no graph args
+            if (inputs.empty())
+                return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
+            // ResizeTablesOp runs every mode through the CPU's own per-axis tap builders; tensor
+            // scales and sizes reach initCUDA() through getMemoryShapes(), a tensor roi stays on CPU
+            return outputs.size() == 1 && !dynamicROI &&
+                   (inputs.size() == 1 || !cropAndResize);
+        }
+#endif
 
         if (backendId == DNN_BACKEND_CANN)
             return interpolation == "nearest" || interpolation == "bilinear" || interpolation == "opencv_linear";
@@ -1123,6 +1138,116 @@ public:
         else
             scaleWidth = float(inpShape[3]) / outWidth;
     }
+
+#ifdef HAVE_CUDA
+    // per-axis taps for the CUDA gather, from the same builders forward() runs
+    cuda4dnn::ResizeTables buildCudaTables(const MatShape& inpShape, const MatShape& outShape,
+                                           float onnxScaleH, float onnxScaleW) const
+    {
+        const int inH = inpShape[2], inW = inpShape[3], outH = outShape[2], outW = outShape[3];
+        const bool linear = interpolation == "bilinear" || interpolation == "opencv_linear";
+        const bool cubic = interpolation == "cubic";
+
+        cuda4dnn::ResizeTables t;
+        t.extrapolation_value = extrapolation_value;
+
+        // forward() copies the input through unchanged when the shape does not change
+        auto identity = [](int len, int& taps, std::vector<int>& idx, std::vector<float>& w, std::vector<int>& oob) {
+            taps = 1;
+            idx.resize(len); w.assign(len, 1.f); oob.assign(len, 0);
+            for (int i = 0; i < len; i++) idx[i] = i;
+        };
+        if (inpShape == outShape) {
+            identity(outH, t.taps_y, t.idx_y, t.w_y, t.oob_y);
+            identity(outW, t.taps_x, t.idx_x, t.w_x, t.oob_x);
+            return t;
+        }
+
+        if (antialias && (linear || cubic)) {
+            const float xsH = onnxScaleH > 0.f ? onnxScaleH : float(outH) / inH;
+            const float xsW = onnxScaleW > 0.f ? onnxScaleW : float(outW) / inW;
+            auto fromAA = [](const AAWeights& p, int len, int& taps, std::vector<int>& idx,
+                             std::vector<float>& w, std::vector<int>& oob) {
+                taps = 1;
+                for (int c : p.cnt) taps = std::max(taps, c);
+                idx.assign((size_t)len * taps, -1); w.assign((size_t)len * taps, 0.f); oob.assign(len, 0);
+                for (int o = 0; o < len; o++)
+                    for (int k = 0; k < p.cnt[o]; k++) {
+                        idx[(size_t)o * taps + k] = p.lo[o] + k;
+                        w[(size_t)o * taps + k] = p.w[p.ofs[o] + k];
+                    }
+            };
+            AAWeights py, px;
+            buildAAWeights(py, inH, outH, xsH, cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+            buildAAWeights(px, inW, outW, xsW, cubic, cubicCoeffA, coordTransModeE, cropAndResize);
+            fromAA(py, outH, t.taps_y, t.idx_y, t.w_y, t.oob_y);
+            fromAA(px, outW, t.taps_x, t.idx_x, t.w_x, t.oob_x);
+        } else if (interpolation == "nearest") {
+            auto fromMap = [](const std::vector<int>& map, int& taps, std::vector<int>& idx,
+                              std::vector<float>& w, std::vector<int>& oob) {
+                taps = 1;
+                idx = map; w.assign(map.size(), 1.f); oob.assign(map.size(), 0);
+                for (size_t i = 0; i < map.size(); i++)
+                    if (map[i] < 0) oob[i] = 1;
+            };
+            std::vector<int> mapY, mapX;
+            buildNearestIndexMap(mapY, outH, inH, scaleHeight, outH, roi_start_y, roi_end_y,
+                                 coordTransModeE, nearestModeE, cropAndResize);
+            buildNearestIndexMap(mapX, outW, inW, scaleWidth, outW, roi_start_x, roi_end_x,
+                                 coordTransModeE, nearestModeE, cropAndResize);
+            fromMap(mapY, t.taps_y, t.idx_y, t.w_y, t.oob_y);
+            fromMap(mapX, t.taps_x, t.idx_x, t.w_x, t.oob_x);
+        } else if (linear) {
+            auto fromLerp = [](const std::vector<int>& i0, const std::vector<int>& i1, const std::vector<float>& f,
+                               const std::vector<uint8_t>& ob, int& taps, std::vector<int>& idx,
+                               std::vector<float>& w, std::vector<int>& oob) {
+                taps = 2;
+                const size_t len = i0.size();
+                idx.resize(len * 2); w.resize(len * 2); oob.resize(len);
+                for (size_t o = 0; o < len; o++) {
+                    idx[o * 2] = i0[o]; idx[o * 2 + 1] = i1[o];
+                    w[o * 2] = 1.f - f[o]; w[o * 2 + 1] = f[o];
+                    oob[o] = ob[o];
+                }
+            };
+            std::vector<int> y0, y1, x0, x1;
+            std::vector<float> ly, lx;
+            std::vector<uint8_t> oy, ox;
+            buildBilinearIndexAndLerp(y0, y1, ly, oy, outH, inH, scaleHeight, outH, roi_start_y, roi_end_y,
+                                      coordTransModeE, cropAndResize);
+            buildBilinearIndexAndLerp(x0, x1, lx, ox, outW, inW, scaleWidth, outW, roi_start_x, roi_end_x,
+                                      coordTransModeE, cropAndResize);
+            fromLerp(y0, y1, ly, oy, t.taps_y, t.idx_y, t.w_y, t.oob_y);
+            fromLerp(x0, x1, lx, ox, t.taps_x, t.idx_x, t.w_x, t.oob_x);
+        } else {
+            CV_Assert(cubic);
+            auto fromCubic = [](const std::vector<std::array<int,4>>& ids, const std::vector<std::array<float,4>>& ws,
+                                const std::vector<uint8_t>& ob, int& taps, std::vector<int>& idx,
+                                std::vector<float>& w, std::vector<int>& oob) {
+                taps = 4;
+                const size_t len = ids.size();
+                idx.resize(len * 4); w.resize(len * 4); oob.resize(len);
+                for (size_t o = 0; o < len; o++) {
+                    for (int k = 0; k < 4; k++) {
+                        idx[o * 4 + k] = ids[o][k];
+                        w[o * 4 + k] = ws[o][k];
+                    }
+                    oob[o] = ob[o];
+                }
+            };
+            std::vector<std::array<int,4>> yid, xid;
+            std::vector<std::array<float,4>> yw, xw;
+            std::vector<uint8_t> oy, ox;
+            buildCubicIndexAndWeights(yid, yw, oy, outH, inH, scaleHeight, outH, roi_start_y, roi_end_y,
+                                      coordTransModeE, cropAndResize, excludeOutside, cubicCoeffA);
+            buildCubicIndexAndWeights(xid, xw, ox, outW, inW, scaleWidth, outW, roi_start_x, roi_end_x,
+                                      coordTransModeE, cropAndResize, excludeOutside, cubicCoeffA);
+            fromCubic(yid, yw, oy, t.taps_y, t.idx_y, t.w_y, t.oob_y);
+            fromCubic(xid, xw, ox, t.taps_x, t.idx_x, t.w_x, t.oob_x);
+        }
+        return t;
+    }
+#endif
 
     void forward(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr,
                  OutputArrayOfArrays internals_arr) CV_OVERRIDE
@@ -1157,7 +1282,8 @@ public:
             outShape = inpShape;
             outShape[2] = zoomFactorHeight > 0 ? cvFloor(inpShape[2] * zoomFactorHeight) : outHeight0;
             outShape[3] = zoomFactorWidth > 0 ? cvFloor(inpShape[3] * zoomFactorWidth) : outWidth0;
-        } else if (ninputs == 2 && inputs[0].dims == 4 && inputs[1].dims == 4) {
+        } else if (ninputs == 2 && inputs[1].dims >= 4) {
+            // a reference tensor (rank 5 in block layout); H and W sit at axes 2 and 3 either way
             outShape = inpShape;
             outShape[2] = inputs[1].size[2];
             outShape[3] = inputs[1].size[3];
@@ -1517,11 +1643,46 @@ public:
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(
         void *context_,
-        const std::vector<Ptr<BackendWrapper>>& inputs,
-        const std::vector<Ptr<BackendWrapper>>& outputs
+        InputArrayOfArrays inputs_arr,
+        InputArrayOfArrays outputs_arr
     ) override
     {
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
+
+        if (!inputs.empty()) {
+            // the importer folded scales, sizes and roi into attributes, so X is the only input
+            const int depth = inputs_arr.depth(0);
+            // the CUDA kernel truncates where the CPU rounds with saturate_cast, so integers stay nearest-only
+            CV_Check(depth, depth == CV_32F || depth == CV_16F || interpolation == "nearest",
+                     "Resize2: CUDA interpolates integer tensors with nearest only");
+            MatShape inpShape = inputs_arr.shape(0), outShape = outputs_arr.shape(0);
+            // rank-3 (N,C,W) folds a unit H axis, as forward() does
+            if (inpShape.dims == 3) {
+                inpShape = MatShape({inpShape[0], inpShape[1], 1, inpShape[2]});
+                outShape = MatShape({outShape[0], outShape[1], 1, outShape[2]});
+            }
+            updateOutSizeAndScale(inpShape, outShape);
+            // tensor scales as getMemoryShapes() resolved them, else the attribute ones, as forward() picks them
+            float zoomH = zoomFactorHeight, zoomW = zoomFactorWidth;
+            if (!resolvedScales.empty()) {
+                int hIdx, wIdx;
+                spatialIndices(resolvedScales.size(), hIdx, wIdx);
+                zoomH = resolvedScales[hIdx];
+                zoomW = resolvedScales[wIdx];
+            }
+            float onnxScaleH = 0.f, onnxScaleW = 0.f;
+            if (zoomH > 0 && zoomW > 0) {
+                onnxScaleH = zoomH;
+                onnxScaleW = zoomW;
+                if (!alignCorners && !cropAndResize) {
+                    scaleHeight = 1.f / onnxScaleH;
+                    scaleWidth  = 1.f / onnxScaleW;
+                }
+            }
+            return make_cuda_node_with_type<cuda4dnn::ResizeTablesOp>(preferableTarget, depth,
+                                                                      std::move(context->stream),
+                                                                      buildCudaTables(inpShape, outShape, onnxScaleH, onnxScaleW));
+        }
 
         cuda4dnn::ResizeConfiguration config;
         if (interpolation == "nearest")
@@ -1551,6 +1712,7 @@ public:
 protected:
     int outWidth, outHeight;
     const float zoomFactorWidth, zoomFactorHeight;
+    mutable std::vector<float> resolvedScales;  // tensor scales as getMemoryShapes() last resolved them, for initCUDA()
     String interpolation;
     float scaleWidth, scaleHeight;
     bool alignCorners;

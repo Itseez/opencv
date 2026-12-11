@@ -118,12 +118,14 @@ public:
             if (inType >= 0 && inType == outType)
                 return isCudaNodeType(inType);
             // an intermediate arg has no type until the first forward; check only the known side(s)
-            auto castable = [](int t) { return t < 0 || t == CV_Bool || t == CV_32S || t == CV_64S || t == CV_32F; };
+            auto castable = [](int t) { return t < 0 || t == CV_Bool || t == CV_32S || t == CV_64S || t == CV_32F ||
+                                               t == CV_8U || t == CV_8S; };
             if (!castable(inType) || !castable(outType))
                 return false;
-            // the FP16 target stores float as half, which has no CastOp instantiation; an unknown type may be float
-            return netimpl_->preferableTarget != DNN_TARGET_CUDA_FP16 ||
-                   (inType >= 0 && outType >= 0 && inType != CV_32F && outType != CV_32F);
+            // an unknown output type still has to match the static 'to' attribute
+            if (outType < 0 && toCvDepth_ >= 0 && !castable(resolveStorageDepth(toCvDepth_, false)))
+                return false;
+            return true;
         }
 #endif
         return backendId == DNN_BACKEND_OPENCV ||
@@ -136,8 +138,10 @@ public:
                               InputArrayOfArrays outputs_arr) CV_OVERRIDE
     {
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
-        const int inDepth = inputs_arr.depth(0);
-        const int outDepth = outputs_arr.depth(0);
+        // the FP16 target stores float tensors as half
+        const bool fp16 = preferableTarget == DNN_TARGET_CUDA_FP16;
+        const int inDepth = fp16 && inputs_arr.depth(0) == CV_32F ? CV_16F : inputs_arr.depth(0);
+        const int outDepth = fp16 && outputs_arr.depth(0) == CV_32F ? CV_16F : outputs_arr.depth(0);
         if (inDepth == outDepth) {
             if (inDepth == CV_Bool)
                 return make_cuda_node_bool<cuda4dnn::ReshapeOp>(std::move(context->stream));
@@ -150,6 +154,9 @@ public:
         case CV_32S: return makeCastFrom<int32_t>(outDepth, std::move(context->stream));
         case CV_64S: return makeCastFrom<int64_t>(outDepth, std::move(context->stream));
         case CV_32F: return makeCastFrom<float>(outDepth, std::move(context->stream));
+        case CV_16F: return makeCastFrom<half>(outDepth, std::move(context->stream));
+        case CV_8U: return makeCastFrom<uint8_t>(outDepth, std::move(context->stream));
+        case CV_8S: return makeCastFrom<int8_t>(outDepth, std::move(context->stream));
         }
         CV_Error(Error::BadDepth, "Cast: unsupported input type on CUDA");
         return Ptr<BackendNode>();
@@ -164,6 +171,9 @@ public:
         case CV_32S: return Ptr<BackendNode>(new cuda4dnn::CastOp<int32_t, TIn>(std::move(stream)));
         case CV_64S: return Ptr<BackendNode>(new cuda4dnn::CastOp<int64_t, TIn>(std::move(stream)));
         case CV_32F: return Ptr<BackendNode>(new cuda4dnn::CastOp<float, TIn>(std::move(stream)));
+        case CV_16F: return Ptr<BackendNode>(new cuda4dnn::CastOp<half, TIn>(std::move(stream)));
+        case CV_8U: return Ptr<BackendNode>(new cuda4dnn::CastOp<uint8_t, TIn>(std::move(stream)));
+        case CV_8S: return Ptr<BackendNode>(new cuda4dnn::CastOp<int8_t, TIn>(std::move(stream)));
         }
         CV_Error(Error::BadDepth, "Cast: unsupported output type on CUDA");
         return Ptr<BackendNode>();

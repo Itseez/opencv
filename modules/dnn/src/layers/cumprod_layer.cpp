@@ -6,6 +6,10 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/cum_scan.hpp"
+#endif
 
 #include <opencv2/dnn/shape_utils.hpp>
 
@@ -29,7 +33,27 @@ public:
         setParamsFrom(params);
     }
 
-    bool supportBackend(int backendId) CV_OVERRIDE { return backendId == DNN_BACKEND_OPENCV; }
+    bool supportBackend(int backendId) CV_OVERRIDE
+    {
+#ifdef HAVE_CUDA
+        // the importer folds a constant axis into axis_raw; a second input is a runtime axis
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 1;
+#endif
+        return backendId == DNN_BACKEND_OPENCV;
+    }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        return make_cuda_node_with_type<cuda4dnn::CumScanOp>(preferableTarget, inputs_arr.type(0),
+                                                             std::move(context->stream), axis_raw, true,
+                                                             exclusive_raw == 1, reverse_raw == 1);
+    }
+#endif
 
     bool getMemoryShapes(const std::vector<MatShape>& inputs, const int,
                          std::vector<MatShape>& outputs, std::vector<MatShape>&) const CV_OVERRIDE

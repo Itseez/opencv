@@ -333,37 +333,17 @@ public:
 
 #ifdef HAVE_CUDA
         if (backendId == DNN_BACKEND_CUDA) {
+            // initCUDA checks the element types of the actual inputs
+            if (op == OPERATION::WHERE)
+                return inputs.size() == 3;
             if (op == OPERATION::EQUAL || op == OPERATION::GREATER || op == OPERATION::GREATER_EQUAL ||
                 op == OPERATION::LESS || op == OPERATION::LESS_EQUAL || op == OPERATION::AND ||
-                op == OPERATION::OR || op == OPERATION::XOR || op == OPERATION::WHERE) {
-                Net::Impl* netimpl_ = getNetImpl(this);
-                if (!netimpl_)
-                    return false;
-                std::vector<int> types;
-                for (const Arg& a : inputs)
-                    types.push_back(netimpl_->argData(a).type);
-                // an intermediate arg has no type until the first forward; refuse only known mismatches
-                auto isCudaType = [](int t) { return t < 0 || isCudaNodeType(t); };
-                auto isBool = [](int t) { return t < 0 || t == CV_Bool; };
-                auto sameType = [](int a, int b) { return a < 0 || b < 0 || a == b; };
-                if (op == OPERATION::WHERE)
-                    return types.size() == 3 && isBool(types[0]) && sameType(types[1], types[2]) &&
-                           isCudaType(types[1]) && isCudaType(types[2]);
-                if (types.size() != 2 || !sameType(types[0], types[1]))
-                    return false;
-                if (op == OPERATION::AND || op == OPERATION::OR || op == OPERATION::XOR)
-                    return isBool(types[0]) && isBool(types[1]);
-                return isCudaType(types[0]) && isCudaType(types[1]);
-            }
-            if (op == OPERATION::POW) {
-                // EltwiseOp reads base and exponent as one float type
-                Net::Impl* netimpl_ = getNetImpl(this);
-                if (!netimpl_ || inputs.size() != 2)
-                    return false;
-                const int tb = netimpl_->argData(inputs[0]).type, te = netimpl_->argData(inputs[1]).type;
-                auto isFloat = [](int t) { return t < 0 || t == CV_32F || t == CV_16F; };
-                return isFloat(tb) && isFloat(te) && (tb < 0 || te < 0 || tb == te);
-            }
+                op == OPERATION::OR || op == OPERATION::XOR || op == OPERATION::BITWISE_AND ||
+                op == OPERATION::BITWISE_OR || op == OPERATION::BITWISE_XOR || op == OPERATION::PRELU ||
+                op == OPERATION::POW)
+                return inputs.size() == 2;
+            if (op == OPERATION::MEAN)
+                return inputs.size() >= 2;
             return op == OPERATION::MAX  || op == OPERATION::MIN  || op == OPERATION::SUM ||
                    op == OPERATION::PROD || op == OPERATION::DIV  || op == OPERATION::ADD ||
                    op == OPERATION::SUB  || op == OPERATION::MOD || op == OPERATION::FMOD;
@@ -1660,6 +1640,32 @@ public:
         std::vector<UMat> inputs;
         inputs_.getUMatVector(inputs);
 
+        // these ops read every value input as one element type
+        const bool oneType = op == OPERATION::EQUAL || op == OPERATION::GREATER || op == OPERATION::GREATER_EQUAL ||
+                             op == OPERATION::LESS || op == OPERATION::LESS_EQUAL || op == OPERATION::AND ||
+                             op == OPERATION::OR || op == OPERATION::XOR || op == OPERATION::WHERE ||
+                             op == OPERATION::BITWISE_AND || op == OPERATION::BITWISE_OR ||
+                             op == OPERATION::BITWISE_XOR || op == OPERATION::PRELU ||
+                             op == OPERATION::MEAN || op == OPERATION::POW;
+        const size_t first = op == OPERATION::WHERE ? 1 : 0;
+        if (oneType) {
+            for (size_t i = first + 1; i < inputs.size(); i++)
+                CV_CheckDepthEQ(inputs[i].depth(), inputs[first].depth(), "NaryEltwise: CUDA inputs must share one type");
+        }
+        const int depth = inputs[first].depth();
+        const bool isFloat = depth == CV_32F || depth == CV_16F;
+        const bool isInt = depth == CV_8S || depth == CV_8U || depth == CV_32S || depth == CV_64S;
+        if (op == OPERATION::WHERE)
+            CV_CheckDepthEQ(inputs[0].depth(), CV_Bool, "Where: CUDA reads the condition as bool");
+        if (op == OPERATION::AND || op == OPERATION::OR || op == OPERATION::XOR)
+            CV_CheckDepthEQ(depth, CV_Bool, "NaryEltwise: CUDA logical ops read bool only");
+        if (op == OPERATION::MEAN || op == OPERATION::POW)
+            CV_Check(depth, isFloat, "NaryEltwise: CUDA Mean and Pow read float only");  // integer 1/n weights truncate to 0
+        if (op == OPERATION::BITWISE_AND || op == OPERATION::BITWISE_OR || op == OPERATION::BITWISE_XOR)
+            CV_Check(depth, isInt, "NaryEltwise: CUDA bitwise ops read integers only");
+        if (op == OPERATION::PRELU)
+            CV_Check(depth, isInt || isFloat, "NaryEltwise: CUDA PRelu reads integers or float");
+
         if (op == OPERATION::WHERE) {
             if (inputs[1].depth() == CV_Bool)
                 return make_cuda_node_bool<cuda4dnn::WhereOp>(std::move(context->stream));
@@ -1716,10 +1722,29 @@ public:
             case OPERATION::POW:
                 op_ = cuda4dnn::EltwiseOpType::POW;
                 break;
+            case OPERATION::PRELU:
+                op_ = cuda4dnn::EltwiseOpType::PRELU;
+                break;
+            case OPERATION::BITWISE_AND:
+                op_ = cuda4dnn::EltwiseOpType::BIT_AND;
+                break;
+            case OPERATION::BITWISE_OR:
+                op_ = cuda4dnn::EltwiseOpType::BIT_OR;
+                break;
+            case OPERATION::BITWISE_XOR:
+                op_ = cuda4dnn::EltwiseOpType::BIT_XOR;
+                break;
+            case OPERATION::MEAN:
+                op_ = cuda4dnn::EltwiseOpType::SUM;
+                break;
             default: return Ptr<BackendNode>(); // return empty cuda_node if the EltwiseOpType is unsupported type.
         };
 
-        return make_cuda_node_with_type<cuda4dnn::EltwiseOp>(preferableTarget, CV_MAT_DEPTH(inputs[0].type()), std::move(context->stream), op_, std::vector<float>());
+        // Mean is a sum weighted by 1/n
+        std::vector<float> coeffs;
+        if (op == OPERATION::MEAN)
+            coeffs.assign(inputs.size(), 1.f / (float)inputs.size());
+        return make_cuda_node_with_type<cuda4dnn::EltwiseOp>(preferableTarget, CV_MAT_DEPTH(inputs[0].type()), std::move(context->stream), op_, coeffs);
     }
 #endif
 

@@ -34,6 +34,11 @@ public:
     }
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE {
+#ifdef HAVE_CUDA
+        // classic-engine nets carry no graph args; the new engine passes X, scale and bias
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.empty() || this->inputs.size() == 3;
+#endif
         return backendId == DNN_BACKEND_OPENCV ||
                backendId == DNN_BACKEND_CUDA;
     }
@@ -175,17 +180,17 @@ public:
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void *context_,
-                          const std::vector<Ptr<BackendWrapper>>& inputs,
-                          const std::vector<Ptr<BackendWrapper>>& outputs) override {
+                          InputArrayOfArrays inputs_arr,
+                          InputArrayOfArrays) CV_OVERRIDE {
     auto context = reinterpret_cast<csl::CSLContext*>(context_);
 
-    auto input_wrapper = inputs[0].dynamicCast<CUDABackendWrapper>();
-    auto input_shape = input_wrapper->getShape();
+    const MatShape input_shape = inputs_arr.shape(0);
     size_t N = input_shape[0];
     size_t num_groups = this->num_groups;
     size_t loops = N * num_groups;
+    size_t group_elems = static_cast<size_t>(total(input_shape, 1)) / num_groups;
 
-    return make_cuda_node<cuda4dnn::GroupNormOp>(preferableTarget, std::move(context->stream), epsilon, loops, num_groups);
+    return make_cuda_node<cuda4dnn::GroupNormOp>(preferableTarget, std::move(context->stream), epsilon, loops, num_groups, group_elems);
 }
 #endif // HAVE_CUDA
 

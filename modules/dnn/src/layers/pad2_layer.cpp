@@ -6,6 +6,11 @@
 #include "layers_common.hpp"
 #include "../net_impl.hpp"
 
+#ifdef HAVE_CUDA
+#include "../op_cuda.hpp"
+#include "../cuda4dnn/primitives/padding.hpp"
+#endif
+
 namespace cv
 {
 namespace dnn
@@ -506,6 +511,9 @@ public:
     std::vector<int> pads0;
     float value0 = 0.f;
     int mode = BORDER_CONSTANT;
+    // pads and value as getMemoryShapes() last resolved them, for initCUDA()
+    mutable std::vector<int> resolvedPads;
+    mutable Mat resolvedValue;
 
     Pad2LayerImpl(const LayerParams& params)
     {
@@ -537,8 +545,45 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
+        // tensor pads, value and axes reach initCUDA() through what getMemoryShapes() resolved
+        if (backendId == DNN_BACKEND_CUDA)
+            return !pads0.empty() || this->inputs.size() >= 2;
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_, InputArrayOfArrays inputs_arr, InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+
+        const int ndims = inputs_arr.shape(0).dims;
+        CV_CheckLE(ndims, (int)CSL_MAX_TENSOR_RANK, "Pad2: rank exceeds the CUDA tensor limit");
+        CV_CheckEQ((int)resolvedPads.size(), ndims*2, "Pad2: pads must cover every axis");
+        std::vector<int> pads_begin(resolvedPads.begin(), resolvedPads.begin() + ndims);
+
+        cuda4dnn::kernels::PadMode padMode = cuda4dnn::kernels::PadMode::CONSTANT;
+        if (mode == BORDER_REFLECT101)
+            padMode = cuda4dnn::kernels::PadMode::REFLECT101;
+        else if (mode == BORDER_REPLICATE)
+            padMode = cuda4dnn::kernels::PadMode::REPLICATE;
+        else if (mode == BORDER_WRAP)
+            padMode = cuda4dnn::kernels::PadMode::WRAP;
+
+        // same value source as forward(); stored in the element type the node computes in
+        const int depth = inputs_arr.depth(0);
+        const int valueType = (depth == CV_32F && preferableTarget == DNN_TARGET_CUDA_FP16) ? CV_16F : depth;
+        Mat value = resolvedValue.empty() ? Mat(1, 1, CV_32F, &value0) : resolvedValue;
+        double buf = 0;
+        tensorToScalar(value, valueType, &buf);
+
+        if (depth == CV_Bool)
+            return make_cuda_node_bool<cuda4dnn::Pad2Op>(std::move(context->stream), pads_begin, padMode, &buf);
+        return make_cuda_node_with_type<cuda4dnn::Pad2Op>(preferableTarget, depth, std::move(context->stream),
+                                                          pads_begin, padMode, &buf);
+    }
+#endif
 
     virtual bool dynamicOutputShapes() const CV_OVERRIDE
     {
@@ -546,7 +591,9 @@ public:
         CV_Assert(netimpl_);
         size_t ninputs = this->inputs.size();
         CV_Assert(1 <= ninputs && ninputs <= 4);
+        // a runtime value is dynamic too, so the CUDA node is rebuilt with each new value
         return (ninputs >= 2 && !netimpl_->isConstArg(this->inputs[1])) ||
+               (ninputs >= 3 && !this->inputs[2].empty() && !netimpl_->isConstArg(this->inputs[2])) ||
                (ninputs >= 4 && !netimpl_->isConstArg(this->inputs[3]));
     }
 
@@ -708,8 +755,6 @@ public:
                          std::vector<MatShape> &outputs,
                          std::vector<MatShape> &internals) const CV_OVERRIDE
     {
-        CV_Assert(!dynamicOutputShapes());
-
         size_t ninputs = inputs.size();
         CV_Assert(1 <= ninputs && ninputs <= 4);
         Net::Impl* netimpl_ = getNetImpl(this);
@@ -728,6 +773,8 @@ public:
         } else {
             semanticPads = pads0;
         }
+        resolvedPads = semanticPads;
+        resolvedValue = ninputs >= 3 && !this->inputs[2].empty() ? netimpl_->argTensor(this->inputs[2]).clone() : Mat();
 
         bool mapped = mapPadsToInputLayout(inputs[0], semanticPads, padsbuf, origLayout);
         bool useBlockSemantic = !mapped && canUseBlockWithChannelPad(inputs[0], semanticPads, mode, origLayout);

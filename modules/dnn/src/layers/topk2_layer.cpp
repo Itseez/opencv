@@ -3,6 +3,11 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "../precomp.hpp"
+#include "../net_impl.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/topk.hpp"
+#endif
 #include <opencv2/dnn/shape_utils.hpp>
 
 namespace cv { namespace dnn {
@@ -62,8 +67,27 @@ public:
 
     bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
+        // a runtime K reaches the node as the output shape
+        if (backendId == DNN_BACKEND_CUDA)
+            return !this->inputs.empty() && (!dynamicK || this->inputs.size() == 2);
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays outputs_arr) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const MatShape inShape = inputs_arr.shape(0);
+        // K as shape inference resolved it (attribute or runtime input)
+        const int k = outputs_arr.shape(0)[normalize_axis(axis, inShape.dims)];
+        return make_cuda_node_with_type<cuda4dnn::TopKOp>(preferableTarget, inputs_arr.type(0),
+                                                          std::move(context->stream), axis, largest, inShape, k);
+    }
+#endif
 
     virtual bool dynamicOutputShapes() const CV_OVERRIDE
     {
@@ -76,15 +100,21 @@ public:
                          std::vector<MatShape>& internals) const CV_OVERRIDE
     {
         CV_Assert(!inputs.empty());
-        CV_Assert(K >= 0);
         const MatShape& inShape = inputs[0];
         int inputDims = static_cast<int>(inShape.size());
         int a = normalize_axis(axis, inputDims);
         CV_Assert(a >= 0 && a < inputDims);
-        CV_CheckLT(K, inShape[a] + 1, "TopK2: K is out of range");
+        int k = K;
+        if (dynamicK) {
+            // a dynamic TopK2 is sized here only on CUDA, after the engine downloads K
+            Net::Impl* netimpl_ = getNetImpl(this);
+            CV_Assert(netimpl_ && this->inputs.size() == 2);
+            k = runtimeK(netimpl_->argTensor(this->inputs[1]), inShape[a]);
+        }
+        CV_CheckLT(k, inShape[a] + 1, "TopK2: K is out of range");
 
         MatShape outShape = inShape;
-        outShape[a] = K;
+        outShape[a] = k;
         outputs.assign(2, outShape);
         internals.clear();
         return false;
@@ -102,6 +132,17 @@ public:
     }
 
 private:
+    // K from the second input, checked against the length of the axis it selects from
+    static int runtimeK(const Mat& kTensor, int axisSize)
+    {
+        CV_Assert(kTensor.type() == CV_64S);
+        CV_Assert(kTensor.total() == 1);
+        int64_t kTemp = kTensor.at<int64_t>(0);
+        CV_CheckGE(kTemp, 0, "TopK2: dynamic K must be non-negative");
+        CV_CheckLT(kTemp, axisSize + 1, "TopK2: dynamic K is out of range");
+        return static_cast<int>(kTemp);
+    }
+
     template<typename T, typename WT = T>
     void FindTopK(const Mat &input, Mat &output_vals, Mat &output_idxs, int normalized_axis, int kVal)
     {
@@ -161,12 +202,7 @@ public:
         int kVal = K;
         if (dynamicK) {
             CV_Assert(inputs.size() == 2);
-            CV_Assert(inputs[1].type() == CV_64S);
-            CV_Assert(inputs[1].total() == 1);
-            int64_t kTemp = inputs[1].at<int64_t>(0);
-            CV_CheckGE(kTemp, 0, "TopK2: dynamic K must be non-negative");
-            CV_CheckLT(kTemp, input.size[normalized_axis] + 1, "TopK2: dynamic K is out of range");
-            kVal = static_cast<int>(kTemp);
+            kVal = runtimeK(inputs[1], input.size[normalized_axis]);
         }
 
         MatShape outShape = shape(input);

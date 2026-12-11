@@ -6,6 +6,10 @@
 
 #include "../precomp.hpp"
 #include "layers_common.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/roi_align.hpp"
+#endif
 #include <opencv2/dnn/shape_utils.hpp>
 
 namespace cv {
@@ -269,8 +273,33 @@ public:
 
     bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
+        // the kernel reads the rois as float32, which the FP16 target stores as half
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 3 && preferableTarget != DNN_TARGET_CUDA_FP16;
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        CV_CheckDepthEQ(inputs_arr.depth(1), CV_32F, "RoiAlign: CUDA reads the rois as float");
+        cuda4dnn::kernels::RoiAlignParams params;
+        params.output_height = output_height;
+        params.output_width = output_width;
+        params.sampling_ratio = sampling_ratio;
+        params.spatial_scale = spatial_scale;
+        params.offset = (coord_mode_ == CoordTransformMode::HALF_PIXEL) ? 0.5f : 0.0f;
+        params.clamp_malformed_roi = (coord_mode_ != CoordTransformMode::HALF_PIXEL);
+        params.max_mode = (mode_ == RoiAlignMode::MAX);
+        return make_cuda_node_with_type<cuda4dnn::RoiAlignOp>(preferableTarget, inputs_arr.type(0),
+                                                              std::move(context->stream), params);
+    }
+#endif
 
     bool getMemoryShapes(const std::vector<MatShape>& inputs,
                          const int /*requiredOutputs*/,

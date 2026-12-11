@@ -26,6 +26,11 @@ static inline void clampFloatChunkDispatch(const float* src, float* dst,
 #include "layers_common.hpp"
 #include <opencv2/dnn/shape_utils.hpp>
 #include <opencv2/core/hal/interface.h>
+
+#ifdef HAVE_CUDA
+#include "../op_cuda.hpp"
+#include "../cuda4dnn/primitives/activation.hpp"
+#endif
 #include <limits>
 #include <cfloat>
 #include <cmath>
@@ -73,7 +78,7 @@ static double typeMax(int depth)
 class ClipLayerImpl CV_FINAL : public ClipLayer
 {
 public:
-    float minValue, maxValue;
+    double minValue, maxValue;  // exact, so integer bounds survive
     bool  hasMin,   hasMax;
 
     static bool unfoldOp(const Layer* self, LayerMath& r, const ConstOperand& side)
@@ -87,15 +92,15 @@ public:
         setParamsFrom(params);
         hasMin = params.has("min");
         hasMax = params.has("max");
-        if (hasMin) minValue = params.get<float>("min");
-        if (hasMax) maxValue = params.get<float>("max");
+        if (hasMin) minValue = params.get<double>("min");
+        if (hasMax) maxValue = params.get<double>("max");
     }
 
     bool unfoldMath(LayerMath& r, const ConstOperand& side) const
     {
         float lo = -FLT_MAX, hi = FLT_MAX;
-        if (hasMin) lo = minValue;
-        if (hasMax) hi = maxValue;
+        if (hasMin) lo = (float)minValue;
+        if (hasMax) hi = (float)maxValue;
         if ((!hasMin || !hasMax) && inputs.size() > 1) {
             // An omitted optional input is an empty Arg, not a missing one, so only the
             // full (x, min, max) form tells us which bound is which.
@@ -115,8 +120,32 @@ public:
 
     virtual bool supportBackend(int backendId) CV_OVERRIDE
     {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA) {
+            // the importer stores a constant bound as min/max; a bound input without one is a runtime value
+            if (inputs.empty() || inputs.size() > 3)
+                return false;
+            if (inputs.size() > 1 && !inputs[1].empty() && !hasMin)
+                return false;
+            return inputs.size() < 3 || inputs[2].empty() || hasMax;
+        }
+#endif
         return backendId == DNN_BACKEND_OPENCV;
     }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_, InputArrayOfArrays inputs_arr, InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        const int type = inputs_arr.type(0);
+        // a half device tensor holds FP32 data, so it takes the float range
+        const int depth = CV_MAT_DEPTH(type) == CV_16F ? CV_32F : CV_MAT_DEPTH(type);
+
+        // same bounds as forward(): the attributes, then the type's range
+        const double lo = hasMin ? minValue : typeMin(depth), hi = hasMax ? maxValue : typeMax(depth);
+        return make_cuda_node_with_type<cuda4dnn::ClipOp>(preferableTarget, type, std::move(context->stream), lo, hi);
+    }
+#endif
 
     // Clip rewrites values in place of the input layout.
     virtual bool alwaysSupportInplace() const CV_OVERRIDE { return true; }

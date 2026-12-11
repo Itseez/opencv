@@ -29,6 +29,36 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
     namespace detail {
         constexpr int kMaxReduceRank = 16;
 
+        // an empty reduction gives the ONNX identity: 0 for sums, 1 for the product, -inf for max and
+        // the log reductions, +inf for min; integers saturate to their range and take 0 for NaN
+        template <class T>
+        __device__ __forceinline__ T identity_value(double v, std::true_type) {
+            if (v != v) return T(0);
+            if (v >= static_cast<double>(device::numeric_limits<T>::max())) return device::numeric_limits<T>::max();
+            if (v <= static_cast<double>(device::numeric_limits<T>::lowest())) return device::numeric_limits<T>::lowest();
+            return static_cast<T>(v);
+        }
+
+        template <class T>
+        __device__ __forceinline__ T identity_value(double v, std::false_type) {
+            return T(static_cast<float>(v));
+        }
+
+        template <class T>
+        __global__ void fill_identity_kernel(T* output, std::int64_t count, double value) {
+            const T v = identity_value<T>(value, std::is_integral<T>{});
+            for (std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+                 i < count; i += static_cast<std::int64_t>(blockDim.x) * gridDim.x)
+                output[i] = v;
+        }
+
+        template <class T>
+        static void fill_identity(const Stream& stream, Span<T> output, std::int64_t count, double value) {
+            constexpr int block_size = 256;
+            const int grid_size = static_cast<int>(std::min<std::int64_t>(65535, (count + block_size - 1) / block_size));
+            fill_identity_kernel<T><<<grid_size, block_size, 0, stream.get()>>>(output.data().get(), count, value);
+        }
+
         template <class T>
         struct accumulation_type { using type = T; };
         template <>
@@ -224,8 +254,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const std::int64_t output_count = metadata.output_count;
             const std::int64_t reduction_count = metadata.reduction_count;
 
-            if (output_count == 0 || reduction_count == 0)
+            if (output_count == 0)
                 return;
+            if (reduction_count == 0) {
+                // the sum of nothing is 0; the mean of nothing is 0/0
+                fill_identity(stream, output, output_count, mean ? std::nan("") : 0.0);
+                return;
+            }
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;
@@ -307,8 +342,13 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             const std::int64_t output_count = metadata.output_count;
             const std::int64_t reduction_count = metadata.reduction_count;
 
-            if (output_count == 0 || reduction_count == 0)
+            if (output_count == 0)
                 return;
+            if (reduction_count == 0) {
+                const double inf = std::numeric_limits<double>::infinity();
+                fill_identity(stream, output, output_count, IsMax ? -inf : inf);
+                return;
+            }
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;
@@ -470,8 +510,16 @@ namespace cv { namespace dnn { namespace cuda4dnn { namespace kernels {
             ReduceSumNdMetadata metadata;
             build_reduce_metadata(dims, axes, metadata);
 
-            if (metadata.output_count == 0 || metadata.reduction_count == 0)
+            if (metadata.output_count == 0)
                 return;
+            if (metadata.reduction_count == 0) {
+                const double inf = std::numeric_limits<double>::infinity();
+                const double identity = Op == GenericReduceOp::PROD ? 1.0
+                                      : (Op == GenericReduceOp::LOG_SUM || Op == GenericReduceOp::LOG_SUM_EXP) ? -inf
+                                      : 0.0;  // L1, L2, SUM_SQUARE
+                fill_identity(stream, output, metadata.output_count, identity);
+                return;
+            }
 
             constexpr int block_size = 256;
             constexpr int max_blocks = 65535;

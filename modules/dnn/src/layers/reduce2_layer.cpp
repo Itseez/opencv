@@ -96,7 +96,7 @@ public:
         CV_Assert(!inps.empty());
         outs.resize(1);
         const MatShape& inp0 = inps[0];
-        if (inp0.empty()) {
+        if (inp0.dims < 0) {
             outs[0] = MatShape();
             return false;
         }
@@ -105,12 +105,14 @@ public:
         if (!this->axes.empty()) {
             axes = this->axes;
         } else if (inps.size() >= 2) {
+            // runtime axes are read only on CUDA, from the host copy the engine downloads first
             Net::Impl* netimpl_ = getNetImpl(this);
-            if (netimpl_ && netimpl_->isConstArg(inputs[1])) {
+            if (netimpl_ && (netimpl_->isConstArg(inputs[1]) || dynamicOutputShapes())) {
                 Mat axesTensor = netimpl_->argTensor(inputs[1]);
                 tensorToIntVec(axesTensor, axes);
             }
         }
+        resolvedAxes = axes;
 
         if (axes.empty()) {
             if (noop_with_empty_axes) {
@@ -168,15 +170,8 @@ public:
         auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
         const int rank = inputs_arr.shape(0).dims;
 
-        // a non-const axes input makes dynamicOutputShapes() true, which keeps the graph off CUDA
-        std::vector<int> resolved_axes = axes;
-        if (resolved_axes.empty() && inputs.size() >= 2) {
-            Net::Impl* netimpl_ = getNetImpl(this);
-            CV_Assert(netimpl_ && netimpl_->isConstArg(inputs[1]));
-            tensorToIntVec(netimpl_->argTensor(inputs[1]), resolved_axes);
-        }
         std::vector<std::int64_t> norm_axes;
-        for (int a : resolved_axes)
+        for (int a : resolvedAxes)
             norm_axes.push_back(normalize_axis(a, rank));
 
         cuda4dnn::ReduceOpType cudaOp = cuda4dnn::ReduceOpType::SUM;
@@ -319,6 +314,9 @@ public:
         strm << "]\n";
         return strm;
     }
+
+private:
+    mutable std::vector<int> resolvedAxes;  // axes as getMemoryShapes() last resolved them, for initCUDA()
 };
 
 Ptr<Reduce2Layer> Reduce2Layer::create(const LayerParams& params)

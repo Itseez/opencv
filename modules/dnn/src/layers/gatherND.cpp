@@ -1,4 +1,8 @@
 #include "../precomp.hpp"
+#include "../op_cuda.hpp"
+#ifdef HAVE_CUDA
+#include "../cuda4dnn/primitives/gather_nd.hpp"
+#endif
 #include <opencv2/dnn/shape_utils.hpp>
 
 namespace cv { namespace dnn {
@@ -14,6 +18,28 @@ public:
         setParamsFrom(params);
         batch_dims = params.get<int>("batch_dims", 0);
     }
+
+    virtual bool supportBackend(int backendId) CV_OVERRIDE
+    {
+#ifdef HAVE_CUDA
+        if (backendId == DNN_BACKEND_CUDA)
+            return this->inputs.size() == 2;
+#endif
+        return backendId == DNN_BACKEND_OPENCV;
+    }
+
+#ifdef HAVE_CUDA
+    Ptr<BackendNode> initCUDA(void* context_,
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) CV_OVERRIDE
+    {
+        auto context = reinterpret_cast<cuda4dnn::csl::CSLContext*>(context_);
+        // a gather only moves bytes, so bool runs on the uint8 kernel
+        const int dataType = inputs_arr.type(0) == CV_Bool ? CV_8U : inputs_arr.type(0);
+        return make_cuda_node_with_type<cuda4dnn::GatherNDOp>(preferableTarget, dataType,
+                                                              std::move(context->stream), batch_dims);
+    }
+#endif
 
     void getTypes(const std::vector<MatType>& inputs,
               const int requiredOutputs,

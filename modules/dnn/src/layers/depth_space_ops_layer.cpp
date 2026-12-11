@@ -215,12 +215,13 @@ public:
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void *context_,
-                              const std::vector<Ptr<BackendWrapper>>& inputs,
-                              const std::vector<Ptr<BackendWrapper>>& outputs) override {
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) override {
         using namespace cv::dnn::cuda4dnn;
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
         std::vector<size_t> perm(permutation.begin(), permutation.end());
-        return make_cuda_node<cuda4dnn::DepthSpaceOps>(preferableTarget, std::move(context->stream), internal_shape, perm);
+        return make_cuda_node_with_type<cuda4dnn::DepthSpaceOps>(preferableTarget, inputs_arr.depth(0),
+                                                                 std::move(context->stream), internal_shape, perm);
     }
 #endif // HAVE_CUDA
 
@@ -404,12 +405,13 @@ public:
 
 #ifdef HAVE_CUDA
     Ptr<BackendNode> initCUDA(void *context_,
-                              const std::vector<Ptr<BackendWrapper>> &inputs,
-                              const std::vector<Ptr<BackendWrapper>> &outputs) override {
+                              InputArrayOfArrays inputs_arr,
+                              InputArrayOfArrays) override {
         using namespace cv::dnn::cuda4dnn;
         auto context = reinterpret_cast<csl::CSLContext*>(context_);
         std::vector<size_t> perm(permutation.begin(), permutation.end());
-        return make_cuda_node<cuda4dnn::DepthSpaceOps>(preferableTarget, std::move(context->stream), internal_shape, perm);
+        return make_cuda_node_with_type<cuda4dnn::DepthSpaceOps>(preferableTarget, inputs_arr.depth(0),
+                                                                 std::move(context->stream), internal_shape, perm);
     }
 #endif // HAVE_CUDA
 

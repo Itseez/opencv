@@ -1897,6 +1897,18 @@ public:
 
     bool checkFallbacks(Net& net) const
     {
+        // the check below reads the classic engine's layer list; for the new engine,
+        // ask which ops it actually placed on the CPU
+        if (net.getMainGraph())
+        {
+            if (backend != DNN_BACKEND_CUDA)
+                return false;
+            const std::vector<std::string> cpuOps = cudaFallbackOps(net);
+            for (const std::string& op : cpuOps)
+                std::cout << "FALLBACK: " << op << " runs on the CPU instead of CUDA" << endl;
+            return !cpuOps.empty();
+        }
+
         // Check if all the layers are supported with current backend and target.
         // Some layers might be fused so their timings equal to zero.
         std::vector<double> timings;
@@ -2135,8 +2147,27 @@ TEST_P(Test_ONNX_conformance, Layer_Test)
         if (name == "test_roialign_aligned_false" || name == "test_roialign_aligned_true") {
             default_l1 = 3e-5;
         }
+        if (name == "test_nllloss_NCd1d2_with_weight_reduction_sum_expanded" && target == DNN_TARGET_CUDA_FP16) {
+            default_l1 = 0.016; // one scalar of -34.3, where half steps are 0.03125; actual: 0.0148354 vs 0.007 (both builds, 10 runs)
+        }
         if (name == "test_gridsample_bicubic") {
             default_l1 = 4e-5; // GridSample falls back to CPU; same actual: 3.61577e-05 vs 1e-05 as the OpenCV backend
+        }
+        if ((name == "test_reduce_sum_square_default_axes_keepdims_random" ||
+             name == "test_reduce_sum_square_default_axes_keepdims_random_expanded") && target == DNN_TARGET_CUDA) {
+            default_l1 = 2e-5; // same actual as the OpenCV backend: 1.52588e-05 vs 1e-05
+        }
+        if (target == DNN_TARGET_CUDA_FP16 &&
+            (name == "test_reduce_prod_keepdims_random" ||
+             name == "test_reduce_prod_do_not_keepdims_random" ||
+             name == "test_reduce_prod_negative_axes_keepdims_random")) {
+            default_lInf = 0.03; // results around 54, where half steps are 0.03125; actual: 0.0201836 vs 0.02
+        }
+        if (target == DNN_TARGET_CUDA_FP16 &&
+            name.rfind("test_reduce_sum_square_", 0) == 0 &&
+            name.find("_random_expanded") != std::string::npos) {
+            default_l1 = 0.025;  // squares rounded to half before the sum, values up to 224 (half steps 0.0625-0.125); actual up to 0.0183 vs 0.007
+            default_lInf = 0.05; // actual up to 0.029 vs 0.02
         }
         // fp16 Attention models retain fp16 accumulation precision (~9e-5 L1, ~2.4e-4 Inf)
         // even when executed on an fp32 target (the layer falls back to the CPU path).

@@ -13,6 +13,8 @@ namespace opencv_test { namespace {
 class DNNTestNetwork : public DNNTestLayer
 {
 public:
+    bool useTF32 = true;  // false compares CUDA FP32 without TF32
+
     void processNet(const std::string& weights, const std::string& proto,
                     Size inpSize, const std::string& outputLayer = "",
                     double l1 = 0.0, double lInf = 0.0)
@@ -76,6 +78,7 @@ public:
         net.setInput(inp);
         net.setPreferableBackend(backend);
         net.setPreferableTarget(target);
+        net.enableTF32(useTF32);
 
         if (target == DNN_TARGET_CPU_FP16)
             net.enableWinograd(false);
@@ -124,7 +127,19 @@ public:
 };
 
 TEST_P(DNNTestNetwork, YOLOv8n) {
-    processNet("dnn/onnx/models/yolov8n.onnx", "", Size(640, 640), "output0");
+    // output0 holds box coordinates in pixels (|ref| ~ 638), so the error scales with that range
+    double l1 = 0.0, lInf = 0.0;
+    if (target == DNN_TARGET_CUDA)
+    {
+        useTF32 = false;
+        lInf = 1.2e-3;  // FP32 without TF32: measured 1.04e-3 (sm_120), 8.54e-4 (sm_61)
+    }
+    else if (target == DNN_TARGET_CUDA_FP16)
+    {
+        l1 = 7e-3;   // FP16 storage, FP32 accumulation: measured 5.42e-3 (sm_120)
+        lInf = 3.5;  // outputs up to ~640, half steps 0.5: measured 2.49 (sm_120), 2.02 (cuDNN JIT); passes sm_61
+    }
+    processNet("dnn/onnx/models/yolov8n.onnx", "", Size(640, 640), "output0", l1, lInf);
     expectNoFallbacksFromIE(net);
     expectNoFallbacksFromCUDA(net);
 }
@@ -344,13 +359,14 @@ TEST_P(DNNTestNetwork, FastNeuralStyle_eccv16)
     }
     else if (target == DNN_TARGET_CUDA)
     {
+        useTF32 = false;
         l1 = 8e-4;
         lInf = 2e-2;
     }
     else if (target == DNN_TARGET_CUDA_FP16)
     {
-        l1 = 0.9;
-        lInf = 16;
+        l1 = 0.08;   // FP16 storage, FP32 accumulation: measured 0.0618 (sm_120)
+        lInf = 2.8;  // measured 2.25 (sm_120)
     }
     else if (target == DNN_TARGET_CPU_FP16)
     {
