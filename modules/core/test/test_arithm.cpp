@@ -4016,4 +4016,104 @@ TEST_P(Core_MulScale, signed_min_times_min_exact_half_rounds_to_even)
 
 INSTANTIATE_TEST_CASE_P(/**/, Core_MulScale, testing::Values(1, 7, 8, 15, 16, 37, 64));
 
+TEST(Core_Arithm, regression_31045_small_array_with_scalar)
+{
+    // Regression test for Issue #31045 and documented 1x1/4x1 broadcast contracts:
+    // A 1x1 array combined with a genuine cv::Scalar (MATX) stays 1x1.
+    Mat a(1, 1, CV_64FC1, Scalar(0.5));
+    Scalar s(1.0, 1.0, 1.0, 1.0);
+    Mat dst;
+
+    // cv::add
+    cv::add(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(1.5, dst.at<double>(0, 0));
+
+    // scalar as first operand
+    cv::add(s, a, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(1.5, dst.at<double>(0, 0));
+
+    // cv::subtract
+    cv::subtract(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(-0.5, dst.at<double>(0, 0));
+
+    // scalar as first operand in subtract
+    cv::subtract(s, a, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(0.5, dst.at<double>(0, 0));
+
+    // cv::multiply
+    cv::multiply(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(0.5, dst.at<double>(0, 0));
+
+    // cv::divide
+    cv::divide(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(0.5, dst.at<double>(0, 0));
+
+    // scalar as first operand in divide
+    cv::divide(s, a, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(2.0, dst.at<double>(0, 0));
+
+    // cv::absdiff
+    cv::absdiff(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(0.5, dst.at<double>(0, 0));
+
+    // cv::max and cv::bitwise_and with genuine Scalar
+    cv::max(a, s, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_DOUBLE_EQ(1.0, dst.at<double>(0, 0));
+
+    Mat a_u8(1, 1, CV_8UC1, Scalar(5));
+    cv::bitwise_and(a_u8, Scalar(3), dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_EQ(1, dst.at<uchar>(0, 0));
+
+    // Documented contract: B (1x1 CV_64F) combined with genuine 4x1 Mat A returns 4x1
+    Mat B(1, 1, CV_64FC1, Scalar(2.0));
+    Mat A = (Mat_<double>(4, 1) << 1.0, 3.0, 2.0, 4.0);
+    cv::add(B, A, dst);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    EXPECT_DOUBLE_EQ(3.0, dst.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(5.0, dst.at<double>(1, 0));
+    EXPECT_DOUBLE_EQ(4.0, dst.at<double>(2, 0));
+    EXPECT_DOUBLE_EQ(6.0, dst.at<double>(3, 0));
+
+    cv::max(B, A, dst);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    EXPECT_DOUBLE_EQ(2.0, dst.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(3.0, dst.at<double>(1, 0));
+    EXPECT_DOUBLE_EQ(2.0, dst.at<double>(2, 0));
+    EXPECT_DOUBLE_EQ(4.0, dst.at<double>(3, 0));
+
+    // Documented contract: 3x1 CV_8UC1 scalar-broadcasted against 1x1 CV_8UC3 returns 1x1 CV_8UC3
+    Mat sc_3x1(3, 1, CV_8UC1, Scalar(3));
+    Mat arr_1x1_c3(1, 1, CV_8UC3, Scalar(5, 6, 7));
+    cv::bitwise_and(sc_3x1, arr_1x1_c3, dst);
+    EXPECT_EQ(Size(1, 1), dst.size());
+    EXPECT_EQ(CV_8UC3, dst.type());
+    EXPECT_EQ(Vec3b(1, 2, 3), dst.at<Vec3b>(0, 0));
+
+    // Genuine 4x1 array with cv::Scalar preserves 4x1 shape
+    Mat a_4x1_f(4, 1, CV_32FC1, Scalar(2.0));
+    cv::add(a_4x1_f, Scalar(1.0), dst);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    for (int i = 0; i < 4; i++)
+    {
+        EXPECT_FLOAT_EQ(3.0f, dst.at<float>(i, 0));
+    }
+
+    cv::add(Scalar(1.0), A, dst);
+    EXPECT_EQ(Size(1, 4), dst.size());
+    EXPECT_DOUBLE_EQ(2.0, dst.at<double>(0, 0));
+    EXPECT_DOUBLE_EQ(4.0, dst.at<double>(1, 0));
+    EXPECT_DOUBLE_EQ(3.0, dst.at<double>(2, 0));
+    EXPECT_DOUBLE_EQ(5.0, dst.at<double>(3, 0));
+}
+
 }} // namespace
