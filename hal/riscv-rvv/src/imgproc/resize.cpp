@@ -625,7 +625,8 @@ static inline int resizeLinearExact(int start, int end, const uchar *src_data, s
     return CV_HAL_ERROR_OK;
 }
 
-static int computeResizeAreaTab(int ssize, int dsize, double scale, ushort* stab, ushort* dtab, float* vtab)
+template<typename Index>
+static int computeResizeAreaTab(int ssize, int dsize, double scale, Index* stab, Index* dtab, float* vtab)
 {
     int k = 0;
     for (int dx = 0; dx < dsize; dx++)
@@ -763,7 +764,7 @@ static inline int resizeAreaFast(int start, int end, const uchar *src_data, size
 }
 
 template<int cn>
-static inline int resizeArea(int start, int end, const uchar *src_data, size_t src_step, uchar *dst_data, size_t dst_step, int dst_width, int xtab_size, int xtab_part, const ushort* x_stab, const ushort* x_dtab, const float* x_vtab, const ushort* y_stab, const ushort* y_dtab, const float* y_vtab, const ushort* tabofs)
+static inline int resizeArea(int start, int end, const uchar *src_data, size_t src_step, uchar *dst_data, size_t dst_step, int dst_width, int xtab_size, int xtab_part, const ushort* x_stab, const ushort* x_dtab, const float* x_vtab, const int* y_stab, const int* y_dtab, const float* y_vtab, const int* tabofs)
 {
     const int n = dst_width * cn;
     std::vector<float> _buf(n, 0), _sum(n, 0);
@@ -1097,7 +1098,8 @@ static inline int resizeArea(int src_type, const uchar *src_data, size_t src_ste
         if (cn * sizeof(float) * src_width > std::numeric_limits<ushort>::max())
             return CV_HAL_ERROR_NOT_IMPLEMENTED;
 
-        std::vector<ushort> x_stab(src_width * 2), x_dtab(src_width * 2), y_stab(src_height * 2), y_dtab(src_height * 2);
+        std::vector<ushort> x_stab(src_width * 2), x_dtab(src_width * 2);
+        std::vector<int> y_stab(src_height * 2), y_dtab(src_height * 2);
         std::vector<float> x_vtab(src_width * 2), y_vtab(src_height * 2);
         int xtab_size = computeResizeAreaTab(src_width , dst_width , scale_x, x_stab.data(), x_dtab.data(), x_vtab.data());
         int ytab_size = computeResizeAreaTab(src_height, dst_height, scale_y, y_stab.data(), y_dtab.data(), y_vtab.data());
@@ -1173,7 +1175,7 @@ static inline int resizeArea(int src_type, const uchar *src_data, size_t src_ste
         }
         // reorder done
 
-        std::vector<ushort> tabofs;
+        std::vector<int> tabofs;
         for (int i = 0; i < ytab_size; i++)
         {
             if (i == 0 || y_dtab[i] != y_dtab[i - 1])
