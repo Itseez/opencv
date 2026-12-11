@@ -54,9 +54,11 @@ Mat triangleWeights(int length = LDR_SIZE);
 
 void mapLuminance(Mat src, Mat dst, Mat lum, Mat new_lum, float saturation);
 
-Mat RobertsonWeights(int length = LDR_SIZE);
+Mat RobertsonWeights(int length = LDR_SIZE, int channels = 3);
 
 Mat linearResponse(int channels, int length = LDR_SIZE);
+
+Mat validateExposureTimes(InputArray _times, size_t expectedCount, bool requirePositive = false);
 }
 
 #endif
