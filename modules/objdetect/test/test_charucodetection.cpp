@@ -1017,4 +1017,129 @@ TEST(Charuco, testSeveralBoardsWithCustomIds)
     EXPECT_NEAR(0., cvtest::norm(expected_corners.reshape(1, 1), c_corners2.reshape(1, 1), NORM_INF), 0.1);
 }
 
+TEST(Charuco, detectDiamondsPreservesState)
+{
+    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
+    const vector<int> boardIds = {10, 20, 30, 40};
+    aruco::CharucoBoard board(Size(3, 3), 100.f, 60.f, dict, boardIds);
+
+    Mat diamondImg;
+    board.generateImage(Size(400, 400), diamondImg, 50, 1);
+
+    aruco::DetectorParameters detectorParams;
+    detectorParams.useAruco3Detection = false;
+    detectorParams.minSideLengthCanonicalImg = 32;
+    detectorParams.minMarkerLengthRatioOriginalImg = 0.05f;
+
+    aruco::RefineParameters refineParams(15.f, 2.5f, true);
+
+    // 1. Normal detection must preserve board, detector parameters, and refine parameters.
+    {
+        const aruco::CharucoDetector detector(board, aruco::CharucoParameters(), detectorParams, refineParams);
+        vector<vector<Point2f>> diamondCorners;
+        vector<Vec4i> diamondIds;
+        detector.detectDiamonds(diamondImg, diamondCorners, diamondIds);
+        ASSERT_EQ(diamondIds.size(), 1ull);
+
+        vector<int> foundIds = {diamondIds[0][0], diamondIds[0][1], diamondIds[0][2], diamondIds[0][3]};
+        std::sort(foundIds.begin(), foundIds.end());
+        EXPECT_EQ(foundIds, boardIds);
+
+        EXPECT_EQ(detector.getBoard().getIds(), boardIds);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().minRepDistance, 15.f);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().errorCorrectionRate, 2.5f);
+        EXPECT_TRUE(detector.getRefineParameters().checkAllOrders);
+        EXPECT_EQ(detector.getDetectorParameters().minSideLengthCanonicalImg, 32);
+        EXPECT_FLOAT_EQ(detector.getDetectorParameters().minMarkerLengthRatioOriginalImg, 0.05f);
+    }
+
+    // 2. Exception during refineDetectedMarkers() (zero-perimeter marker -> minRepDistance == 0)
+    // must not leave board or refine parameters mutated.
+    {
+        const aruco::CharucoDetector detector(board, aruco::CharucoParameters(), detectorParams, refineParams);
+        vector<vector<Point2f>> markerCorners = {
+            {Point2f(10.f, 10.f), Point2f(10.f, 10.f), Point2f(10.f, 10.f), Point2f(10.f, 10.f)},
+            {Point2f(100.f, 10.f), Point2f(140.f, 10.f), Point2f(140.f, 50.f), Point2f(100.f, 50.f)},
+            {Point2f(10.f, 100.f), Point2f(50.f, 100.f), Point2f(50.f, 140.f), Point2f(10.f, 140.f)},
+            {Point2f(100.f, 100.f), Point2f(140.f, 100.f), Point2f(140.f, 140.f), Point2f(100.f, 140.f)}
+        };
+        vector<int> markerIds = {0, 1, 2, 3};
+        vector<vector<Point2f>> diamondCorners;
+        vector<Vec4i> diamondIds;
+
+        EXPECT_THROW(detector.detectDiamonds(diamondImg, diamondCorners, diamondIds, markerCorners, markerIds),
+                     cv::Exception);
+        EXPECT_EQ(detector.getBoard().getIds(), boardIds);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().minRepDistance, 15.f);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().errorCorrectionRate, 2.5f);
+        EXPECT_TRUE(detector.getRefineParameters().checkAllOrders);
+    }
+
+    // 3. Exception during detectBoardWithCheck() (4-channel image passes refineDetectedMarkers()
+    // but fails interpolateCornersCharucoLocalHom()) must not leave board mutated.
+    {
+        const aruco::CharucoDetector detector(board, aruco::CharucoParameters(), detectorParams, refineParams);
+        aruco::ArucoDetector arucoDetector(dict, detectorParams);
+        vector<vector<Point2f>> markerCorners;
+        vector<int> markerIds;
+        arucoDetector.detectMarkers(diamondImg, markerCorners, markerIds);
+        ASSERT_EQ(markerIds.size(), 4ull);
+
+        Mat diamondImgBGRA;
+        cvtColor(diamondImg, diamondImgBGRA, COLOR_GRAY2BGRA);
+        vector<vector<Point2f>> diamondCorners;
+        vector<Vec4i> diamondIds;
+
+        EXPECT_THROW(detector.detectDiamonds(diamondImgBGRA, diamondCorners, diamondIds, markerCorners, markerIds),
+                     cv::Exception);
+        EXPECT_EQ(detector.getBoard().getIds(), boardIds);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().minRepDistance, 15.f);
+        EXPECT_FLOAT_EQ(detector.getRefineParameters().errorCorrectionRate, 2.5f);
+        EXPECT_TRUE(detector.getRefineParameters().checkAllOrders);
+    }
+}
+
+TEST(Charuco, detectDiamondsConcurrentConstCalls)
+{
+    const aruco::Dictionary dict = aruco::getPredefinedDictionary(aruco::DICT_4X4_50);
+    const vector<int> boardIds = {10, 20, 30, 40};
+    aruco::CharucoBoard board(Size(3, 3), 100.f, 60.f, dict, boardIds);
+
+    Mat diamondImg;
+    board.generateImage(Size(400, 400), diamondImg, 50, 1);
+
+    aruco::DetectorParameters detectorParams;
+    detectorParams.useAruco3Detection = false;
+    detectorParams.minSideLengthCanonicalImg = 32;
+    detectorParams.minMarkerLengthRatioOriginalImg = 0.05f;
+    aruco::RefineParameters refineParams(15.f, 2.5f, true);
+    const aruco::CharucoDetector detector(board, aruco::CharucoParameters(), detectorParams, refineParams);
+
+    const int numTasks = 16;
+    vector<int> success(numTasks, 0);
+    parallel_for_(Range(0, numTasks), [&](const Range& range) {
+        for (int i = range.start; i < range.end; ++i) {
+            vector<vector<Point2f>> diamondCorners;
+            vector<Vec4i> diamondIds;
+            detector.detectDiamonds(diamondImg, diamondCorners, diamondIds);
+            if (diamondIds.size() == 1ull) {
+                vector<int> foundIds = {diamondIds[0][0], diamondIds[0][1], diamondIds[0][2], diamondIds[0][3]};
+                std::sort(foundIds.begin(), foundIds.end());
+                if (foundIds == boardIds)
+                    success[i] = 1;
+            }
+        }
+    });
+
+    for (int i = 0; i < numTasks; ++i) {
+        EXPECT_EQ(success[i], 1);
+    }
+    EXPECT_EQ(detector.getBoard().getIds(), boardIds);
+    EXPECT_FLOAT_EQ(detector.getRefineParameters().minRepDistance, 15.f);
+    EXPECT_FLOAT_EQ(detector.getRefineParameters().errorCorrectionRate, 2.5f);
+    EXPECT_TRUE(detector.getRefineParameters().checkAllOrders);
+    EXPECT_EQ(detector.getDetectorParameters().minSideLengthCanonicalImg, 32);
+    EXPECT_FLOAT_EQ(detector.getDetectorParameters().minMarkerLengthRatioOriginalImg, 0.05f);
+}
+
 }} // namespace
