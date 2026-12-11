@@ -2806,6 +2806,7 @@ void ONNXImporter::parseResize(LayerParams& layerParams, const opencv_onnx::Node
         CV_CheckEQ(scales.total(), (size_t)4, "HCHW layout is expected");
         layerParams.set("zoom_factor_y", scales.at<float>(2));
         layerParams.set("zoom_factor_x", scales.at<float>(3));
+        layerParams.set("zoom_factor_is_scale", true);
     }
     else if (node_proto.input_size() >= 4)  // opset-11 [x, roi, scales, sizes] or opset-13: input = [X, "", "", sizes]
     {
@@ -2878,6 +2879,7 @@ void ONNXImporter::parseUpsample(LayerParams& layerParams, const opencv_onnx::No
             CV_Assert(scales.total() == 4);
             layerParams.set("zoom_factor_y", scales.at<float>(2));
             layerParams.set("zoom_factor_x", scales.at<float>(3));
+            layerParams.set("zoom_factor_is_scale", true);
         }
     }
     replaceLayerParam(layerParams, "mode", "interpolation");
