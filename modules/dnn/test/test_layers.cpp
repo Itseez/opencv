@@ -1230,6 +1230,344 @@ TEST(Layer_LSTM_Test_Accuracy_, Reverse)
     EXPECT_NEAR(std::tanh(2e-5f), data[1], 1e-10);
 }
 
+// Run LSTM2 like the ONNX importer: W/R/B as inputs, all three outputs. Bidirectional weights carry
+// one block per direction (W is (dirs, 4H, I), R is (dirs, 4H, H), B is (dirs, 8H)).
+static void runLSTM2(const Mat& X, const Mat& W, const Mat& R, const Mat& B, int H,
+                     bool reverse, const std::vector<int>& lens, std::vector<Mat>& outputs,
+                     float clip = 0.f, bool inputForget = false, bool bidirectional = false)
+{
+    LayerParams lp;
+    lp.type = "LSTM2";
+    lp.name = "lstm2_test";
+    lp.set("hidden_size", H);
+    lp.set("is_onnx", true);
+    lp.set("reverse", reverse);
+    lp.set("bidirectional", bidirectional);
+    lp.set("produce_sequence_y", true);
+    lp.set("produce_output_yh", true);
+    lp.set("produce_cell_output", true);
+    lp.set("const_weights", false);
+    if (clip > 0.f)
+        lp.set("clip", clip);
+    if (inputForget)
+        lp.set("input_forget", 1);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+
+    std::vector<Mat> inputs = {X, W, R, B};
+    std::vector<MatShape> inShapes, outShapes, internalShapes;
+    std::vector<cv::dnn::MatType> inTypes, outTypes, internalTypes;
+    if (!lens.empty())
+    {
+        Mat lensMat(1, (int)lens.size(), CV_32S);
+        for (size_t i = 0; i < lens.size(); i++)
+            lensMat.at<int>(0, (int)i) = lens[i];
+        inputs.push_back(lensMat);
+    }
+    for (size_t i = 0; i < inputs.size(); i++)
+    {
+        inShapes.push_back(shape(inputs[i]));
+        inTypes.push_back(inputs[i].type());
+    }
+
+    layer->getMemoryShapes(inShapes, 3, outShapes, internalShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)3);
+    layer->getTypes(inTypes, 3, (int)internalShapes.size(), outTypes, internalTypes);
+
+    outputs.clear();
+    std::vector<Mat> internals;
+    for (size_t i = 0; i < outShapes.size(); i++)
+        outputs.push_back(Mat(outShapes[i], outTypes[i]));
+    for (size_t i = 0; i < internalShapes.size(); i++)
+        internals.push_back(Mat(internalShapes[i], internalTypes[i]));
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+}
+
+// Reference from the ONNX LSTM equations (W/R in [i, o, f, c] order, B in [Wbi, Wbo, Wbf, Wbc,
+// Rbi, Rbo, Rbf, Rbc]). `lens` mirrors sequence_lens; empty means full length for every sample.
+// Direction 0 runs forward, direction 1 backwards with its own weights when `numDirs` is 2.
+static void lstm2Reference(const Mat& X, const Mat& W, const Mat& R, const Mat& B, int H,
+                           bool reverse, const std::vector<int>& lens,
+                           Mat& Y, Mat& Yh, Mat& Yc, float clip = 0.f, bool inputForget = false,
+                           int numDirs = 1)
+{
+    const auto clamped = [clip](double v) {
+        return clip > 0.f ? std::max(-(double)clip, std::min(v, (double)clip)) : v;
+    };
+    const int T = X.size[0], N = X.size[1], I = X.size[2];
+    Y = Mat::zeros(shape(T, numDirs, N, H), CV_32F);
+    Yh = Mat::zeros(shape(numDirs, N, H), CV_32F);
+    Yc = Mat::zeros(shape(numDirs, N, H), CV_32F);
+    const float* xData = X.ptr<float>();
+    std::vector<double> ii(H), oo(H), ff(H), cc(H), h(H), c(H);
+    for (int d = 0; d < numDirs; d++)
+    {
+        const bool rev = reverse || d == 1;
+        const float* wData = W.ptr<float>() + d * 4 * H * I;
+        const float* rData = R.ptr<float>() + d * 4 * H * H;
+        const float* bData = B.ptr<float>() + d * 8 * H;
+        for (int s = 0; s < N; s++)
+        {
+            const int len = lens.empty() ? T : lens[s];
+            std::fill(h.begin(), h.end(), 0.);
+            std::fill(c.begin(), c.end(), 0.);
+            for (int k = 0; k < T; k++)
+            {
+                const int t = rev ? (T - 1 - k) : k;
+                if (t < len)
+                {
+                    const float* x = xData + (t * N + s) * I;
+                    for (int j = 0; j < H; j++)
+                    {
+                        double pi = bData[j] + bData[4 * H + j];
+                        double po = bData[H + j] + bData[4 * H + H + j];
+                        double pf = bData[2 * H + j] + bData[4 * H + 2 * H + j];
+                        double pc = bData[3 * H + j] + bData[4 * H + 3 * H + j];
+                        for (int i = 0; i < I; i++)
+                        {
+                            pi += x[i] * wData[j * I + i];
+                            po += x[i] * wData[(H + j) * I + i];
+                            pf += x[i] * wData[(2 * H + j) * I + i];
+                            pc += x[i] * wData[(3 * H + j) * I + i];
+                        }
+                        for (int m = 0; m < H; m++)
+                        {
+                            pi += h[m] * rData[j * H + m];
+                            po += h[m] * rData[(H + j) * H + m];
+                            pf += h[m] * rData[(2 * H + j) * H + m];
+                            pc += h[m] * rData[(3 * H + j) * H + m];
+                        }
+                        ii[j] = 1. / (1. + std::exp(-clamped(pi)));
+                        oo[j] = 1. / (1. + std::exp(-clamped(po)));
+                        ff[j] = 1. / (1. + std::exp(-clamped(pf)));
+                        cc[j] = std::tanh(clamped(pc));
+                    }
+                    for (int j = 0; j < H; j++)
+                    {
+                        if (inputForget)
+                            ff[j] = 1. - ii[j];   // coupled gates
+                        c[j] = ff[j] * c[j] + ii[j] * cc[j];
+                        h[j] = oo[j] * std::tanh(c[j]);
+                    }
+                }
+                // Past its length a sample contributes zeros to Y.
+                for (int j = 0; j < H; j++)
+                    Y.ptr<float>()[((t * numDirs + d) * N + s) * H + j] = (t < len) ? (float)h[j] : 0.f;
+            }
+            // The state this direction's scan finished on.
+            for (int j = 0; j < H; j++)
+            {
+                Yh.ptr<float>()[(d * N + s) * H + j] = (float)h[j];
+                Yc.ptr<float>()[(d * N + s) * H + j] = (float)c[j];
+            }
+        }
+    }
+}
+
+// ONNX sequence_lens: an entry stops at its own length; Y_h/Y_c are the states it finished with.
+TEST(Layer_LSTM2_Test_Accuracy_, SequenceLens)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    // full length, truncated and empty
+    const std::vector<int> lens = {4, 2, 0};
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, false, lens, outputs);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, false, lens, Y, Yh, Yc);
+    normAssert(outputs[0], Y, "LSTM2(sequence_lens) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(sequence_lens) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(sequence_lens) Y_c", 1e-4, 1e-4);
+}
+
+// direction=reverse scans backwards, so the states reported as Y_h/Y_c are left after x[0].
+TEST(Layer_LSTM2_Test_Accuracy_, ReverseFinalState)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, true, std::vector<int>(), outputs);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, true, std::vector<int>(), Y, Yh, Yc);
+    normAssert(outputs[0], Y, "LSTM2(reverse) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(reverse) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(reverse) Y_c", 1e-4, 1e-4);
+}
+
+// direction=reverse with sequence_lens: each sample starts at its own last valid timestep.
+TEST(Layer_LSTM2_Test_Accuracy_, ReverseSequenceLens)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    // full length, truncated and empty: hits the reverse start and the zero padding
+    const std::vector<int> lens = {4, 2, 0};
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, true, lens, outputs);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, true, lens, Y, Yh, Yc);
+    normAssert(outputs[0], Y, "LSTM2(reverse, sequence_lens) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(reverse, sequence_lens) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(reverse, sequence_lens) Y_c", 1e-4, 1e-4);
+}
+
+// Bidirectional runs both scans over the same input, each with its own weights, so Y_h/Y_c carry one
+// final state per direction - the forward scan ends at t=len-1, the reverse scan at t=0.
+TEST(Layer_LSTM2_Test_Accuracy_, BidirectionalSequenceLens)
+{
+    const int T = 4, N = 3, I = 4, H = 5, D = 2;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({D, 4 * H, I}, CV_32F);
+    Mat R({D, 4 * H, H}, CV_32F);
+    Mat B({D, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    // full length, truncated, and one sample with no steps at all
+    const std::vector<int> lens = {4, 2, 0};
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, false, lens, outputs, 0.f, false, true);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, false, lens, Y, Yh, Yc, 0.f, false, D);
+    normAssert(outputs[0], Y, "LSTM2(bidirectional, sequence_lens) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(bidirectional, sequence_lens) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(bidirectional, sequence_lens) Y_c", 1e-4, 1e-4);
+}
+
+// The ONNX `clip` attribute bounds the input of the activations to [-clip, clip].
+TEST(Layer_LSTM2_Test_Accuracy_, Clip)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    const float clip = 0.3f;   // binds for the weights below
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, false, std::vector<int>(), outputs, clip);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, false, std::vector<int>(), Y, Yh, Yc, clip);
+    normAssert(outputs[0], Y, "LSTM2(clip) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(clip) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(clip) Y_c", 1e-4, 1e-4);
+}
+
+// ONNX input_forget couples the gates: f_t = 1 - i_t.
+TEST(Layer_LSTM2_Test_Accuracy_, InputForget)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    std::vector<Mat> outputs;
+    runLSTM2(X, W, R, B, H, false, std::vector<int>(), outputs, 0.f, true);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, false, std::vector<int>(), Y, Yh, Yc, 0.f, true);
+    normAssert(outputs[0], Y, "LSTM2(input_forget) Y", 1e-4, 1e-4);
+    normAssert(outputs[1], Yh, "LSTM2(input_forget) Y_h", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(input_forget) Y_c", 1e-4, 1e-4);
+}
+
+// A node may declare Y_c and skip Y_h (empty output #1); slots are positional.
+TEST(Layer_LSTM2_Test_Accuracy_, CellOutputWithoutHiddenOutput)
+{
+    const int T = 4, N = 3, I = 4, H = 5;
+    Mat X({T, N, I}, CV_32F);
+    Mat W({1, 4 * H, I}, CV_32F);
+    Mat R({1, 4 * H, H}, CV_32F);
+    Mat B({1, 8 * H}, CV_32F);
+    randu(X, -1.f, 1.f);
+    randu(W, -1.f, 1.f);
+    randu(R, -1.f, 1.f);
+    randu(B, -1.f, 1.f);
+
+    // what parseLSTM() sets for outputs ['Y', '', 'Y_c']
+    LayerParams lp;
+    lp.type = "LSTM2";
+    lp.name = "lstm2_yc_without_yh";
+    lp.set("hidden_size", H);
+    lp.set("is_onnx", true);
+    lp.set("produce_sequence_y", true);
+    lp.set("produce_output_yh", false);
+    lp.set("produce_cell_output", true);
+    lp.set("const_weights", false);
+    Ptr<Layer> layer = LayerFactory::createLayerInstance(lp.type, lp);
+    ASSERT_TRUE(layer);
+    std::vector<Mat> inputs = {X, W, R, B};
+
+    std::vector<MatShape> inShapes, outShapes, internalShapes;
+    std::vector<cv::dnn::MatType> inTypes, outTypes, internalTypes;
+    for (size_t i = 0; i < inputs.size(); i++)
+    {
+        inShapes.push_back(shape(inputs[i]));
+        inTypes.push_back(inputs[i].type());
+    }
+
+    const int slots = 3;   // Y, Y_h (unused) and Y_c
+    layer->getMemoryShapes(inShapes, slots, outShapes, internalShapes);
+    ASSERT_EQ(outShapes.size(), (size_t)slots);
+    EXPECT_EQ(outShapes[0], shape(T, 1, N, H));
+    EXPECT_EQ(outShapes[1], shape(1, N, H));   // unused Y_h slot
+    EXPECT_EQ(outShapes[2], shape(1, N, H));   // Y_c
+    layer->getTypes(inTypes, slots, (int)internalShapes.size(), outTypes, internalTypes);
+
+    std::vector<Mat> outputs, internals;
+    for (int i = 0; i < slots; i++)
+        outputs.push_back(Mat(outShapes[i], outTypes[i]));
+    for (size_t i = 0; i < internalShapes.size(); i++)
+        internals.push_back(Mat(internalShapes[i], internalTypes[i]));
+    layer->finalize(inputs, outputs);
+    layer->forward(inputs, outputs, internals);
+
+    Mat Y, Yh, Yc;
+    lstm2Reference(X, W, R, B, H, false, std::vector<int>(), Y, Yh, Yc);
+    normAssert(outputs[0], Y, "LSTM2(Y_c without Y_h) Y", 1e-4, 1e-4);
+    normAssert(outputs[2], Yc, "LSTM2(Y_c without Y_h) Y_c", 1e-4, 1e-4);
+}
+
 
 class Layer_RNN_Test : public ::testing::Test
 {
