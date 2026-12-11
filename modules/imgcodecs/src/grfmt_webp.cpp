@@ -60,7 +60,9 @@ namespace cv
 // 64Mb limit to avoid memory DDOS
 static size_t param_maxFileSize = utils::getConfigurationParameterSizeT("OPENCV_IMGCODECS_WEBP_MAX_FILE_SIZE", 64*1024*1024);
 
-static const size_t WEBP_HEADER_SIZE = 32;
+// Minimum WebP size: RIFF header (12) + VP8L chunk header (8) + VP8L frame header (5).
+static const size_t WEBP_MIN_HEADER_SIZE = 25;
+static const size_t WEBP_MAX_HEADER_SIZE = 32;
 
 WebPDecoder::WebPDecoder()
 {
@@ -80,18 +82,18 @@ void WebPDecoder::UniquePtrDeleter::operator()(WebPAnimDecoder* decoder) const
 
 size_t WebPDecoder::signatureLength() const
 {
-    return WEBP_HEADER_SIZE;
+    return WEBP_MAX_HEADER_SIZE;
 }
 
 bool WebPDecoder::checkSignature(const String & signature) const
 {
     bool ret = false;
 
-    if(signature.size() >= WEBP_HEADER_SIZE)
+    if(signature.size() >= WEBP_MIN_HEADER_SIZE)
     {
         WebPBitstreamFeatures features;
         if(VP8_STATUS_OK == WebPGetFeatures((uint8_t *)signature.c_str(),
-                                            WEBP_HEADER_SIZE, &features))
+                                            std::min(signature.size(), WEBP_MAX_HEADER_SIZE), &features))
         {
             ret = true;
         }
@@ -112,7 +114,8 @@ bool WebPDecoder::readHeader()
         return true;
     }
 
-    uint8_t header[WEBP_HEADER_SIZE] = { 0 };
+    uint8_t header[WEBP_MAX_HEADER_SIZE] = { 0 };
+    size_t header_size = 0;
     if (m_buf.empty())
     {
         fs.open(m_filename.c_str(), std::ios::binary);
@@ -120,21 +123,23 @@ bool WebPDecoder::readHeader()
         fs_size = safeCastToSizeT(fs.tellg(), "File is too large");
         fs.seekg(0, std::ios::beg);
         CV_Assert(fs && "File stream error");
-        CV_CheckGE(fs_size, WEBP_HEADER_SIZE, "File is too small");
+        CV_CheckGE(fs_size, WEBP_MIN_HEADER_SIZE, "File is too small");
         CV_CheckLE(fs_size, param_maxFileSize, "File is too large. Increase OPENCV_IMGCODECS_WEBP_MAX_FILE_SIZE parameter if you want to process large files");
 
-        fs.read((char*)header, sizeof(header));
-        CV_Assert(fs && "Can't read WEBP_HEADER_SIZE bytes");
+        header_size = std::min(fs_size, sizeof(header));
+        fs.read((char*)header, header_size);
+        CV_Assert(fs && "Can't read WEBP_MAX_HEADER_SIZE bytes");
     }
     else
     {
-        CV_CheckGE(m_buf.total(), WEBP_HEADER_SIZE, "Buffer is too small");
-        memcpy(header, m_buf.ptr(), sizeof(header));
+        CV_CheckGE(m_buf.total(), WEBP_MIN_HEADER_SIZE, "Buffer is too small");
+        header_size = std::min(m_buf.total(), sizeof(header));
+        memcpy(header, m_buf.ptr(), header_size);
         data = m_buf;
     }
 
     WebPBitstreamFeatures features;
-    if (VP8_STATUS_OK < WebPGetFeatures(header, sizeof(header), &features)) return false;
+    if (VP8_STATUS_OK < WebPGetFeatures(header, header_size, &features)) return false;
 
     m_has_animation = features.has_animation == 1;
 
