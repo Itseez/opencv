@@ -154,4 +154,182 @@ INSTANTIATE_TEST_CASE_P(Accumulate,
         testing::Values(0, 1, 2, 3, 4),
         testing::Values(CV_32FC4, CV_8UC4)));
 
+// Size, (source depth, accumulator depth), channels, use mask, use ROI
+typedef tuple<Size, tuple<int, int>, int, bool, bool> AccParams;
+
+// Position of the ROI inside its parent matrix
+static const Point roiOffset(1, 2);
+
+// Random matrix. With useRoi it is a non-continuous view into a larger one.
+static Mat randomMat(Size size, int type, double low, double high, bool useRoi)
+{
+    const Size parentSize = useRoi ? Size(size.width + 3, size.height + 4) : size;
+
+    Mat parent(parentSize, type);
+    theRNG().fill(parent, RNG::UNIFORM, Scalar::all(low), Scalar::all(high));
+    return useRoi ? parent(Rect(roiOffset, size)) : parent;
+}
+
+static Mat randomSource(Size size, int type, bool useRoi)
+{
+    const int depth = CV_MAT_DEPTH(type);
+    const double low = depth == CV_8U || depth == CV_16U ? 0 : -10;
+    const double high = depth == CV_8U ? 256 : depth == CV_16U ? 65536 : 10;
+
+    return randomMat(size, type, low, high, useRoi);
+}
+
+class AccumulateBase : public testing::TestWithParam<AccParams>
+{
+protected:
+    void SetUp() CV_OVERRIDE
+    {
+        size = get<0>(GetParam());
+        srcType = CV_MAKETYPE(get<0>(get<1>(GetParam())), get<2>(GetParam()));
+        dstType = CV_MAKETYPE(get<1>(get<1>(GetParam())), get<2>(GetParam()));
+
+        useRoi = get<4>(GetParam());
+
+        dst = randomMat(size, dstType, -1000, 1000, useRoi);
+        dst.copyTo(dstBefore);
+
+        // keep the whole parent matrix, to detect writes outside of the ROI
+        Size wholeSize;
+        Point offset;
+        dst.locateROI(wholeSize, offset);
+        dstParent = dst;
+        dstParent.adjustROI(offset.y, wholeSize.height - offset.y - size.height,
+                            offset.x, wholeSize.width - offset.x - size.width);
+        dstParent.copyTo(dstParentBefore);
+
+        if (get<3>(GetParam()))
+            mask = randomMat(size, CV_8UC1, 0, 2, useRoi);
+    }
+
+    // Selected pixels must become keep * dstBefore + term, others must not change.
+    // term is a CV_64F matrix with the same size and channels as dst.
+    void check(double keep, const Mat& term) const
+    {
+        Mat before, after;
+        dstBefore.convertTo(before, CV_64F);
+        dst.convertTo(after, CV_64F);
+
+        const double eps = CV_MAT_DEPTH(dstType) == CV_32F ? 1e-6 : 1e-12;
+        const int cn = dst.channels();
+
+        for (int y = 0; y < size.height; ++y)
+        {
+            for (int x = 0; x < size.width; ++x)
+            {
+                const bool selected = mask.empty() || mask.at<uchar>(y, x) != 0;
+
+                for (int c = 0; c < cn; ++c)
+                {
+                    const double old = before.ptr<double>(y)[x * cn + c];
+                    const double t = term.ptr<double>(y)[x * cn + c];
+                    const double expected = selected ? keep * old + t : old;
+                    // rounding scales with the old value, even when keep is 0
+                    const double tolerance =
+                        selected ? eps * (std::abs(old) + std::abs(t)) : 0;
+
+                    ASSERT_NEAR(expected, after.ptr<double>(y)[x * cn + c], tolerance)
+                        << "y=" << y << ", x=" << x << ", channel=" << c;
+                }
+            }
+        }
+
+        if (useRoi)
+        {
+            // with the old ROI content restored, the parent must be unchanged
+            Mat outside = dstParent.clone();
+            dstBefore.copyTo(outside(Rect(roiOffset, size)));
+            ASSERT_EQ(0.0, cv::norm(outside, dstParentBefore, NORM_INF));
+        }
+    }
+
+    Size size;
+    int srcType, dstType;
+    bool useRoi;
+    Mat dst, dstBefore, dstParent, dstParentBefore, mask;
+};
+
+typedef AccumulateBase Video_Acc;
+typedef AccumulateBase Video_AccSquared;
+typedef AccumulateBase Video_AccProduct;
+typedef AccumulateBase Video_RunningAvg;
+
+TEST_P(Video_Acc, accuracy)
+{
+    const Mat src = randomSource(size, srcType, useRoi);
+
+    cv::accumulate(src, dst, mask);
+
+    Mat term;
+    src.convertTo(term, CV_64F);
+    check(1.0, term);
+}
+
+TEST_P(Video_AccSquared, accuracy)
+{
+    const Mat src = randomSource(size, srcType, useRoi);
+
+    cv::accumulateSquare(src, dst, mask);
+
+    Mat src64, term;
+    src.convertTo(src64, CV_64F);
+    cv::multiply(src64, src64, term);
+    check(1.0, term);
+}
+
+TEST_P(Video_AccProduct, accuracy)
+{
+    const Mat src1 = randomSource(size, srcType, useRoi);
+    const Mat src2 = randomSource(size, srcType, useRoi);
+
+    cv::accumulateProduct(src1, src2, dst, mask);
+
+    Mat src1_64, src2_64, term;
+    src1.convertTo(src1_64, CV_64F);
+    src2.convertTo(src2_64, CV_64F);
+    cv::multiply(src1_64, src2_64, term);
+    check(1.0, term);
+}
+
+TEST_P(Video_RunningAvg, accuracy)
+{
+    const Mat src = randomSource(size, srcType, useRoi);
+    // 0.3 is not exact in float, so a 64F accumulator must use the double weight
+    const double alphas[] = { 0.0, 0.3, 1.0 };
+
+    for (double alpha : alphas)
+    {
+        SCOPED_TRACE(cv::format("alpha=%g", alpha));
+        dstBefore.copyTo(dst);
+
+        cv::accumulateWeighted(src, dst, alpha, mask);
+
+        Mat term;
+        src.convertTo(term, CV_64F, alpha);
+        check(1.0 - alpha, term);
+    }
+}
+
+static const auto accumulateParams = testing::Combine(
+    testing::Values(Size(1, 1), Size(3, 5), Size(17, 7), Size(128, 16), Size(641, 37)),
+    testing::Values(make_tuple(CV_8U, CV_32F),
+                    make_tuple(CV_8U, CV_64F),
+                    make_tuple(CV_16U, CV_32F),
+                    make_tuple(CV_16U, CV_64F),
+                    make_tuple(CV_32F, CV_32F),
+                    make_tuple(CV_32F, CV_64F),
+                    make_tuple(CV_64F, CV_64F)),
+    testing::Values(1, 3, 4),
+    testing::Bool(),
+    testing::Bool());
+
+INSTANTIATE_TEST_CASE_P(Accumulate, Video_Acc, accumulateParams);
+INSTANTIATE_TEST_CASE_P(Accumulate, Video_AccSquared, accumulateParams);
+INSTANTIATE_TEST_CASE_P(Accumulate, Video_AccProduct, accumulateParams);
+INSTANTIATE_TEST_CASE_P(Accumulate, Video_RunningAvg, accumulateParams);
+
 }} // namespace
