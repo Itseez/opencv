@@ -401,4 +401,209 @@ TEST(PointCloud, SavePlyAttributeCountMismatch)
     std::remove(path.c_str());
 }
 
+TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
+{
+    auto writeObj = [](const char* name, const char* content)
+    {
+        std::string path = tempfile(name);
+        std::ofstream file(path, std::ios::binary);
+        file << content;
+        return path;
+    };
+
+    // Missing vt (f v//vn)
+    {
+        std::string path = writeObj("mesh_missing_vt.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 1//2 2//1 3//3\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        cv::Mat texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}}));
+        EXPECT_EQ(normals, (std::vector<cv::Point3f>{{0, 1, 0}, {0, 0, 1}, {1, 0, 0}}));
+        EXPECT_TRUE(texCoords.empty());
+        EXPECT_TRUE(colors.empty());
+        std::remove(path.c_str());
+    }
+
+    // Missing vn (f v/vt)
+    {
+        std::string path = writeObj("mesh_missing_vn.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\n"
+            "f 1/2 2/1 3/3\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}}));
+        EXPECT_EQ(texCoords, (std::vector<cv::Point2f>{{1, 0}, {0, 0}, {0, 1}}));
+        EXPECT_TRUE(normals.empty());
+        std::remove(path.c_str());
+    }
+
+    // Mixed faces omitting vt on some corners: normals load, texCoords stay empty
+    {
+        std::string path = writeObj("mesh_mixed_vt.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+            "vt 0.1 0.2\nvt 0.3 0.4\nvt 0.5 0.6\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 2//1 4//2 3//3\n"
+            "f 1/2/1 2/1/2 3/3/3\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        cv::Mat texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{
+            {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+            {0, 0, 0}, {1, 0, 0}, {0, 1, 0}
+        }));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}, {3, 4, 5}}));
+        EXPECT_EQ(normals, (std::vector<cv::Point3f>{
+            {0, 0, 1}, {0, 1, 0}, {1, 0, 0},
+            {0, 0, 1}, {0, 1, 0}, {1, 0, 0}
+        }));
+        EXPECT_TRUE(texCoords.empty());
+        std::remove(path.c_str());
+    }
+
+    // Mixed faces omitting vn on some corners: texCoords load, normals stay empty (both loadMesh and loadPointCloud)
+    {
+        std::string path = writeObj("mesh_mixed_vn.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+            "vt 0.1 0.2\nvt 0.3 0.4\nvt 0.5 0.6\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 1/2/1 2/1 3/3/3\n"
+            "f 2/1/2 4/2/3 3/3/1\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{
+            {0, 0, 0}, {1, 0, 0}, {0, 1, 0},
+            {1, 0, 0}, {1, 1, 0}, {0, 1, 0}
+        }));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}, {3, 4, 5}}));
+        EXPECT_EQ(texCoords, (std::vector<cv::Point2f>{
+            {0.3f, 0.4f}, {0.1f, 0.2f}, {0.5f, 0.6f},
+            {0.1f, 0.2f}, {0.3f, 0.4f}, {0.5f, 0.6f}
+        }));
+        EXPECT_TRUE(normals.empty());
+
+        std::vector<cv::Point3f> pcPoints, pcNormals, pcRgb;
+        EXPECT_NO_THROW(cv::loadPointCloud(path, pcPoints, pcNormals, pcRgb));
+        EXPECT_EQ(pcPoints.size(), size_t(4));
+        EXPECT_EQ(pcNormals, (std::vector<cv::Point3f>{{0, 0, 1}, {0, 1, 0}, {1, 0, 0}}));
+        std::remove(path.c_str());
+    }
+
+    // Full attributes with distinct indices (regression guard)
+    {
+        std::string path = writeObj("mesh_full_attrs.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 1/2/3 2/3/1 3/1/2\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}}));
+        EXPECT_EQ(normals, (std::vector<cv::Point3f>{{1, 0, 0}, {0, 0, 1}, {0, 1, 0}}));
+        EXPECT_EQ(texCoords, (std::vector<cv::Point2f>{{1, 0}, {0, 1}, {0, 0}}));
+        std::remove(path.c_str());
+    }
+
+    // Incomplete per-vertex colors with duplicated mesh vertices leave colors empty safely
+    {
+        std::string path = writeObj("mesh_partial_rgb.obj",
+            "v 0 0 0 1 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 1/2/3 2/3/1 3/1/2\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices.size(), size_t(3));
+        EXPECT_EQ(normals.size(), size_t(3));
+        EXPECT_EQ(texCoords.size(), size_t(3));
+        EXPECT_TRUE(colors.empty());
+        std::remove(path.c_str());
+    }
+
+    // Unused vt definitions when all faces omit vt: valid geometry/normals, empty texCoords (nTexCoords == 0)
+    {
+        std::string path = writeObj("mesh_unused_vt.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+            "vt 0.25 0.75\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
+            "f 1//2 2//1 3//3\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}}));
+        EXPECT_EQ(normals, (std::vector<cv::Point3f>{{0, 1, 0}, {0, 0, 1}, {1, 0, 0}}));
+        EXPECT_TRUE(texCoords.empty());
+        std::remove(path.c_str());
+    }
+
+    // Mixed attributes with duplicateVertices == false (v == vn on all faces, vt omitted on one face)
+    {
+        std::string path = writeObj("mesh_mixed_no_dup.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\n"
+            "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\nvn 0 0 -1\n"
+            "f 1/1/1 2/2/2 3/3/3\n"
+            "f 2//2 4//4 3//3\n");
+
+        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point2f> texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_EQ(vertices, (std::vector<cv::Point3f>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}));
+        EXPECT_EQ(indices, (std::vector<std::vector<int32_t>>{{0, 1, 2}, {1, 3, 2}}));
+        EXPECT_EQ(normals, (std::vector<cv::Point3f>{{0, 0, 1}, {0, 1, 0}, {1, 0, 0}, {0, 0, -1}}));
+        EXPECT_TRUE(texCoords.empty());
+        std::remove(path.c_str());
+    }
+
+    // Invalid face indices (explicit 0 after vt, missing vt definitions, out-of-range v without duplication, out-of-range vt, out-of-range vn)
+    const char* invalidCases[] = {
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/0/1 2/1/1 3/1/1\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1/2/1 2/1/1 3/1/1\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 99 1 2\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/99/1 2/1/1 3/1/1\n",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/1/99 2/1/1 3/1/1\n"
+    };
+    for (size_t k = 0; k < sizeof(invalidCases) / sizeof(invalidCases[0]); k++)
+    {
+        std::string fname = "mesh_invalid_" + std::to_string(k) + ".obj";
+        std::string path = writeObj(fname.c_str(), invalidCases[k]);
+        std::vector<cv::Point3f> vertices, normals, colors;
+        cv::Mat texCoords;
+        std::vector<std::vector<int32_t>> indices;
+        EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
+        EXPECT_TRUE(vertices.empty());
+        EXPECT_TRUE(indices.empty());
+        EXPECT_TRUE(normals.empty());
+        EXPECT_TRUE(texCoords.empty());
+        std::remove(path.c_str());
+    }
+}
+
 }} /* namespace opencv_test */
