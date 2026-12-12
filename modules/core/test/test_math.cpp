@@ -565,8 +565,9 @@ void Core_CrossProductTest::prepare_to_validation( int )
 {
     cv::Vec<double, 3>  a, b, c;
 
-    test_mat[INPUT][0].reshape(1, 1).copyTo(a);
-    test_mat[INPUT][1].reshape(1, 1).copyTo(b);
+    // A column vector in an ROI can have a non-contiguous row stride.
+    test_mat[INPUT][0].clone().reshape(1, 1).copyTo(a);
+    test_mat[INPUT][1].clone().reshape(1, 1).copyTo(b);
 
     c.val[2] = a.val[0]*b.val[1] - a.val[1]*b.val[0];
     c.val[1] = -a.val[0]*b.val[2] + a.val[2]*b.val[0];

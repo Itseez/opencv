@@ -15,6 +15,67 @@
 
 namespace opencv_test { namespace {
 
+TEST(Core_ArrayTest, roi_26244)
+{
+    struct Probe : cvtest::ArrayTest
+    {
+        Probe()
+        {
+            test_mat[INPUT].resize(1);
+            min_log_array_size = max_log_array_size = 3;
+        }
+
+        const Mat& prepare(int idx)
+        {
+            prepare_test_case(idx);
+            return test_mat[INPUT][0];
+        }
+    };
+
+    cvtest::DefaultRngAuto restoreRng;
+    cv::setRNGSeed(42);
+    Probe probe;
+    bool sawStridedROI = false, sawPlainAfterROI = false;
+    bool sawLeft = false, sawRight = false, sawTop = false, sawBottom = false;
+    for (int i = 0; i < 128; ++i)
+    {
+        const Mat& m = probe.prepare(i);
+        ASSERT_EQ(Size(8, 8), m.size());
+        if (!m.isSubmatrix())
+        {
+            if (sawStridedROI)
+                sawPlainAfterROI = true;
+            continue;
+        }
+        Size whole;
+        Point offset;
+        m.locateROI(whole, offset);
+        // Count an edge only when the ROI can move along that axis.
+        if (whole.width > m.cols)
+        {
+            sawLeft |= offset.x == 0;
+            sawRight |= offset.x + m.cols == whole.width;
+        }
+        if (whole.height > m.rows)
+        {
+            sawTop |= offset.y == 0;
+            sawBottom |= offset.y + m.rows == whole.height;
+        }
+        if (whole.width > m.cols && offset != Point())
+        {
+            EXPECT_FALSE(m.isContinuous());
+            EXPECT_NE(m.datastart, m.data);
+            sawStridedROI = true;
+        }
+    }
+    EXPECT_TRUE(sawStridedROI);
+    EXPECT_TRUE(sawPlainAfterROI);
+    EXPECT_TRUE(sawLeft);
+    EXPECT_TRUE(sawRight);
+    EXPECT_TRUE(sawTop);
+    EXPECT_TRUE(sawBottom);
+}
+
 TEST(Core_OutputArrayCreate, _1997)
 {
     struct local {
