@@ -334,6 +334,16 @@ double cv::computeECC(InputArray templateImage, InputArray inputImage, InputArra
 }
 
 
+// Zero a `ring` px border of `mask`, unless fewer than `minInterior` px would remain.
+static void excludeBlurRing(Mat& mask, int ring, int minInterior) {
+    if (ring <= 0 || mask.rows - 2 * ring < minInterior || mask.cols - 2 * ring < minInterior)
+        return;
+    mask.rowRange(0, ring).setTo(0);
+    mask.rowRange(mask.rows - ring, mask.rows).setTo(0);
+    mask.colRange(0, ring).setTo(0);
+    mask.colRange(mask.cols - ring, mask.cols).setTo(0);
+}
+
 double cv::findTransformECCWithMask( InputArray templateImage,
                                  InputArray inputImage,
                                  InputArray templateMask,
@@ -471,6 +481,10 @@ double cv::findTransformECCWithMask( InputArray templateImage,
         templtMask.convertTo(templtMask, CV_8U);
     }
 
+    // the pre-filter fabricates a gaussFiltSize/2 px border ring; keep it out of the fit
+    const int blurRing = gaussFiltSize / 2;
+    excludeBlurRing(templtMask, blurRing, gaussFiltSize);
+
     //to use it for mask warping
     Mat preMask;
     if(inputMask.empty())
@@ -498,6 +512,8 @@ double cv::findTransformECCWithMask( InputArray templateImage,
             gradientY.setTo(0, zeroMask);
         }
     }
+
+    excludeBlurRing(preMask, blurRing, gaussFiltSize);
 
     // matrices needed for solving linear equation system for maximizing ECC
     Mat jacobian = Mat(hs, ws * numberOfParameters, type);
@@ -531,7 +547,7 @@ double cv::findTransformECCWithMask( InputArray templateImage,
             warpPerspective(preMask, imageMask, map, imageMask.size(), maskFlags);
         }
 
-        if (!templateMask.empty())
+        if (!templateMask.empty() || blurRing > 0)
         {
             cv::bitwise_and(imageMask, templtMask, imageMask);
 
