@@ -778,18 +778,21 @@ TEST(Imgproc_PointPolygonTest, large_integer_coordinates)
     EXPECT_EQ(1.0, cv::pointPolygonTest(fullRangeReversed, Point2f(0, 0), false));
     EXPECT_EQ(0.0, cv::pointPolygonTest(fullRangeReversed, Point2f((float)lo, 0), false));
 
-    // Polygons near the signed coordinate limits; the origin is outside.
-    vector<Point> nearMin = {
-        Point(lo, lo), Point(lo + 1000, lo),
-        Point(lo + 1000, lo + 1000), Point(lo, lo + 1000)
+    // Large cross-product comparison; test both polygon windings.
+    vector<Point> largeTriangle = {
+        Point(0, lo),
+        Point(hi, hi),
+        Point(lo, hi)
     };
-    EXPECT_EQ(-1.0, cv::pointPolygonTest(nearMin, Point2f(0, 0), false));
 
-    vector<Point> nearMax = {
-        Point(hi - 1000, hi - 1000), Point(hi, hi - 1000),
-        Point(hi, hi), Point(hi - 1000, hi)
-    };
-    EXPECT_EQ(-1.0, cv::pointPolygonTest(nearMax, Point2f(0, 0), false));
+    EXPECT_EQ(-1.0, cv::pointPolygonTest(
+        largeTriangle, Point2f((float)lo, 0), false));
+
+    vector<Point> largeTriangleReversed(
+        largeTriangle.rbegin(), largeTriangle.rend());
+
+    EXPECT_EQ(-1.0, cv::pointPolygonTest(
+        largeTriangleReversed, Point2f((float)lo, 0), false));
 
     // Full-range near-collinear edge: exact determinant is 1.
     vector<Point> nearCollinear = {
