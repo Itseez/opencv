@@ -377,6 +377,32 @@ TEST_P(Test_ONNX_layers, DeformConv_mask_no_bias)
     testONNXModels("deform_conv_mask_no_bias", npy, 0, 0, false, false, 4);
 }
 
+TEST_P(Test_ONNX_layers, STFT_complex_onesided0)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("stft_complex_onesided0", npy, 0, 0, false, false, 2);
+}
+
+TEST_P(Test_ONNX_layers, STFT_double_odd_window)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    testONNXModels("stft_double_odd_window", npy, 0, 0, false, false, 3);
+}
+
+// ONNX doesn't allow onesided=1 (the default) for a complex signal
+TEST_P(Test_ONNX_layers, STFT_complex_onesided_invalid)
+{
+    if (backend != DNN_BACKEND_OPENCV || target != DNN_TARGET_CPU)
+        throw SkipTestException("Only CPU is supported");
+    EXPECT_ANY_THROW({
+        Net net = readNetFromONNX(_tf("models/stft_complex_onesided_invalid.onnx"));
+        net.setInput(Mat(std::vector<int>{1, 16, 2}, CV_32F, Scalar(1)));
+        net.forward();
+    });
+}
+
 // Opset 20 removed DFT's axis attribute; with no axis input, the axis defaults to -2.
 TEST_P(Test_ONNX_layers, DFT_opset20_default_axis)
 {
