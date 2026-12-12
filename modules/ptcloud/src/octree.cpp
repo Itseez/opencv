@@ -399,6 +399,11 @@ bool Octree::deletePoint(const Point3f& point)
                 parentPtr = nullptr;
             }
         }
+
+        if (p->rootNode->empty())
+        {
+            p->rootNode.release();
+        }
     }
     return true;
 }
@@ -590,6 +595,11 @@ void OctreeNode::KNNSearchRecurse(const Point3f& query, const int K,
             float dist = SquaredDistance(query, center);
             priorityQue.emplace_back(dist, int(i));
         }
+    }
+
+    if (priorityQue.empty())
+    {
+        return;
     }
 
     std::sort(priorityQue.rbegin(), priorityQue.rend(),

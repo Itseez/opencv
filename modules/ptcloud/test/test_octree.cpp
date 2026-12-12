@@ -77,6 +77,47 @@ TEST_F(OctreeTest, BasicFunctionTest)
     EXPECT_TRUE(treeTest->empty());
 }
 
+TEST_F(OctreeTest, DeleteToEmptyAndEmptySearchTest)
+{
+    const std::vector<Point3f> pts = {{0.1f, 0.2f, 0.3f}, {1.5f, 1.5f, 1.5f}};
+    Ptr<Octree> tree = Octree::createWithResolution(0.25, pts);
+    EXPECT_FALSE(tree->empty());
+
+    // Ordinary partial deletion preserves remaining points
+    EXPECT_TRUE(tree->deletePoint(pts[0]));
+    EXPECT_FALSE(tree->empty());
+    EXPECT_FALSE(tree->deletePoint(pts[0]));
+
+    std::vector<Point3f> knnPts, radPts;
+    std::vector<float> knnDists, radDists;
+    EXPECT_NO_THROW(tree->KNNSearch(pts[1], 1, knnPts, knnDists));
+    ASSERT_EQ(1u, knnPts.size());
+    EXPECT_EQ(pts[1], knnPts[0]);
+    EXPECT_EQ(1, tree->radiusNNSearch(pts[1], 1.0f, radPts, radDists));
+    ASSERT_EQ(1u, radPts.size());
+    EXPECT_EQ(pts[1], radPts[0]);
+
+    // Delete final point -> empty() becomes true and empty-tree searches return 0 safely
+    EXPECT_TRUE(tree->deletePoint(pts[1]));
+    EXPECT_TRUE(tree->empty());
+    EXPECT_NO_THROW(tree->KNNSearch(pts[1], 1, knnPts, knnDists));
+    EXPECT_TRUE(knnPts.empty());
+    EXPECT_TRUE(knnDists.empty());
+    EXPECT_EQ(0, tree->radiusNNSearch(pts[1], 1.0f, radPts, radDists));
+    EXPECT_TRUE(radPts.empty());
+    EXPECT_TRUE(radDists.empty());
+
+    // Single-point tree: insert one point into emptied tree, delete final point, search again
+    EXPECT_TRUE(tree->insertPoint(pts[0]));
+    EXPECT_FALSE(tree->empty());
+    EXPECT_TRUE(tree->deletePoint(pts[0]));
+    EXPECT_TRUE(tree->empty());
+    EXPECT_NO_THROW(tree->KNNSearch(pts[0], 1, knnPts, knnDists));
+    EXPECT_TRUE(knnPts.empty());
+    EXPECT_EQ(0, tree->radiusNNSearch(pts[0], 1.0f, radPts, radDists));
+    EXPECT_TRUE(radPts.empty());
+}
+
 TEST_F(OctreeTest, RadiusSearchTest)
 {
     float radius = 2.0f;
