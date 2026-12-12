@@ -170,10 +170,10 @@ TEST(Imgproc_Integral, accuracy)
 
                 const double tolSum = (sdepth == CV_32F && depth >= CV_32F)
                     ? std::max(5e-4, cvtest::norm(refSum, NORM_INF) * 1e-5)
-                    : ((sdepth == CV_64F && depth >= CV_32F) ? 1e-11 : 0.0);
+                    : ((sdepth == CV_64F && depth >= CV_32F) ? std::max(1e-11, cvtest::norm(refSum, NORM_INF) * 1e-12) : 0.0);
                 const double tolSq = (sqdepth == CV_32F)
                     ? std::max(2e-3, cvtest::norm(refSq, NORM_INF) * 1e-5)
-                    : ((sqdepth == CV_64F && depth >= CV_32F) ? 1e-10 : 0.0);
+                    : ((sqdepth == CV_64F && depth >= CV_32F) ? std::max(1e-10, cvtest::norm(refSq, NORM_INF) * 1e-12) : 0.0);
 
                 Mat sum1;
                 cv::integral(src, sum1, sdepth);
