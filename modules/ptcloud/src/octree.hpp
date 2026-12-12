@@ -78,7 +78,7 @@ public:
     std::array<Ptr<OctreeNode>, 8> children;
 
     //! Point to the parent node of the current node. The root node has no parent node and the value is NULL.
-    OctreeNode* parent;
+    OctreeNode* parent = nullptr;
 
     //! The depth of the current node. The depth of the root node is 0, and the leaf node is equal to the depth of Octree.
     int depth;
