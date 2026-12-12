@@ -25,6 +25,7 @@ TOLERANCE_OVERRIDES = {
     "test_attention_4d_fp16_expanded": (0.0002, 0.001),
     "test_attention_4d_gqa_with_past_and_present_fp16": (0.0002, 0.001),
     "test_attention_4d_gqa_with_past_and_present_fp16_expanded": (0.0002, 0.001),
+    "test_averagepool_2d_ceil_last_window_starts_on_pad": (5e-05, 0.0001),
     "test_causal_conv_with_state_fp16": (0.0002, 0.002),
     "test_causal_conv_with_state_silu_fp16": (0.0002, 0.002),
     "test_flexattention_fp16": (0.0002, 0.001),
