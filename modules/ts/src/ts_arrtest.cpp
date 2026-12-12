@@ -157,10 +157,10 @@ int ArrayTest::prepare_test_case( int test_case_idx )
                 {
                     Rect roi(Point(), size);
                     if( whole_size.width > size.width )
-                        roi.x = randInt(rng) % (whole_size.width - size.width);
+                        roi.x = randInt(rng) % (whole_size.width - size.width + 1);
 
                     if( whole_size.height > size.height )
-                        roi.y = randInt(rng) % (whole_size.height - size.height);
+                        roi.y = randInt(rng) % (whole_size.height - size.height + 1);
                     // Non-isolated filters can read pixels outside the ROI.
                     Mat whole(whole_size, types[i][j], Scalar::all(0));
                     mat = whole(roi);

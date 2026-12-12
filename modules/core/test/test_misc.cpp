@@ -36,7 +36,8 @@ TEST(Core_ArrayTest, roi_26244)
     cv::setRNGSeed(42);
     Probe probe;
     bool sawStridedROI = false, sawPlainAfterROI = false;
-    for (int i = 0; i < 32; ++i)
+    bool sawLeft = false, sawRight = false, sawTop = false, sawBottom = false;
+    for (int i = 0; i < 128; ++i)
     {
         const Mat& m = probe.prepare(i);
         ASSERT_EQ(Size(8, 8), m.size());
@@ -49,6 +50,17 @@ TEST(Core_ArrayTest, roi_26244)
         Size whole;
         Point offset;
         m.locateROI(whole, offset);
+        // Count an edge only when the ROI can move along that axis.
+        if (whole.width > m.cols)
+        {
+            sawLeft |= offset.x == 0;
+            sawRight |= offset.x + m.cols == whole.width;
+        }
+        if (whole.height > m.rows)
+        {
+            sawTop |= offset.y == 0;
+            sawBottom |= offset.y + m.rows == whole.height;
+        }
         if (whole.width > m.cols && offset != Point())
         {
             EXPECT_FALSE(m.isContinuous());
@@ -58,6 +70,10 @@ TEST(Core_ArrayTest, roi_26244)
     }
     EXPECT_TRUE(sawStridedROI);
     EXPECT_TRUE(sawPlainAfterROI);
+    EXPECT_TRUE(sawLeft);
+    EXPECT_TRUE(sawRight);
+    EXPECT_TRUE(sawTop);
+    EXPECT_TRUE(sawBottom);
 }
 
 TEST(Core_OutputArrayCreate, _1997)
