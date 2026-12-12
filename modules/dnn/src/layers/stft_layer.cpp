@@ -184,6 +184,8 @@ public:
         Params p = getParams(signal.shape(), window.empty() ? MatShape() : window.shape(), frameStep, frameLength);
         MatShape outShape({p.batch, p.nframes, p.nbins, 2});
         int type = signal.type();
+        // getTypes() is not called when the output shape is dynamic, so check the type here too
+        CV_CheckType(type, type == CV_32F || type == CV_64F, "STFT: only float and double signals are supported");
         if (!window.empty())
             CV_CheckTypeEQ(window.type(), type, "STFT: window must have the same type as the signal");
 
