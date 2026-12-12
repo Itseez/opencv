@@ -747,6 +747,71 @@ TEST(Imgproc_PointPolygonTest, regression_10222)
     EXPECT_GT(result, 0) << "Desired result: point is inside polygon - actual result: point is not inside polygon";
 }
 
+TEST(Imgproc_PointPolygonTest, large_integer_coordinates)
+{
+    const int lo = -2147483647 - 1;
+    const int hi = 2147483647;
+
+    // Original reproducer: the origin is strictly inside.
+    vector<Point> square = {
+        Point(-1073741824, -1073741824),
+        Point( 1073741824, -1073741824),
+        Point( 1073741824,  1073741824),
+        Point(-1073741824,  1073741824)
+    };
+
+    EXPECT_EQ(1.0, cv::pointPolygonTest(square, Point2f(0, 0), false));
+
+    vector<Point> reversed(square.rbegin(), square.rend());
+    EXPECT_EQ(1.0, cv::pointPolygonTest(reversed, Point2f(0, 0), false));
+
+    // Full signed 32-bit coordinate range.
+    vector<Point> fullRange = {
+        Point(lo, lo), Point(hi, lo),
+        Point(hi, hi), Point(lo, hi)
+    };
+
+    EXPECT_EQ(1.0, cv::pointPolygonTest(fullRange, Point2f(0, 0), false));
+    EXPECT_EQ(0.0, cv::pointPolygonTest(fullRange, Point2f((float)lo, 0), false));
+
+    vector<Point> fullRangeReversed(fullRange.rbegin(), fullRange.rend());
+    EXPECT_EQ(1.0, cv::pointPolygonTest(fullRangeReversed, Point2f(0, 0), false));
+    EXPECT_EQ(0.0, cv::pointPolygonTest(fullRangeReversed, Point2f((float)lo, 0), false));
+
+    // Large cross-product comparison; test both polygon windings.
+    vector<Point> largeTriangle = {
+        Point(0, lo),
+        Point(hi, hi),
+        Point(lo, hi)
+    };
+
+    EXPECT_EQ(-1.0, cv::pointPolygonTest(
+        largeTriangle, Point2f((float)lo, 0), false));
+
+    vector<Point> largeTriangleReversed(
+        largeTriangle.rbegin(), largeTriangle.rend());
+
+    EXPECT_EQ(-1.0, cv::pointPolygonTest(
+        largeTriangleReversed, Point2f((float)lo, 0), false));
+
+    // Full-range near-collinear edge: exact determinant is 1.
+    vector<Point> nearCollinear = {
+        Point(-2147483647 - 1, -2147483647),
+        Point(2147483647, 2147483646),
+        Point(0, 1)
+    };
+    EXPECT_EQ(1.0, cv::pointPolygonTest(nearCollinear, Point2f(0, 0), false));
+
+    // Ordinary coordinates: inside, outside, and boundary.
+    vector<Point> ordinary = {
+        Point(0, 0), Point(10, 0),
+        Point(10, 10), Point(0, 10)
+    };
+    EXPECT_EQ(1.0, cv::pointPolygonTest(ordinary, Point2f(5, 5), false));
+    EXPECT_EQ(-1.0, cv::pointPolygonTest(ordinary, Point2f(20, 5), false));
+    EXPECT_EQ(0.0, cv::pointPolygonTest(ordinary, Point2f(0, 5), false));
+}
+
 TEST(Imgproc_minEnclosingTriangle, regression_17585)
 {
     const int N = 3;
