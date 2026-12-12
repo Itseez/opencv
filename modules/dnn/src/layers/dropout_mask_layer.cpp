@@ -73,12 +73,14 @@ public:
         const Mat& x = inputs[0];
         Mat* mask = outputs.size() > 1 ? &outputs[1] : nullptr;
 
-        float ratio = 0.5f;
+        // ONNX allows a float16, float, double or bfloat16 ratio. Keep it in double: a valid double ratio
+        // just below 1, such as 1 - 2^-30, would round to 1 in float.
+        double ratio = 0.5;
         if (inputs.size() > 1 && !inputs[1].empty())
         {
             Mat r;
-            inputs[1].convertTo(r, CV_32F);
-            ratio = r.ptr<float>()[0];
+            inputs[1].convertTo(r, CV_64F);
+            ratio = r.ptr<double>()[0];
         }
         bool training = false;
         if (inputs.size() > 2 && !inputs[2].empty())
@@ -87,7 +89,7 @@ public:
             training = inputs[2].ptr<uchar>()[0] != 0;
         }
 
-        if (!training || ratio == 0.f)
+        if (!training || ratio == 0.0)
         {
             if (outputs[0].data != x.data)
                 x.copyTo(outputs[0]);
@@ -96,8 +98,8 @@ public:
             return;
         }
 
-        CV_CheckGE(ratio, 0.f, "Dropout: ratio must be in [0, 1)");
-        CV_CheckLT(ratio, 1.f, "Dropout: ratio must be in [0, 1)");
+        CV_CheckGE(ratio, 0.0, "Dropout: ratio must be in [0, 1)");
+        CV_CheckLT(ratio, 1.0, "Dropout: ratio must be in [0, 1)");
         CV_Assert(x.isContinuous() && outputs[0].isContinuous());
 
         RNG_MT19937 rng(hasSeed ? seed : (unsigned)theRNG());
@@ -112,9 +114,9 @@ public:
 
 private:
     template<typename T>
-    static void dropout(const Mat& x, Mat& y, Mat* mask, float ratio, RNG_MT19937& rng)
+    static void dropout(const Mat& x, Mat& y, Mat* mask, double ratio, RNG_MT19937& rng)
     {
-        const T scale = T(1) / (T(1) - T(ratio));
+        const double scale = 1.0 / (1.0 - ratio);
         const T* src = x.ptr<T>();
         T* dst = y.ptr<T>();
         uchar* m = mask ? mask->ptr<uchar>() : nullptr;
@@ -122,8 +124,8 @@ private:
         for (size_t i = 0; i < total; ++i)
         {
             // Draw in element order, as np.random.uniform(0, 1, x.shape) does.
-            const bool keep = (double)rng >= (double)ratio;
-            dst[i] = keep ? src[i] * scale : T(0);
+            const bool keep = (double)rng >= ratio;
+            dst[i] = keep ? T(src[i] * scale) : T(0);
             if (m)
                 m[i] = keep;
         }

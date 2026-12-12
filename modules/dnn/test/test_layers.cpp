@@ -7366,6 +7366,33 @@ TEST(Layer_Test_Dropout, SeedlessTraining)
     EXPECT_GT(cvtest::norm(out1[1], out2[1], NORM_L1), 0);
 }
 
+TEST(Layer_Test_Dropout, DoubleRatioStaysInDouble)
+{
+    Mat x(1, 200, CV_32F);
+    randu(x, 0.5f, 1.5f);
+    Mat training(1, 1, CV_Bool, Scalar(1));
+    const int seed = 5;
+
+    // 1 - 2^-30 is a valid ratio that rounds to 1 in float; 1/3 needs its scale in double.
+    for (double r : {1.0 - std::ldexp(1.0, -30), 1.0 / 3.0})
+    {
+        SCOPED_TRACE(cv::format("ratio=%.17g", r));
+        Mat ratio(1, 1, CV_64F, Scalar(r));
+        std::vector<Mat> out;
+        ASSERT_NO_THROW(runDropout(createDropout(true, seed), {x, ratio, training}, 2, out));
+
+        RNG_MT19937 rng(seed);
+        const double scale = 1.0 / (1.0 - r);
+        for (int i = 0; i < (int)x.total(); i++)
+        {
+            const bool keep = (double)rng >= r;
+            ASSERT_EQ(keep, out[1].ptr<uchar>()[i] != 0) << "i=" << i;
+            const float expected = keep ? (float)(x.ptr<float>()[i] * scale) : 0.f;
+            ASSERT_EQ(expected, out[0].ptr<float>()[i]) << "i=" << i;
+        }
+    }
+}
+
 TEST(Layer_Test_Dropout, TrainingWithoutMaskOutput)
 {
     Mat x(1, 100, CV_32F, Scalar(1));
