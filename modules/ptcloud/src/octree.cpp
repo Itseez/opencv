@@ -307,6 +307,10 @@ bool Octree::empty() const
 
 bool Octree::isPointInBound(const Point3f& _point) const
 {
+    if (p->rootNode.empty())
+    {
+        return false;
+    }
     return p->rootNode->isPointInBound(_point);
 }
 
@@ -412,6 +416,18 @@ bool Octree::deletePoint(const Point3f& point)
 void Octree::getPointCloudByOctree(OutputArray restorePointCloud, OutputArray restoreColor)
 {
     Ptr<OctreeNode> root = p->rootNode;
+    if (root.empty())
+    {
+        if (restorePointCloud.needed())
+        {
+            restorePointCloud.clear();
+        }
+        if (restoreColor.needed())
+        {
+            restoreColor.clear();
+        }
+        return;
+    }
     double resolution = p->resolution;
     std::vector<Point3f> outPts, outColors;
 

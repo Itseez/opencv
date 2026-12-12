@@ -88,7 +88,7 @@ TEST_F(OctreeTest, DeleteToEmptyAndEmptySearchTest)
     EXPECT_FALSE(tree->empty());
     EXPECT_FALSE(tree->deletePoint(pts[0]));
 
-    std::vector<Point3f> knnPts, radPts;
+    std::vector<Point3f> knnPts, radPts, restoredPts, restoredColors;
     std::vector<float> knnDists, radDists;
     EXPECT_NO_THROW(tree->KNNSearch(pts[1], 1, knnPts, knnDists));
     ASSERT_EQ(1u, knnPts.size());
@@ -96,10 +96,19 @@ TEST_F(OctreeTest, DeleteToEmptyAndEmptySearchTest)
     EXPECT_EQ(1, tree->radiusNNSearch(pts[1], 1.0f, radPts, radDists));
     ASSERT_EQ(1u, radPts.size());
     EXPECT_EQ(pts[1], radPts[0]);
+    EXPECT_TRUE(tree->isPointInBound(pts[1]));
+    EXPECT_FALSE(tree->isPointInBound(Point3f(10.0f, 10.0f, 10.0f)));
+    EXPECT_NO_THROW(tree->getPointCloudByOctree(restoredPts, restoredColors));
+    EXPECT_EQ(1u, restoredPts.size());
 
-    // Delete final point -> empty() becomes true and empty-tree searches return 0 safely
+    // Delete final point -> empty() becomes true and empty-tree operations behave safely
     EXPECT_TRUE(tree->deletePoint(pts[1]));
     EXPECT_TRUE(tree->empty());
+    EXPECT_FALSE(tree->isPointInBound(pts[1]));
+    restoredColors.assign(1, Point3f(1.0f, 1.0f, 1.0f));
+    EXPECT_NO_THROW(tree->getPointCloudByOctree(restoredPts, restoredColors));
+    EXPECT_TRUE(restoredPts.empty());
+    EXPECT_TRUE(restoredColors.empty());
     EXPECT_NO_THROW(tree->KNNSearch(pts[1], 1, knnPts, knnDists));
     EXPECT_TRUE(knnPts.empty());
     EXPECT_TRUE(knnDists.empty());
@@ -107,11 +116,15 @@ TEST_F(OctreeTest, DeleteToEmptyAndEmptySearchTest)
     EXPECT_TRUE(radPts.empty());
     EXPECT_TRUE(radDists.empty());
 
-    // Single-point tree: insert one point into emptied tree, delete final point, search again
+    // Single-point tree: insert one point into emptied tree, delete final point, verify empty-tree methods
     EXPECT_TRUE(tree->insertPoint(pts[0]));
     EXPECT_FALSE(tree->empty());
+    EXPECT_TRUE(tree->isPointInBound(pts[0]));
     EXPECT_TRUE(tree->deletePoint(pts[0]));
     EXPECT_TRUE(tree->empty());
+    EXPECT_FALSE(tree->isPointInBound(pts[0]));
+    EXPECT_NO_THROW(tree->getPointCloudByOctree(restoredPts));
+    EXPECT_TRUE(restoredPts.empty());
     EXPECT_NO_THROW(tree->KNNSearch(pts[0], 1, knnPts, knnDists));
     EXPECT_TRUE(knnPts.empty());
     EXPECT_EQ(0, tree->radiusNNSearch(pts[0], 1.0f, radPts, radDists));
