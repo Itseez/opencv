@@ -31,4 +31,19 @@ PERF_TEST_P(Size_Denoising, fastNlMeansDenoising,
     SANITY_CHECK_NOTHING();
 }
 
+PERF_TEST_P(Size_Denoising, denoise_TVL1,
+            testing::Values(::perf::szVGA, Size(1279, 720), ::perf::sz720p))
+{
+    const Size size = GetParam();
+    Mat src(size, CV_8UC1);
+    Mat dst(size, CV_8UC1);
+    const std::vector<Mat> observations(1, src);
+
+    declare.in(src, WARMUP_RNG).out(dst).time(20);
+
+    TEST_CYCLE() cv::denoise_TVL1(observations, dst, 1.0, 30);
+
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace
