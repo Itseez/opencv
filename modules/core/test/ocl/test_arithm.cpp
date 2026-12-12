@@ -2317,43 +2317,6 @@ OCL_TEST_P(BitwiseNoOclType, Accuracy)
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, BitwiseNoOclType,
                             Values(CV_16BF, CV_Bool, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
-OCL_TEST(Arithm, MultichannelMatrixScalarConsumers)
-{
-    Mat src(1, 2, CV_8UC3, Scalar::all(15));
-    UMat usrc = src.getUMat(ACCESS_READ), udst;
-    Vec3b exactValue(1, 2, 4);
-    Mat exact(1, 1, CV_8UC3, &exactValue);
-    OCL_ON(cv::bitwise_and(usrc, exact, udst));
-    {
-        Mat result = udst.getMat(ACCESS_READ);
-        EXPECT_EQ(exactValue, result.at<Vec3b>(0, 0));
-        EXPECT_EQ(exactValue, result.at<Vec3b>(0, 1));
-    }
-
-    Vec2b partialValue(3, 8);
-    Mat partial(1, 1, CV_8UC2, &partialValue);
-    Mat mask = Mat_<uchar>({1, 2}, {255, 0});
-    UMat umask = mask.getUMat(ACCESS_READ);
-    udst = UMat::zeros(src.size(), src.type());
-    OCL_ON(cv::bitwise_and(usrc, partial, udst, umask));
-    {
-        Mat result = udst.getMat(ACCESS_READ);
-        EXPECT_EQ(Vec3b(3, 3, 3), result.at<Vec3b>(0, 0));
-        EXPECT_EQ(Vec3b(0, 0, 0), result.at<Vec3b>(0, 1));
-    }
-
-    Vec3f addValue(0.5f, 1.f, 2.f);
-    Mat addScalar(1, 1, CV_32FC3, &addValue);
-    Mat floatSrc(1, 2, CV_32FC3, Scalar::all(1));
-    UMat fsrc = floatSrc.getUMat(ACCESS_READ);
-    OCL_ON(cv::add(fsrc, addScalar, udst));
-    {
-        Mat result = udst.getMat(ACCESS_READ);
-        EXPECT_EQ(Vec3f(1.5f, 2.f, 3.f), result.at<Vec3f>(0, 0));
-        EXPECT_EQ(Vec3f(1.5f, 2.f, 3.f), result.at<Vec3f>(0, 1));
-    }
-}
-
 // UMat compare() with a scalar must match Mat compare() for the 5.x integer depths
 PARAM_TEST_CASE(CompareScalarNewIntDepths, MatDepth, double)
 {

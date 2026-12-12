@@ -2008,27 +2008,35 @@ TEST(Mat, setTo_multichannel_matrix_scalar)
     UMat umask;
     mask.copyTo(umask);
     umat.setTo(floatScalar, umask);
-    Mat umatResult = umat.getMat(ACCESS_READ);
-    EXPECT_EQ(floatValue, umatResult.at<Vec3f>(0, 0));
-    EXPECT_EQ(Vec3f(0.f, 0.f, 0.f), umatResult.at<Vec3f>(0, 1));
+    {
+        Mat umatResult = umat.getMat(ACCESS_READ);
+        EXPECT_EQ(floatValue, umatResult.at<Vec3f>(0, 0));
+        EXPECT_EQ(Vec3f(0.f, 0.f, 0.f), umatResult.at<Vec3f>(0, 1));
+    }
 
     UMat byteUmat;
     Mat byteZeroMat = Mat::zeros(byteDst.size(), byteDst.type());
     byteZeroMat.copyTo(byteUmat);
     byteUmat.setTo(byteScalar);
-    Mat byteUmatResult = byteUmat.getMat(ACCESS_READ);
-    EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 0));
-    EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 1));
+    {
+        Mat byteUmatResult = byteUmat.getMat(ACCESS_READ);
+        EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 0));
+        EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 1));
+    }
 
     byteUmat.setTo(partialScalar, umask);
-    byteUmatResult = byteUmat.getMat(ACCESS_READ);
-    EXPECT_EQ(Vec3b(7, 7, 7), byteUmatResult.at<Vec3b>(0, 0));
-    EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 1));
+    {
+        Mat byteUmatResult = byteUmat.getMat(ACCESS_READ);
+        EXPECT_EQ(Vec3b(7, 7, 7), byteUmatResult.at<Vec3b>(0, 0));
+        EXPECT_EQ(byteValue, byteUmatResult.at<Vec3b>(0, 1));
+    }
 
     byteUmat.setTo(oneChannel);
-    byteUmatResult = byteUmat.getMat(ACCESS_READ);
-    EXPECT_EQ(Vec3b(11, 11, 11), byteUmatResult.at<Vec3b>(0, 0));
-    EXPECT_EQ(Vec3b(11, 11, 11), byteUmatResult.at<Vec3b>(0, 1));
+    {
+        Mat byteUmatResult = byteUmat.getMat(ACCESS_READ);
+        EXPECT_EQ(Vec3b(11, 11, 11), byteUmatResult.at<Vec3b>(0, 0));
+        EXPECT_EQ(Vec3b(11, 11, 11), byteUmatResult.at<Vec3b>(0, 1));
+    }
 }
 
 TEST(Core_Mat_array, outputArray_create_getMat)
