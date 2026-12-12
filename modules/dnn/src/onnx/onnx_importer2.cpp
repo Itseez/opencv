@@ -1204,11 +1204,11 @@ static bool canMergeWithIdenticalNode(const opencv_onnx::NodeProto& node_proto)
     const std::string& domain = node_proto.domain();
     if (!domain.empty() && domain != "ai.onnx")
         return false;
-    // Random ops differ per call. Q/DQ stay one per consumer: QDQ exports emit them that way
+    // Random ops differ per call, and so does Dropout in training mode. Q/DQ stay one per consumer: QDQ exports emit them that way
     // and the QDQ pass matches each one with the op it quantizes.
     static const std::set<std::string> never_merged_ops = {
         "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike",
-        "Multinomial", "Bernoulli",
+        "Multinomial", "Bernoulli", "Dropout",
         "QuantizeLinear", "DequantizeLinear"
     };
     if (never_merged_ops.count(node_proto.op_type()))

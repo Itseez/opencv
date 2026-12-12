@@ -107,8 +107,10 @@ public:
         {
         case CV_32F: dropout<float>(x, outputs[0], mask, ratio, rng); break;
         case CV_64F: dropout<double>(x, outputs[0], mask, ratio, rng); break;
+        case CV_16F: dropout<hfloat>(x, outputs[0], mask, ratio, rng); break;
+        case CV_16BF: dropout<bfloat>(x, outputs[0], mask, ratio, rng); break;
         default:
-            CV_Error(Error::StsNotImplemented, "Dropout: training mode supports only CV_32F and CV_64F data");
+            CV_Error(Error::StsNotImplemented, "Dropout: training mode supports only floating-point data");
         }
     }
 
@@ -125,7 +127,7 @@ private:
         {
             // Draw in element order, as np.random.uniform(0, 1, x.shape) does.
             const bool keep = (double)rng >= ratio;
-            dst[i] = keep ? T(src[i] * scale) : T(0);
+            dst[i] = keep ? saturate_cast<T>(static_cast<double>(src[i]) * scale) : T(0.f);
             if (m)
                 m[i] = keep;
         }
