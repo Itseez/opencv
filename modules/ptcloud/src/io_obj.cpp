@@ -332,12 +332,28 @@ void ObjEncoder::writeData(const std::vector<Point3f>& points, const std::vector
         file << std::endl;
     }
 
+    bool hasNormals = !normals.empty() && normals.size() == points.size();
+    bool hasTexCoords = !texCoords.empty() && texCoords.size() == points.size();
+
     for (const auto& faceIndices : indices)
     {
-        file << "f ";
+        file << "f";
         for (const auto& index : faceIndices)
         {
-            file << index + 1 << " ";
+            int idx = index + 1;
+            file << " " << idx;
+            if (hasTexCoords && hasNormals)
+            {
+                file << "/" << idx << "/" << idx;
+            }
+            else if (hasTexCoords)
+            {
+                file << "/" << idx;
+            }
+            else if (hasNormals)
+            {
+                file << "//" << idx;
+            }
         }
         file << std::endl;
     }

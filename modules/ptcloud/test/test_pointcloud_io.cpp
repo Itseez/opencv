@@ -458,7 +458,7 @@ TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
             "f 1/2/1 2/1/2 3/3/3\n");
 
         std::vector<cv::Point3f> vertices, normals, colors;
-        cv::Mat texCoords;
+        std::vector<cv::Point2f> texCoords(4, cv::Point2f(9.f, 9.f));
         std::vector<std::vector<int32_t>> indices;
         EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
         EXPECT_EQ(vertices, (std::vector<cv::Point3f>{
@@ -483,7 +483,8 @@ TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
             "f 1/2/1 2/1 3/3/3\n"
             "f 2/1/2 4/2/3 3/3/1\n");
 
-        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point3f> vertices, colors;
+        std::vector<cv::Point3f> normals(5, cv::Point3f(1.f, 2.f, 3.f));
         std::vector<cv::Point2f> texCoords;
         std::vector<std::vector<int32_t>> indices;
         EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
@@ -532,7 +533,8 @@ TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
             "vn 0 0 1\nvn 0 1 0\nvn 1 0 0\n"
             "f 1/2/3 2/3/1 3/1/2\n");
 
-        std::vector<cv::Point3f> vertices, normals, colors;
+        std::vector<cv::Point3f> vertices, normals;
+        std::vector<cv::Point3f> colors(4, cv::Point3f(1.f, 0.f, 0.f));
         std::vector<cv::Point2f> texCoords;
         std::vector<std::vector<int32_t>> indices;
         EXPECT_NO_THROW(cv::loadMesh(path, vertices, indices, normals, colors, texCoords));
@@ -602,6 +604,76 @@ TEST(PointCloud, LoadObjMeshOptionalAndMixedAttributes)
         EXPECT_TRUE(indices.empty());
         EXPECT_TRUE(normals.empty());
         EXPECT_TRUE(texCoords.empty());
+        std::remove(path.c_str());
+    }
+}
+
+TEST(PointCloud, SaveLoadMeshObjRoundTrip)
+{
+    const std::vector<cv::Point3f> vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const std::vector<std::vector<int32_t>> indices = {{0, 1, 2}};
+    const std::vector<cv::Point3f> normals = {{0, 0, 1}, {0, 1, 0}, {1, 0, 0}};
+    const std::vector<cv::Point3f> colors = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const std::vector<cv::Point2f> texCoords = {{0.1f, 0.2f}, {0.3f, 0.4f}, {0.5f, 0.6f}};
+
+    auto checkFileContains = [](const std::string& path, const std::string& needle)
+    {
+        std::ifstream f(path, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        EXPECT_NE(content.find(needle), std::string::npos) << "Missing '" << needle << "' in:\n" << content;
+    };
+
+    // Full attributes: v + rgb, vn, vt, f k/k/k
+    {
+        std::string path = tempfile("roundtrip_full.obj");
+        cv::saveMesh(path, vertices, indices, normals, colors, texCoords);
+        checkFileContains(path, "f 1/1/1 2/2/2 3/3/3");
+
+        std::vector<cv::Point3f> outV, outN, outC;
+        std::vector<cv::Point2f> outT;
+        std::vector<std::vector<int32_t>> outI;
+        EXPECT_NO_THROW(cv::loadMesh(path, outV, outI, outN, outC, outT));
+        EXPECT_EQ(outV, vertices);
+        EXPECT_EQ(outI, indices);
+        EXPECT_EQ(outN, normals);
+        EXPECT_EQ(outC, colors);
+        EXPECT_EQ(outT, texCoords);
+        std::remove(path.c_str());
+    }
+
+    // Normals only: f k//k
+    {
+        std::string path = tempfile("roundtrip_normals.obj");
+        cv::saveMesh(path, vertices, indices, normals);
+        checkFileContains(path, "f 1//1 2//2 3//3");
+
+        std::vector<cv::Point3f> outV, outN, outC;
+        std::vector<cv::Point2f> outT;
+        std::vector<std::vector<int32_t>> outI;
+        EXPECT_NO_THROW(cv::loadMesh(path, outV, outI, outN, outC, outT));
+        EXPECT_EQ(outV, vertices);
+        EXPECT_EQ(outI, indices);
+        EXPECT_EQ(outN, normals);
+        EXPECT_TRUE(outC.empty());
+        EXPECT_TRUE(outT.empty());
+        std::remove(path.c_str());
+    }
+
+    // 2D texture coordinates only: f k/k
+    {
+        std::string path = tempfile("roundtrip_texcoords.obj");
+        cv::saveMesh(path, vertices, indices, noArray(), noArray(), texCoords);
+        checkFileContains(path, "f 1/1 2/2 3/3");
+
+        std::vector<cv::Point3f> outV, outN, outC;
+        std::vector<cv::Point2f> outT;
+        std::vector<std::vector<int32_t>> outI;
+        EXPECT_NO_THROW(cv::loadMesh(path, outV, outI, outN, outC, outT));
+        EXPECT_EQ(outV, vertices);
+        EXPECT_EQ(outI, indices);
+        EXPECT_TRUE(outN.empty());
+        EXPECT_TRUE(outC.empty());
+        EXPECT_EQ(outT, texCoords);
         std::remove(path.c_str());
     }
 }
