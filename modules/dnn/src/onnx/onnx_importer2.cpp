@@ -1204,11 +1204,11 @@ static bool canMergeWithIdenticalNode(const opencv_onnx::NodeProto& node_proto)
     const std::string& domain = node_proto.domain();
     if (!domain.empty() && domain != "ai.onnx")
         return false;
-    // Random ops differ per call. Q/DQ stay one per consumer: QDQ exports emit them that way
+    // Random ops differ per call, and so does Dropout in training mode. Q/DQ stay one per consumer: QDQ exports emit them that way
     // and the QDQ pass matches each one with the op it quantizes.
     static const std::set<std::string> never_merged_ops = {
         "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike",
-        "Multinomial", "Bernoulli",
+        "Multinomial", "Bernoulli", "Dropout",
         "QuantizeLinear", "DequantizeLinear"
     };
     if (never_merged_ops.count(node_proto.op_type()))
@@ -2792,11 +2792,12 @@ void ONNXImporter2::parseSimpleLayers(LayerParams& layerParams, const opencv_onn
     addLayer(layerParams, node_proto);
 }
 
-// Passthrough Dropout (eval mode) with an optional 2nd "mask" output. BlankLayer handles the
-// 1-output case; the 2-output case needs a deterministic all-true mask, so route it to DropoutMask.
+// Dropout without a training_mode input and without a mask output is a passthrough, which
+// BlankLayer handles. A mask output or a training_mode input (opset 12+) goes to DropoutMask,
+// which writes the mask and applies dropout when training_mode is true.
 void ONNXImporter2::parseDropout(LayerParams& layerParams, const opencv_onnx::NodeProto& node_proto)
 {
-    if (node_proto.output_size() > 1)
+    if (node_proto.output_size() > 1 || node_proto.input_size() > 2)
         layerParams.type = "DropoutMask";
     addLayer(layerParams, node_proto);
 }

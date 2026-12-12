@@ -99,10 +99,6 @@
 "test_tfidfvectorizer_tf_onlybigrams_levelempty",  // ---- same as above ---
 "test_tfidfvectorizer_tf_onlybigrams_skip5",  // ---- same as above ---
 "test_tfidfvectorizer_tf_uniandbigrams_skip5",  // Issue:: Parser: Can't create layer "onnx_node_output_0!Y" of type "TfIdfVectorizer" in function 'getLayerInstance'
-"test_training_dropout",  // Issue::cvtest::norm::wrong data type
-"test_training_dropout_default",  // ---- same as above --- type mismatch
-"test_training_dropout_default_mask",  // ---- same as above ---
-"test_training_dropout_mask",  // ---- same as above ---
 
 // ===== ONNX 1.22 additions: ops/dtypes not yet supported by the importer =====
 // INT2/UINT2 (2-bit) dtype not supported
