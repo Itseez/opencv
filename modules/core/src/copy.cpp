@@ -129,7 +129,11 @@ static void unrollScalar(uchar* scbuf, size_t esz, size_t blocksize)
 
 void convertAndUnrollScalar( const Mat& sc, int buftype, uchar* scbuf, size_t blocksize )
 {
-    int scn = (int)sc.total(), cn = CV_MAT_CN(buftype);
+    int scn = (int)(sc.total() * sc.channels()), cn = CV_MAT_CN(buftype);
+    // A single matrix element with fewer channels has historically broadcast
+    // its first component to all destination channels.
+    if( sc.total() == 1 && scn < cn )
+        scn = 1;
     size_t esz = CV_ELEM_SIZE(buftype);
     BinaryFunc cvtFn = getConvertFunc(sc.depth(), buftype);
     CV_Assert(cvtFn);

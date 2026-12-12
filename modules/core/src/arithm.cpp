@@ -50,6 +50,8 @@
 #include "precomp.hpp"
 #include "arithm_expr.hpp"   // the new element-wise engine (cv::ew)
 #include "opencl_kernels_core.hpp"
+#include <cmath>
+#include <limits>
 
 namespace cv
 {
@@ -955,6 +957,7 @@ void cv::addWeighted( InputArray src1, double alpha, InputArray src2,
 namespace cv
 {
 
+#ifdef HAVE_OPENCL
 
 static double getMinVal(int depth)
 {
@@ -974,8 +977,6 @@ static double getMaxVal(int depth)
     };
     return tab[depth];
 }
-
-#ifdef HAVE_OPENCL
 
 static bool ocl_compare(InputArray _src1, InputArray _src2, OutputArray _dst, int op, bool haveScalar)
 {
@@ -1529,6 +1530,158 @@ static InRangeFunc getInRangeFunc(int depth)
     return inRangeTab[depth];
 }
 
+template<typename T> static bool inRangeConvertScalarBound(double value, bool lower, T& result)
+{
+    if (std::isnan(value))
+        return false;
+
+    const double minval = static_cast<double>(std::numeric_limits<T>::min());
+    // The exclusive upper limit remains exact in double for 64-bit integers.
+    const double maxvalExclusive = std::ldexp(1.0, std::numeric_limits<T>::digits);
+    if (lower)
+    {
+        if (value >= maxvalExclusive)
+            return false;
+        if (value <= minval)
+            result = std::numeric_limits<T>::min();
+        else
+        {
+            const double rounded = std::ceil(value);
+            if (rounded >= maxvalExclusive)
+                return false;
+            result = static_cast<T>(rounded);
+        }
+    }
+    else
+    {
+        if (value < minval)
+            return false;
+        if (value >= maxvalExclusive)
+            result = std::numeric_limits<T>::max();
+        else
+            result = static_cast<T>(std::floor(value));
+    }
+    return true;
+}
+
+template<typename T> static bool inRangePrepareScalarBounds_(const Mat& lower64, const Mat& upper64,
+                                                               int cn, Mat& lower, Mat& upper,
+                                                               uchar* lowerData, uchar* upperData)
+{
+    lower = Mat(cn, 1, DataType<T>::type, lowerData);
+    upper = Mat(cn, 1, DataType<T>::type, upperData);
+    const double* l = lower64.ptr<double>();
+    const double* u = upper64.ptr<double>();
+    const bool broadcastLower = lower64.total() * lower64.channels() < static_cast<size_t>(cn);
+    const bool broadcastUpper = upper64.total() * upper64.channels() < static_cast<size_t>(cn);
+    T* il = lower.ptr<T>();
+    T* iu = upper.ptr<T>();
+    for (int k = 0; k < cn; k++)
+    {
+        if (!inRangeConvertScalarBound(l[broadcastLower ? 0 : k], true, il[k]) ||
+            !inRangeConvertScalarBound(u[broadcastUpper ? 0 : k], false, iu[k]) || il[k] > iu[k])
+            return false;
+    }
+    return true;
+}
+
+template<typename Src, typename Dst>
+static bool inRangePrepareCrossSignedBounds(Mat& lower, Mat& upper, int cn,
+                                            uchar* lowerData, uchar* upperData)
+{
+    Mat l(cn, 1, DataType<Dst>::type, lowerData), u(cn, 1, DataType<Dst>::type, upperData);
+    const Src* lowerSrc = lower.ptr<Src>();
+    const Src* upperSrc = upper.ptr<Src>();
+    const bool broadcastLower = lower.total() * lower.channels() < static_cast<size_t>(cn);
+    const bool broadcastUpper = upper.total() * upper.channels() < static_cast<size_t>(cn);
+    Dst* lowerDst = l.ptr<Dst>();
+    Dst* upperDst = u.ptr<Dst>();
+    for (int k = 0; k < cn; k++)
+    {
+        const Src lv = lowerSrc[broadcastLower ? 0 : k];
+        const Src uv = upperSrc[broadcastUpper ? 0 : k];
+        lowerDst[k] = saturate_cast<Dst>(lv);
+        upperDst[k] = saturate_cast<Dst>(uv);
+        // Only clipping the lower endpoint above the destination maximum or
+        // the upper endpoint below its minimum makes the interval empty.
+        if ((lowerDst[k] == std::numeric_limits<Dst>::max() &&
+             saturate_cast<Src>(lowerDst[k]) != lv) ||
+            (upperDst[k] == std::numeric_limits<Dst>::min() &&
+             saturate_cast<Src>(upperDst[k]) != uv) ||
+            lowerDst[k] > upperDst[k])
+            return false;
+    }
+    lower = l;
+    upper = u;
+    return true;
+}
+
+static bool inRangePrepareScalarBounds(Mat& lower, Mat& upper, int depth, int cn,
+                                       uchar* lowerData, uchar* upperData)
+{
+    if (depth != CV_8U && depth != CV_8S && depth != CV_16U && depth != CV_16S &&
+        depth != CV_32S && depth != CV_32U && depth != CV_64S && depth != CV_64U)
+        return true;
+
+    const int scalarDepth = lower.depth();
+    if (scalarDepth == depth)
+        return true; // Same-depth integer bounds already represent the exact endpoints.
+
+    // Keep integer endpoints exact when the two 64-bit types have different signedness.
+    if (depth == CV_64S && scalarDepth == CV_64U)
+        return inRangePrepareCrossSignedBounds<uint64, int64>(lower, upper, cn, lowerData, upperData);
+    if (depth == CV_64U && scalarDepth == CV_64S)
+        return inRangePrepareCrossSignedBounds<int64, uint64>(lower, upper, cn, lowerData, upperData);
+
+    // Integer bounds of up to 32 bits are exactly representable as double,
+    // including for 64-bit source images.
+    Mat lower64, upper64, l, u;
+    if (scalarDepth == CV_64F)
+    {
+        lower64 = lower;
+        upper64 = upper;
+    }
+    else
+    {
+        lower.convertTo(lower64, CV_64F);
+        upper.convertTo(upper64, CV_64F);
+    }
+    bool nonempty = false;
+    switch (depth)
+    {
+    case CV_8U:  nonempty = inRangePrepareScalarBounds_<uchar>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_8S:  nonempty = inRangePrepareScalarBounds_<schar>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_16U:
+        nonempty = inRangePrepareScalarBounds_<ushort>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_16S: nonempty = inRangePrepareScalarBounds_<short>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_32S: nonempty = inRangePrepareScalarBounds_<int>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_32U:
+        nonempty = inRangePrepareScalarBounds_<unsigned>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_64S: nonempty = inRangePrepareScalarBounds_<int64>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    case CV_64U:
+        nonempty = inRangePrepareScalarBounds_<uint64>(lower64, upper64, cn, l, u, lowerData, upperData); break;
+    default: CV_Error(Error::StsUnsupportedFormat, "Unsupported integer depth in inRange");
+    }
+    if (nonempty)
+    {
+        lower = l;
+        upper = u;
+    }
+    return nonempty;
+}
+
+template<typename T>
+static bool isUniformChannelBound(const uchar* buf, int cn)
+{
+    const T* values = reinterpret_cast<const T*>(buf);
+    for (int k = 1; k < cn; k++)
+    {
+        if (values[k] != values[0])
+            return false;
+    }
+    return true;
+}
+
 #ifdef HAVE_OPENCL
 
 static bool ocl_inRange( InputArray _src, InputArray _lowerb,
@@ -1586,39 +1739,34 @@ static bool ocl_inRange( InputArray _src, InputArray _lowerb,
     _dst.create(ssize, CV_8UC1);
     UMat src = _src.getUMat(), dst = _dst.getUMat(), lscalaru, uscalaru;
     Mat lscalar, uscalar;
+    AutoBuffer<uchar> scalarStorage(2 * src.elemSize() + 16);
 
     if (lbScalar && ubScalar)
     {
         lscalar = _lowerb.getMat();
         uscalar = _upperb.getMat();
 
-        size_t esz = src.elemSize();
-        size_t blocksize = 36;
+        if (lscalar.type() != uscalar.type())
+            return false;
 
-        AutoBuffer<uchar> _buf(blocksize*(((int)lbScalar + (int)ubScalar)*esz + cn) + 2*cn*sizeof(int) + 128);
-        uchar *buf = alignPtr(_buf.data() + blocksize*cn, 16);
-
-        if( ldepth != sdepth && sdepth < CV_32S )
+        uchar* lowerData = alignPtr(scalarStorage.data(), 8);
+        uchar* upperData = alignPtr(lowerData + src.elemSize(), 8);
+        if (!inRangePrepareScalarBounds(lscalar, uscalar, sdepth, cn, lowerData, upperData))
         {
-            int* ilbuf = (int*)alignPtr(buf + blocksize*esz, 16);
-            int* iubuf = ilbuf + cn;
-
-            BinaryFunc sccvtfunc = getConvertFunc(ldepth, CV_32S);
-            sccvtfunc(lscalar.ptr(), 1, 0, 1, (uchar*)ilbuf, 1, Size(cn, 1), 0);
-            sccvtfunc(uscalar.ptr(), 1, 0, 1, (uchar*)iubuf, 1, Size(cn, 1), 0);
-            int minval = cvRound(getMinVal(sdepth)), maxval = cvRound(getMaxVal(sdepth));
-
-            for( int k = 0; k < cn; k++ )
-            {
-                if( ilbuf[k] > iubuf[k] || ilbuf[k] > maxval || iubuf[k] < minval )
-                    ilbuf[k] = minval+1, iubuf[k] = minval;
-            }
-            lscalar = Mat(cn, 1, CV_32S, ilbuf);
-            uscalar = Mat(cn, 1, CV_32S, iubuf);
+            dst.setTo(Scalar::all(0));
+            return true;
         }
 
-        lscalar.convertTo(lscalar, stype);
-        uscalar.convertTo(uscalar, stype);
+        if (lscalar.data != lowerData)
+        {
+            convertAndUnrollScalar(lscalar, stype, lowerData, 1);
+            lscalar = Mat(1, 1, stype, lowerData);
+        }
+        if (uscalar.data != upperData)
+        {
+            convertAndUnrollScalar(uscalar, stype, upperData, 1);
+            uscalar = Mat(1, 1, stype, upperData);
+        }
     }
     else
     {
@@ -1714,38 +1862,30 @@ void cv::inRange(InputArray _src, InputArray _lowerb,
         ubuf = buf = alignPtr(buf + blocksize*esz, 16);
 
         CV_Assert( lb.type() == ub.type() );
-        int scdepth = lb.depth();
-
-        if( scdepth != depth && depth < CV_32S )
+        AutoBuffer<uchar> scalarStorage(2 * esz + 16);
+        uchar* lowerData = alignPtr(scalarStorage.data(), 8);
+        uchar* upperData = alignPtr(lowerData + esz, 8);
+        if (!inRangePrepareScalarBounds(lb, ub, depth, cn, lowerData, upperData))
         {
-            int* ilbuf = (int*)alignPtr(buf + blocksize*esz, 16);
-            int* iubuf = ilbuf + cn;
-
-            BinaryFunc sccvtfunc = getConvertFunc(scdepth, CV_32S);
-            sccvtfunc(lb.ptr(), 1, 0, 1, (uchar*)ilbuf, 1, Size(cn, 1), 0);
-            sccvtfunc(ub.ptr(), 1, 0, 1, (uchar*)iubuf, 1, Size(cn, 1), 0);
-            int minval = cvRound(getMinVal(depth)), maxval = cvRound(getMaxVal(depth));
-
-            for( int k = 0; k < cn; k++ )
-            {
-                if( ilbuf[k] > iubuf[k] || ilbuf[k] > maxval || iubuf[k] < minval )
-                    ilbuf[k] = minval+1, iubuf[k] = minval;
-            }
-            lb = Mat(cn, 1, CV_32S, ilbuf);
-            ub = Mat(cn, 1, CV_32S, iubuf);
+            dst.setTo(Scalar::all(0));
+            return;
         }
 
         convertAndUnrollScalar( lb, src.type(), lbuf, blocksize );
         convertAndUnrollScalar( ub, src.type(), ubuf, blocksize );
 
-        if (depth == CV_8U && src.dims <= 2) {
+        if (depth == CV_8U && src.dims <= 2 &&
+            isUniformChannelBound<uint8_t>(lbuf, cn) &&
+            isUniformChannelBound<uint8_t>(ubuf, cn)) {
             uint8_t lb_scalar = lbuf[0];
             uint8_t ub_scalar = ubuf[0];
             CALL_HAL(inRange_u8, cv_hal_inRange8u, src.data, src.step, dst.data, dst.step, dst.depth(), src.cols, src.rows, src.channels(),
                 lb_scalar, ub_scalar);
-        } else if (depth == CV_32F && src.dims <= 2) {
-            double lb_scalar = lb.ptr<double>(0)[0];
-            double ub_scalar = ub.ptr<double>(0)[0];
+        } else if (depth == CV_32F && src.dims <= 2 &&
+                   isUniformChannelBound<float>(lbuf, cn) &&
+                   isUniformChannelBound<float>(ubuf, cn)) {
+            double lb_scalar = static_cast<double>(reinterpret_cast<const float*>(lbuf)[0]);
+            double ub_scalar = static_cast<double>(reinterpret_cast<const float*>(ubuf)[0]);
             CALL_HAL(inRange_f32, cv_hal_inRange32f, src.data, src.step, dst.data, dst.step, dst.depth(), src.cols, src.rows, src.channels(),
                 lb_scalar, ub_scalar);
         }

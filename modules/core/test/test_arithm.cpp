@@ -698,7 +698,7 @@ static void inRangeS(const Mat& src, const Scalar& lb, const Scalar& rb, Mat& ds
     size_t i, nplanes = it.nplanes;
     int depth = src.depth(), cn = src.channels();
     union { double d[4]; float f[4]; int i[4]; unsigned u[4]; int64 L[4]; uint64 UL[4]; } lbuf, rbuf;
-    int wtype = CV_MAKETYPE((depth <= CV_32S ? CV_32S :
+    int wtype = CV_MAKETYPE((depth <= CV_32S || depth == CV_32U || depth == CV_64S || depth == CV_64U ? CV_64F :
         depth == CV_16F || depth == CV_16BF || depth == CV_32F ? CV_32F : depth), cn);
     scalarToRawData(lb, lbuf.d, wtype, cn);
     scalarToRawData(rb, rbuf.d, wtype, cn);
@@ -711,28 +711,28 @@ static void inRangeS(const Mat& src, const Scalar& lb, const Scalar& rb, Mat& ds
         switch( depth )
         {
         case CV_8U:
-            inRangeS_((const uchar*)sptr, lbuf.i, rbuf.i, dptr, total, cn);
+            inRangeS_<uchar, double>((const uchar*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_8S:
-            inRangeS_((const schar*)sptr, lbuf.i, rbuf.i, dptr, total, cn);
+            inRangeS_<schar, double>((const schar*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_16U:
-            inRangeS_((const ushort*)sptr, lbuf.i, rbuf.i, dptr, total, cn);
+            inRangeS_<ushort, double>((const ushort*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_16S:
-            inRangeS_((const short*)sptr, lbuf.i, rbuf.i, dptr, total, cn);
+            inRangeS_<short, double>((const short*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_32U:
-            inRangeS_((const unsigned*)sptr, lbuf.u, rbuf.u, dptr, total, cn);
+            inRangeS_<unsigned, double>((const unsigned*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_32S:
-            inRangeS_((const int*)sptr, lbuf.i, rbuf.i, dptr, total, cn);
+            inRangeS_<int, double>((const int*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_64U:
-            inRangeS_((const uint64*)sptr, lbuf.UL, rbuf.UL, dptr, total, cn);
+            inRangeS_<uint64, double>((const uint64*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_64S:
-            inRangeS_((const int64*)sptr, lbuf.L, rbuf.L, dptr, total, cn);
+            inRangeS_<int64, double>((const int64*)sptr, lbuf.d, rbuf.d, dptr, total, cn);
             break;
         case CV_32F:
             inRangeS_((const float*)sptr, lbuf.f, rbuf.f, dptr, total, cn);
@@ -5436,6 +5436,299 @@ TEST(Core_Arithm, addWeighted_fp64_uses_fp32_intermediate_29880)
     const double fp64Only = (double)srcVal*(double)alpha + (double)srcVal*(double)beta + (double)gamma;
     ASSERT_NE(fp32Then64, fp64Only) << "chosen alpha does not distinguish the two code paths";
     EXPECT_EQ(fp32Then64, dst.at<double>(0, 0));
+}
+
+struct InRangeScalarBoundCase
+{
+    const char* name;
+    Mat src;
+    Scalar lowerScalar;
+    Scalar upperScalar;
+    Mat lowerMat;
+    Mat upperMat;
+    bool useMatBounds;
+    Mat expected;
+
+    static InRangeScalarBoundCase fromScalars(const char* caseName, const Mat& srcMat,
+                                              const Scalar& lb, const Scalar& ub,
+                                              const Mat& expectedMask)
+    {
+        return {caseName, srcMat, lb, ub, Mat(), Mat(), false, expectedMask};
+    }
+
+    static InRangeScalarBoundCase fromMats(const char* caseName, const Mat& srcMat,
+                                           const Mat& lb, const Mat& ub,
+                                           const Mat& expectedMask)
+    {
+        return {caseName, srcMat, Scalar(), Scalar(), lb, ub, true, expectedMask};
+    }
+};
+
+void PrintTo(const InRangeScalarBoundCase& c, std::ostream* os)
+{
+    *os << c.name;
+}
+
+template<typename T>
+static Mat makeScalarMat(int type, const T& value)
+{
+    Mat m(1, 1, type);
+    m.at<T>(0, 0) = value;
+    return m;
+}
+
+template<typename T>
+static Mat makeRowMat(int type, std::initializer_list<T> values)
+{
+    Mat m(1, static_cast<int>(values.size()), type);
+    std::copy(values.begin(), values.end(), m.ptr<T>());
+    return m;
+}
+
+static std::string inRangeScalarBoundCaseName(
+    const testing::TestParamInfo<InRangeScalarBoundCase>& info)
+{
+    return info.param.name;
+}
+
+static void runInRangeScalarBoundCase(const InRangeScalarBoundCase& c)
+{
+    SCOPED_TRACE(c.name);
+    Mat dst;
+    if (c.useMatBounds)
+        cv::inRange(c.src, c.lowerMat, c.upperMat, dst);
+    else
+        cv::inRange(c.src, c.lowerScalar, c.upperScalar, dst);
+    ASSERT_EQ(c.expected.size(), dst.size());
+    ASSERT_EQ(c.expected.type(), dst.type());
+    EXPECT_EQ(0, cv::norm(dst, c.expected, cv::NORM_INF));
+}
+
+static std::vector<InRangeScalarBoundCase> getInRangeFractionalAndWideBoundCases()
+{
+    const Mat u8Src = Mat_<uchar>({1, 5}, {0, 1, 127, 128, 255});
+    const Mat u8Zero = Mat_<uchar>({1, 5}, {0, 0, 0, 0, 0});
+    const Mat u8All = Mat_<uchar>({1, 5}, {255, 255, 255, 255, 255});
+    const Mat u8OnlyOne = Mat_<uchar>({1, 5}, {0, 255, 0, 0, 0});
+    const Mat onlyMiddle = Mat_<uchar>({1, 3}, {0, 255, 0});
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    return {
+        InRangeScalarBoundCase::fromScalars("u8_fractional_empty_0_1_0_9",
+            u8Src, Scalar(0.1), Scalar(0.9), u8Zero),
+        InRangeScalarBoundCase::fromScalars("u8_fractional_empty_127_1_127_9",
+            u8Src, Scalar(127.1), Scalar(127.9), u8Zero),
+        InRangeScalarBoundCase::fromScalars("u8_wide_upper_2147483648",
+            u8Src, Scalar(0), Scalar(2147483648.0), u8All),
+        InRangeScalarBoundCase::fromScalars("u8_wide_upper_2147483647",
+            u8Src, Scalar(0), Scalar(2147483647.0), u8All),
+        InRangeScalarBoundCase::fromScalars("u8_fractional_0_1_1_9",
+            u8Src, Scalar(0.1), Scalar(1.9), u8OnlyOne),
+        InRangeScalarBoundCase::fromScalars("s16_fractional_neg1_9_neg0_1",
+            Mat_<short>({1, 5}, {-2, -1, 0, 1, 2}), Scalar(-1.9), Scalar(-0.1), u8OnlyOne),
+        InRangeScalarBoundCase::fromScalars("s8_fractional_neg0_9_0_9",
+            Mat_<schar>({1, 3}, {-128, 0, 127}), Scalar(-0.9), Scalar(0.9), onlyMiddle),
+        InRangeScalarBoundCase::fromScalars("s32_fractional_neg0_9_0_9",
+            Mat_<int>({1, 3}, {INT_MIN, 0, INT_MAX}), Scalar(-0.9), Scalar(0.9), onlyMiddle),
+        InRangeScalarBoundCase::fromScalars("u16_fractional_0_1_1_9",
+            Mat_<ushort>({1, 3}, {0, 1, 65535}), Scalar(0.1), Scalar(1.9), onlyMiddle),
+        InRangeScalarBoundCase::fromScalars("u16_full_range_0_65535",
+            Mat_<ushort>({1, 3}, {0, 1, 65535}), Scalar(0), Scalar(65535), Mat_<uchar>({1, 3}, {255, 255, 255})),
+        InRangeScalarBoundCase::fromMats("f32_mat_bounds_1_2",
+            Mat_<float>({1, 3}, {0.f, 1.f, 2.f}),
+            makeScalarMat<float>(CV_32F, 1.f), makeScalarMat<float>(CV_32F, 2.f),
+            Mat_<uchar>({1, 3}, {0, 255, 255})),
+        InRangeScalarBoundCase::fromScalars("u32_wide_bounds_high_half",
+            Mat_<unsigned>({1, 3}, {0u, 2147483648u, 4294967295u}),
+            Scalar(2147483648.0), Scalar(4294967295.0), Mat_<uchar>({1, 3}, {0, 255, 255})),
+        InRangeScalarBoundCase::fromScalars("u8_neg_inf_to_pos_inf",
+            u8Src, Scalar(-inf), Scalar(inf), u8All),
+        InRangeScalarBoundCase::fromScalars("u8_neg_inf_to_1",
+            u8Src, Scalar(-inf), Scalar(1), Mat_<uchar>({1, 5}, {255, 255, 0, 0, 0})),
+        InRangeScalarBoundCase::fromScalars("u8_128_to_pos_inf",
+            u8Src, Scalar(128), Scalar(inf), Mat_<uchar>({1, 5}, {0, 0, 0, 255, 255})),
+        InRangeScalarBoundCase::fromScalars("u8_nan_lower_empty",
+            u8Src, Scalar(nan), Scalar(255), u8Zero),
+        InRangeScalarBoundCase::fromScalars("u8_nan_upper_empty",
+            u8Src, Scalar(0), Scalar(nan), u8Zero),
+        InRangeScalarBoundCase::fromScalars("u8_pos_inf_to_pos_inf_empty",
+            u8Src, Scalar(inf), Scalar(inf), u8Zero),
+        InRangeScalarBoundCase::fromScalars("u8_neg_inf_to_neg_inf_empty",
+            u8Src, Scalar(-inf), Scalar(-inf), u8Zero)
+    };
+}
+
+typedef testing::TestWithParam<InRangeScalarBoundCase> Core_InRangeScalarFractionalAndWideBounds;
+
+TEST_P(Core_InRangeScalarFractionalAndWideBounds, accuracy)
+{
+    runInRangeScalarBoundCase(GetParam());
+}
+
+INSTANTIATE_TEST_CASE_P(
+    /**/,
+    Core_InRangeScalarFractionalAndWideBounds,
+    testing::ValuesIn(getInRangeFractionalAndWideBoundCases()),
+    inRangeScalarBoundCaseName);
+
+static std::vector<InRangeScalarBoundCase> getInRangeMultichannelAnd64BitCases()
+{
+    const Mat u8c3Src = makeRowMat<Vec3b>(CV_8UC3, {Vec3b(1, 7, 255), Vec3b(0, 7, 255)});
+    const Mat firstOnly2 = Mat_<uchar>({1, 2}, {255, 0});
+    const Mat zero2 = Mat_<uchar>({1, 2}, {0, 0});
+    const Mat all2 = Mat_<uchar>({1, 2}, {255, 255});
+    const Mat firstOnly3 = Mat_<uchar>({1, 3}, {255, 0, 0});
+    const Mat zero3 = Mat_<uchar>({1, 3}, {0, 0, 0});
+
+    const Mat signedSrc = makeRowMat<int64>(CV_64SC1, {INT64_MIN, 0, INT64_MAX});
+    const Mat unsignedSrc = makeRowMat<uint64>(CV_64UC1, {0, UINT64_MAX});
+    const double inf = std::numeric_limits<double>::infinity();
+    const uint64 largeUnsigned = static_cast<uint64>(INT64_MAX) + 1;
+
+    typedef Vec<uint64, 2> Vec2u64;
+    typedef Vec<int64, 2> Vec2s64;
+    typedef Vec<uint64, 3> Vec3u64;
+    typedef Vec<int64, 3> Vec3s64;
+
+    const Mat s64c3Src = makeRowMat<Vec3s64>(CV_64SC3, {
+        Vec3s64(10, 15, 20), Vec3s64(10, 21, 20), Vec3s64(-1, 15, 20)
+    });
+    const Mat u64c3Src = makeRowMat<Vec3u64>(CV_64UC3, {
+        Vec3u64(0, 5, 10), Vec3u64(0, 11, 10), Vec3u64(UINT64_MAX, 5, 10)
+    });
+
+    return {
+        InRangeScalarBoundCase::fromScalars("u8c3_fractional_per_channel_match",
+            u8c3Src, Scalar(0.1, 5, 0), Scalar(1.9, 10, 255), firstOnly2),
+        InRangeScalarBoundCase::fromScalars("u8c3_fractional_empty_channel1",
+            u8c3Src, Scalar(0, 0.1, 0), Scalar(255, 0.9, 255), zero2),
+        InRangeScalarBoundCase::fromMats("u8c3_same_depth_1x1_broadcast",
+            u8c3Src, makeScalarMat<uchar>(CV_8U, 1), makeScalarMat<uchar>(CV_8U, 255), firstOnly2),
+        InRangeScalarBoundCase::fromMats("u8c3_same_depth_1x1c3_exact",
+            u8c3Src,
+            makeScalarMat<Vec3b>(CV_8UC3, Vec3b(1, 7, 255)),
+            makeScalarMat<Vec3b>(CV_8UC3, Vec3b(1, 7, 255)),
+            firstOnly2),
+        InRangeScalarBoundCase::fromMats("u8c3_f64_1x1_broadcast",
+            u8c3Src, makeScalarMat<double>(CV_64F, 0.0), makeScalarMat<double>(CV_64F, 255.0), all2),
+        InRangeScalarBoundCase::fromScalars("s64_neg_inf_to_pos_inf",
+            signedSrc, Scalar(-inf), Scalar(inf), Mat_<uchar>({1, 3}, {255, 255, 255})),
+        InRangeScalarBoundCase::fromScalars("s64_above_max_to_pos_inf_empty",
+            signedSrc, Scalar(9223372036854775808.0), Scalar(inf), zero3),
+        InRangeScalarBoundCase::fromMats("s64_exact_int64_max",
+            signedSrc,
+            makeScalarMat<int64>(CV_64S, INT64_MAX),
+            makeScalarMat<int64>(CV_64S, INT64_MAX),
+            Mat_<uchar>({1, 3}, {0, 0, 255})),
+        InRangeScalarBoundCase::fromScalars("u64_zero_to_pos_inf",
+            unsignedSrc, Scalar(0), Scalar(inf), all2),
+        InRangeScalarBoundCase::fromScalars("u64_above_max_to_pos_inf_empty",
+            unsignedSrc, Scalar(18446744073709551616.0), Scalar(inf), zero2),
+        InRangeScalarBoundCase::fromMats("u64_exact_uint64_max",
+            unsignedSrc,
+            makeScalarMat<uint64>(CV_64U, UINT64_MAX),
+            makeScalarMat<uint64>(CV_64U, UINT64_MAX),
+            Mat_<uchar>({1, 2}, {0, 255})),
+        InRangeScalarBoundCase::fromMats("s64_with_u64_above_int64_max_empty",
+            signedSrc,
+            makeScalarMat<uint64>(CV_64UC1, largeUnsigned),
+            makeScalarMat<uint64>(CV_64UC1, largeUnsigned),
+            zero3),
+        InRangeScalarBoundCase::fromMats("s64_with_u64_zero_to_uint64_max",
+            signedSrc,
+            makeScalarMat<uint64>(CV_64U, 0),
+            makeScalarMat<uint64>(CV_64U, UINT64_MAX),
+            Mat_<uchar>({1, 3}, {0, 255, 255})),
+        InRangeScalarBoundCase::fromMats("u64_with_s64_int64_min_to_zero",
+            unsignedSrc,
+            makeScalarMat<int64>(CV_64S, INT64_MIN),
+            makeScalarMat<int64>(CV_64S, 0),
+            firstOnly2),
+        InRangeScalarBoundCase::fromMats("s64c3_with_u64c2_partial_broadcast",
+            s64c3Src,
+            makeScalarMat<Vec2u64>(CV_64UC2, Vec2u64(10, UINT64_MAX)),
+            makeScalarMat<Vec2u64>(CV_64UC2, Vec2u64(20, 0)),
+            firstOnly3),
+        InRangeScalarBoundCase::fromMats("s64c3_with_u64c2_partial_above_max_empty",
+            makeRowMat<Vec3s64>(CV_64SC3, {Vec3s64(0, 0, 0), Vec3s64(INT64_MAX, INT64_MAX, INT64_MAX)}),
+            makeScalarMat<Vec2u64>(CV_64UC2, Vec2u64(largeUnsigned, 0)),
+            makeScalarMat<Vec2u64>(CV_64UC2, Vec2u64(UINT64_MAX, 10)),
+            zero2),
+        InRangeScalarBoundCase::fromMats("u64c3_with_s64c2_partial_broadcast",
+            u64c3Src,
+            makeScalarMat<Vec2s64>(CV_64SC2, Vec2s64(INT64_MIN, 100)),
+            makeScalarMat<Vec2s64>(CV_64SC2, Vec2s64(10, -1)),
+            firstOnly3),
+        InRangeScalarBoundCase::fromMats("u64c3_with_s64c2_partial_negative_upper_empty",
+            makeRowMat<Vec3u64>(CV_64UC3, {Vec3u64(0, 0, 0), Vec3u64(1, 1, 1)}),
+            makeScalarMat<Vec2s64>(CV_64SC2, Vec2s64(INT64_MIN, 0)),
+            makeScalarMat<Vec2s64>(CV_64SC2, Vec2s64(-1, 10)),
+            zero2),
+        InRangeScalarBoundCase::fromMats("s64c3_with_u64c3_per_channel_exact",
+            makeRowMat<Vec3s64>(CV_64SC3, {
+                Vec3s64(0, INT64_MAX, 5), Vec3s64(-1, INT64_MAX, 5), Vec3s64(0, INT64_MAX - 1, 5)
+            }),
+            makeScalarMat<Vec3u64>(CV_64UC3, Vec3u64(0, largeUnsigned - 1, 1)),
+            makeScalarMat<Vec3u64>(CV_64UC3, Vec3u64(10, UINT64_MAX, 5)),
+            firstOnly3),
+        InRangeScalarBoundCase::fromMats("u64c3_with_s64c3_per_channel_exact",
+            makeRowMat<Vec3u64>(CV_64UC3, {
+                Vec3u64(0, 5, 10), Vec3u64(0, 11, 10), Vec3u64(1, 5, 10)
+            }),
+            makeScalarMat<Vec3s64>(CV_64SC3, Vec3s64(INT64_MIN, 5, 10)),
+            makeScalarMat<Vec3s64>(CV_64SC3, Vec3s64(0, 10, 10)),
+            firstOnly3),
+        InRangeScalarBoundCase::fromScalars("u8c3_uniform_fractional_bounds",
+            makeRowMat<Vec3b>(CV_8UC3, {Vec3b(1, 1, 1), Vec3b(0, 1, 1), Vec3b(2, 1, 1)}),
+            Scalar::all(0.1), Scalar::all(1.9), firstOnly3),
+        InRangeScalarBoundCase::fromScalars("u8c3_effective_uniform_fractional_bounds",
+            makeRowMat<Vec3b>(CV_8UC3, {Vec3b(1, 1, 1), Vec3b(1, 2, 1)}),
+            Scalar(0.1, 0.2, 0.9), Scalar(1.9, 1.5, 1.1), firstOnly2),
+        InRangeScalarBoundCase::fromScalars("u8c3_nonuniform_single_arg_scalar",
+            makeRowMat<Vec3b>(CV_8UC3, {Vec3b(1, 0, 0), Vec3b(1, 1, 0)}),
+            Scalar(1), Scalar(255), firstOnly2),
+        InRangeScalarBoundCase::fromScalars("f32c3_uniform_scalar_all",
+            makeRowMat<Vec3f>(CV_32FC3, {Vec3f(0.5f, 1.0f, 1.5f), Vec3f(0.4f, 1.0f, 1.5f)}),
+            Scalar::all(0.5), Scalar::all(1.5), firstOnly2),
+        InRangeScalarBoundCase::fromMats("f32c3_uniform_1x1_f32_broadcast",
+            makeRowMat<Vec3f>(CV_32FC3, {Vec3f(0.5f, 1.0f, 1.5f), Vec3f(0.5f, 1.6f, 1.5f)}),
+            makeScalarMat<float>(CV_32F, 0.5f), makeScalarMat<float>(CV_32F, 1.5f), firstOnly2),
+        InRangeScalarBoundCase::fromMats("f32c3_partial_1x1_f32c2_broadcast",
+            makeRowMat<Vec3f>(CV_32FC3, {Vec3f(0.5f, 1.0f, 1.5f), Vec3f(0.5f, 1.6f, 1.5f)}),
+            makeScalarMat<Vec2f>(CV_32FC2, Vec2f(0.5f, 99.f)),
+            makeScalarMat<Vec2f>(CV_32FC2, Vec2f(1.5f, -99.f)),
+            firstOnly2),
+        InRangeScalarBoundCase::fromScalars("f32c1_double_scalar_float_precision",
+            Mat_<float>({1, 2}, {0.7f, 0.6999f}),
+            Scalar(0.7), Scalar(0.7), firstOnly2)
+    };
+}
+
+typedef testing::TestWithParam<InRangeScalarBoundCase> Core_InRangeScalarMultichannelAnd64Bit;
+
+TEST_P(Core_InRangeScalarMultichannelAnd64Bit, accuracy)
+{
+    runInRangeScalarBoundCase(GetParam());
+}
+
+INSTANTIATE_TEST_CASE_P(
+    /**/,
+    Core_InRangeScalarMultichannelAnd64Bit,
+    testing::ValuesIn(getInRangeMultichannelAnd64BitCases()),
+    inRangeScalarBoundCaseName);
+
+TEST(Core_Arithm, InRangeMultichannelMatrixBounds)
+{
+    Vec3f pixels[] = { Vec3f(1.f, 7.f, 20.f), Vec3f(1.f, 3.f, 20.f) };
+    const Mat src(1, 2, CV_32FC3, pixels);
+    Vec3f lowerValue(0.5f, 6.f, 19.f), upperValue(1.5f, 8.f, 21.f);
+    const Mat lower(1, 1, CV_32FC3, &lowerValue);
+    const Mat upper(1, 1, CV_32FC3, &upperValue);
+    Mat dst;
+    cv::inRange(src, lower, upper, dst);
+    const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, cv::norm(dst, expected, cv::NORM_INF));
 }
 
 // https://github.com/opencv/opencv/issues/30153

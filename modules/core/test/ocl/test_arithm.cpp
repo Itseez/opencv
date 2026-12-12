@@ -1581,6 +1581,104 @@ OCL_TEST_P(InRange, Scalar)
     }
 }
 
+OCL_TEST(InRange, FractionalScalarEmptyInterval)
+{
+    Mat src = Mat_<uchar>({1, 3}, {0, 1, 2});
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    OCL_ON(cv::inRange(usrc, Scalar(0.1), Scalar(0.9), udst));
+    EXPECT_EQ(0, cv::countNonZero(udst));
+}
+
+OCL_TEST(InRange, MultichannelScalarBroadcast)
+{
+    Mat src(1, 2, CV_8UC3);
+    src.at<Vec3b>(0, 0) = Vec3b(1, 7, 255);
+    src.at<Vec3b>(0, 1) = Vec3b(0, 7, 255);
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    uchar lowerValue = 1, upperValue = 255;
+    Mat lower(1, 1, CV_8U, &lowerValue), upper(1, 1, CV_8U, &upperValue);
+    OCL_ON(cv::inRange(usrc, lower, upper, udst));
+    const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    Mat tightSrc(1, 3, CV_8UC3);
+    tightSrc.at<Vec3b>(0, 0) = Vec3b(5, 5, 5);
+    tightSrc.at<Vec3b>(0, 1) = Vec3b(5, 4, 5);
+    tightSrc.at<Vec3b>(0, 2) = Vec3b(5, 5, 11);
+    tightSrc.copyTo(usrc);
+    uchar tightLow = 5, tightHigh = 10;
+    Mat tightLower(1, 1, CV_8U, &tightLow), tightUpper(1, 1, CV_8U, &tightHigh);
+    Mat cpuDst;
+    OCL_OFF(cv::inRange(tightSrc, tightLower, tightUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, tightLower, tightUpper, udst));
+    const Mat tightExpected = Mat_<uchar>({1, 3}, {255, 0, 0});
+    EXPECT_EQ(0, cv::norm(cpuDst, tightExpected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), tightExpected, NORM_INF));
+
+    Vec2b partialLow(5, 200), partialHigh(10, 1);
+    Mat partialLower(1, 1, CV_8UC2, &partialLow), partialUpper(1, 1, CV_8UC2, &partialHigh);
+    OCL_OFF(cv::inRange(tightSrc, partialLower, partialUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, partialLower, partialUpper, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, tightExpected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), tightExpected, NORM_INF));
+}
+
+OCL_TEST(InRange, MultichannelFloatMatrixBounds)
+{
+    Vec3f values[] = { Vec3f(1.f, 7.f, 20.f), Vec3f(1.f, 3.f, 20.f) };
+    Mat src(1, 2, CV_32FC3, values);
+    Vec3f low(0.5f, 6.f, 19.f), high(1.5f, 8.f, 21.f);
+    Mat lower(1, 1, CV_32FC3, &low), upper(1, 1, CV_32FC3, &high);
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    OCL_ON(cv::inRange(usrc, lower, upper, udst));
+    const Mat expected = Mat_<uchar>({1, 2}, {255, 0});
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+}
+
+OCL_TEST(InRange, MultichannelFloatScalarBroadcast)
+{
+    Vec3f values[] = {
+        Vec3f(0.5f, 1.5f, 2.5f),
+        Vec3f(0.5f, 0.4f, 2.5f),
+        Vec3f(0.5f, 1.5f, 2.6f)
+    };
+    Mat src(1, 3, CV_32FC3, values);
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    const Mat expected = Mat_<uchar>({1, 3}, {255, 0, 0});
+
+    float low32 = 0.5f, high32 = 2.5f;
+    Mat lower32(1, 1, CV_32F, &low32), upper32(1, 1, CV_32F, &high32);
+    Mat cpuDst;
+    OCL_OFF(cv::inRange(src, lower32, upper32, cpuDst));
+    OCL_ON(cv::inRange(usrc, lower32, upper32, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    Vec2f partialLow(0.5f, 99.f), partialHigh(2.5f, -99.f);
+    Mat partialLower(1, 1, CV_32FC2, &partialLow), partialUpper(1, 1, CV_32FC2, &partialHigh);
+    OCL_OFF(cv::inRange(src, partialLower, partialUpper, cpuDst));
+    OCL_ON(cv::inRange(usrc, partialLower, partialUpper, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    double low64 = 0.5, high64 = 2.5;
+    Mat lower64(1, 1, CV_64F, &low64), upper64(1, 1, CV_64F, &high64);
+    OCL_OFF(cv::inRange(src, lower64, upper64, cpuDst));
+    OCL_ON(cv::inRange(usrc, lower64, upper64, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+
+    const Scalar distinctLow(0.5, 1.0, 2.0), distinctHigh(1.5, 2.0, 2.5);
+    OCL_OFF(cv::inRange(src, distinctLow, distinctHigh, cpuDst));
+    OCL_ON(cv::inRange(usrc, distinctLow, distinctHigh, udst));
+    EXPECT_EQ(0, cv::norm(cpuDst, expected, NORM_INF));
+    EXPECT_EQ(0, cv::norm(udst.getMat(ACCESS_READ), expected, NORM_INF));
+}
+
 //////////////////////////////// ConvertScaleAbs ////////////////////////////////////////////////
 
 PARAM_TEST_CASE(ConvertScaleAbs, MatDepth, Channels, bool)
@@ -2218,6 +2316,58 @@ OCL_TEST_P(BitwiseNoOclType, Accuracy)
 
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, BitwiseNoOclType,
                             Values(CV_16BF, CV_Bool, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
+
+OCL_TEST(Arithm, MultichannelMatrixScalarBitwiseExact)
+{
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw cvtest::SkipTestException("OpenCL is not available");
+
+    Mat src(2, 2, CV_8UC3, Scalar::all(15));
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    Vec3b exactValue(1, 2, 4);
+    Mat exact(1, 1, CV_8UC3, &exactValue);
+    OCL_ON(cv::bitwise_and(usrc, exact, udst));
+    Mat result = udst.getMat(ACCESS_READ);
+    ASSERT_EQ(src.size(), result.size());
+    ASSERT_EQ(src.type(), result.type());
+    for (int y = 0; y < result.rows; y++)
+        for (int x = 0; x < result.cols; x++)
+            EXPECT_EQ(exactValue, result.at<Vec3b>(y, x));
+}
+
+OCL_TEST(Arithm, MultichannelMatrixScalarBitwiseMaskedPartial)
+{
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw cvtest::SkipTestException("OpenCL is not available");
+
+    // Neither image dimension is one, so checkScalar cannot swap the operands.
+    Mat src(2, 2, CV_8UC3, Scalar::all(15));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    mask.at<uchar>(0, 0) = 255;
+    UMat usrc, umask;
+    src.copyTo(usrc);
+    mask.copyTo(umask);
+    Vec2b partialValue(3, 8);
+    Mat partial(1, 1, CV_8UC2, &partialValue);
+    UMat udst = UMat::zeros(src.size(), src.type());
+    {
+        Mat initial = udst.getMat(ACCESS_READ);
+        for (int y = 0; y < initial.rows; y++)
+            for (int x = 0; x < initial.cols; x++)
+                ASSERT_EQ(Vec3b(0, 0, 0), initial.at<Vec3b>(y, x));
+    }
+    OCL_ON(cv::bitwise_and(usrc, partial, udst, umask));
+    Mat result = udst.getMat(ACCESS_READ);
+    ASSERT_EQ(src.size(), result.size());
+    ASSERT_EQ(src.type(), result.type());
+    for (int y = 0; y < result.rows; y++)
+        for (int x = 0; x < result.cols; x++)
+            EXPECT_EQ(y == 0 && x == 0 ? Vec3b(3, 3, 3) : Vec3b(0, 0, 0),
+                      result.at<Vec3b>(y, x));
+}
 
 // UMat compare() with a scalar must match Mat compare() for the 5.x integer depths
 PARAM_TEST_CASE(CompareScalarNewIntDepths, MatDepth, double)
