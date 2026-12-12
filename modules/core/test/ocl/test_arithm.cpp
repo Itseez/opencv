@@ -2317,6 +2317,58 @@ OCL_TEST_P(BitwiseNoOclType, Accuracy)
 OCL_INSTANTIATE_TEST_CASE_P(Arithm, BitwiseNoOclType,
                             Values(CV_16BF, CV_Bool, CV_8F_E4M3FN, CV_8F_E4M3FNUZ));
 
+OCL_TEST(Arithm, MultichannelMatrixScalarBitwiseExact)
+{
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw cvtest::SkipTestException("OpenCL is not available");
+
+    Mat src(2, 2, CV_8UC3, Scalar::all(15));
+    UMat usrc, udst;
+    src.copyTo(usrc);
+    Vec3b exactValue(1, 2, 4);
+    Mat exact(1, 1, CV_8UC3, &exactValue);
+    OCL_ON(cv::bitwise_and(usrc, exact, udst));
+    Mat result = udst.getMat(ACCESS_READ);
+    ASSERT_EQ(src.size(), result.size());
+    ASSERT_EQ(src.type(), result.type());
+    for (int y = 0; y < result.rows; y++)
+        for (int x = 0; x < result.cols; x++)
+            EXPECT_EQ(exactValue, result.at<Vec3b>(y, x));
+}
+
+OCL_TEST(Arithm, MultichannelMatrixScalarBitwiseMaskedPartial)
+{
+    cv::ocl::setUseOpenCL(true);
+    if (!cv::ocl::useOpenCL())
+        throw cvtest::SkipTestException("OpenCL is not available");
+
+    // Neither image dimension is one, so checkScalar cannot swap the operands.
+    Mat src(2, 2, CV_8UC3, Scalar::all(15));
+    Mat mask = Mat::zeros(src.size(), CV_8U);
+    mask.at<uchar>(0, 0) = 255;
+    UMat usrc, umask;
+    src.copyTo(usrc);
+    mask.copyTo(umask);
+    Vec2b partialValue(3, 8);
+    Mat partial(1, 1, CV_8UC2, &partialValue);
+    UMat udst = UMat::zeros(src.size(), src.type());
+    {
+        Mat initial = udst.getMat(ACCESS_READ);
+        for (int y = 0; y < initial.rows; y++)
+            for (int x = 0; x < initial.cols; x++)
+                ASSERT_EQ(Vec3b(0, 0, 0), initial.at<Vec3b>(y, x));
+    }
+    OCL_ON(cv::bitwise_and(usrc, partial, udst, umask));
+    Mat result = udst.getMat(ACCESS_READ);
+    ASSERT_EQ(src.size(), result.size());
+    ASSERT_EQ(src.type(), result.type());
+    for (int y = 0; y < result.rows; y++)
+        for (int x = 0; x < result.cols; x++)
+            EXPECT_EQ(y == 0 && x == 0 ? Vec3b(3, 3, 3) : Vec3b(0, 0, 0),
+                      result.at<Vec3b>(y, x));
+}
+
 // UMat compare() with a scalar must match Mat compare() for the 5.x integer depths
 PARAM_TEST_CASE(CompareScalarNewIntDepths, MatDepth, double)
 {
