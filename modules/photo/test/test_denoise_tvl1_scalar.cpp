@@ -122,7 +122,7 @@ TEST(TVL1ScalarReference, odd_width_two_observations)
     const cv::Size size(127, 61);
     const double lambda = 1.0;
     const int niters = 30;
-    cv::RNG rng(42);
+    cv::RNG& rng = cv::theRNG();
     std::vector<cv::Mat> observations(2);
     for (size_t i = 0; i < observations.size(); ++i)
     {
@@ -130,7 +130,7 @@ TEST(TVL1ScalarReference, odd_width_two_observations)
         rng.fill(observations[i], cv::RNG::UNIFORM, 0, 256);
     }
 
-    SCOPED_TRACE("size=127x61 observations=2 lambda=1 niters=30 seed=42");
+    SCOPED_TRACE("size=127x61 observations=2 lambda=1 niters=30");
     cv::Mat expected, actual;
     denoiseTVL1Scalar(observations, expected, lambda, niters);
     cv::denoise_TVL1(observations, actual, lambda, niters);
@@ -138,7 +138,7 @@ TEST(TVL1ScalarReference, odd_width_two_observations)
     ASSERT_EQ(expected.size(), actual.size());
     ASSERT_EQ(expected.type(), actual.type());
     const double maxDifference = cv::norm(expected, actual, cv::NORM_INF);
-    RecordProperty("max_pixel_difference", maxDifference);
+    RecordProperty("max_pixel_difference", static_cast<int>(maxDifference));
     EXPECT_LE(maxDifference, 1.0);
 }
 
