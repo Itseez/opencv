@@ -156,5 +156,53 @@ TEST_F(OctreeTest, restoreTest) {
     EXPECT_LE(abs(outputPoints[0].z - restorePointCloudData[0].z), resolution);
 }
 
+TEST_F(OctreeTest, KNNSearchColorTest)
+{
+    std::vector<Point3f> points = {
+        { 0.0f, 0.0f, 0.0f },
+        { 1.0f, 0.0f, 0.0f },
+        { 0.0f, 2.0f, 0.0f },
+        { 3.0f, 3.0f, 3.0f }
+    };
+    std::vector<Point3f> colors = {
+        { 255.0f, 10.0f, 20.0f },
+        { 30.0f, 200.0f, 40.0f },
+        { 50.0f, 60.0f, 220.0f },
+        { 128.0f, 128.0f, 128.0f }
+    };
+
+    Ptr<Octree> coloredTree = Octree::createWithResolution(0.01, points, colors);
+
+    std::vector<Point3f> outputPoints;
+    std::vector<Point3f> outputColors;
+    std::vector<float> outputSquareDist;
+    EXPECT_NO_THROW(coloredTree->KNNSearch(Point3f(0.0f, 0.0f, 0.0f), 2, outputPoints, outputColors, outputSquareDist));
+    ASSERT_EQ(outputPoints.size(), size_t(2));
+    ASSERT_EQ(outputColors.size(), size_t(2));
+    ASSERT_EQ(outputSquareDist.size(), size_t(2));
+
+    std::map<float, std::pair<Point3f, Point3f>> sortedResults;
+    for (size_t i = 0; i < outputPoints.size(); i++)
+    {
+        sortedResults[outputSquareDist[i]] = { outputPoints[i], outputColors[i] };
+    }
+
+    auto it = sortedResults.begin();
+    EXPECT_FLOAT_EQ(it->second.first.x, 0.0f);
+    EXPECT_FLOAT_EQ(it->second.first.y, 0.0f);
+    EXPECT_FLOAT_EQ(it->second.first.z, 0.0f);
+    EXPECT_FLOAT_EQ(it->second.second.x, 255.0f);
+    EXPECT_FLOAT_EQ(it->second.second.y, 10.0f);
+    EXPECT_FLOAT_EQ(it->second.second.z, 20.0f);
+
+    ++it;
+    EXPECT_FLOAT_EQ(it->second.first.x, 1.0f);
+    EXPECT_FLOAT_EQ(it->second.first.y, 0.0f);
+    EXPECT_FLOAT_EQ(it->second.first.z, 0.0f);
+    EXPECT_FLOAT_EQ(it->second.second.x, 30.0f);
+    EXPECT_FLOAT_EQ(it->second.second.y, 200.0f);
+    EXPECT_FLOAT_EQ(it->second.second.z, 40.0f);
+}
+
 } // namespace
 } // opencv_test

@@ -615,7 +615,7 @@ void OctreeNode::KNNSearchRecurse(const Point3f& query, const int K,
                 {
                     Point3f pt = child->pointList[i];
                     Point3f col { };
-                    if (child->colorList.empty())
+                    if (!child->colorList.empty())
                     {
                         col = child->colorList[i];
                     }
