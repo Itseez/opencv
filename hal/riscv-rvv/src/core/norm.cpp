@@ -110,8 +110,8 @@ struct NormInf_RVV<short, int> {
 };
 
 template<>
-struct NormInf_RVV<int, int> {
-    int operator() (const int* src, int n) const {
+struct NormInf_RVV<int, unsigned> {
+    unsigned operator() (const int* src, int n) const {
         int vlmax = __riscv_vsetvlmax_e32m8();
         auto s = __riscv_vmv_v_x_u32m8(0, vlmax);
         int vl;
@@ -790,8 +790,8 @@ struct MaskedNormL2_RVV<short, double> {
 };
 
 template<>
-struct MaskedNormInf_RVV<int, int> {
-    int operator() (const int* src, const uchar* mask, int len, int cn) const {
+struct MaskedNormInf_RVV<int, unsigned> {
+    unsigned operator() (const int* src, const uchar* mask, int len, int cn) const {
         int vlmax = __riscv_vsetvlmax_e32m8();
         auto s = __riscv_vmv_v_x_u32m8(0, vlmax);
         if (cn == 1) {
@@ -1063,7 +1063,7 @@ CV_HAL_RVV_DEF_NORM_ALL(8u, uchar, int, int, int)
 CV_HAL_RVV_DEF_NORM_ALL(8s, schar, int, int, int)
 CV_HAL_RVV_DEF_NORM_ALL(16u, ushort, int, int, double)
 CV_HAL_RVV_DEF_NORM_ALL(16s, short, int, int, double)
-CV_HAL_RVV_DEF_NORM_ALL(32s, int, int, double, double)
+CV_HAL_RVV_DEF_NORM_ALL(32s, int, unsigned, double, double)
 CV_HAL_RVV_DEF_NORM_ALL(32f, float, float, double, double)
 CV_HAL_RVV_DEF_NORM_ALL(64f, double, double, double, double)
 
@@ -1120,8 +1120,8 @@ int norm(const uchar* src, size_t src_step, const uchar* mask, size_t mask_step,
     // Handle overflow
     union {
         double d;
-        int i;
         float f;
+        unsigned u;
     } res;
     res.d = 0;
     if ((norm_type == NORM_L1 && depth <= CV_16S) ||
@@ -1172,7 +1172,7 @@ int norm(const uchar* src, size_t src_step, const uchar* mask, size_t mask_step,
         } else if (depth == CV_32F) {
             *result = res.f;
         } else {
-            *result = res.i;
+            *result = res.u;
         }
     } else if (norm_type == NORM_L2) {
         *result = std::sqrt(res.d);
