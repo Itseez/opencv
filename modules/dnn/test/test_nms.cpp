@@ -126,6 +126,144 @@ TEST(SoftNMS, Accuracy)
     }
 }
 
+TEST(SoftNMS, DeferredUpdatesAndTies)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 128; ++i)
+        boxes.emplace_back(16 * i, 0, 8, 8);
+    boxes[1] = boxes[2] = boxes[0];
+
+    std::vector<float> scores(boxes.size(), 0.0625f);
+    scores[0] = scores[1] = scores[2] = scores[3] = 1.f;
+    scores[4] = 0.5f;
+    std::vector<int> indices;
+    std::vector<float> updated;
+
+    // The second duplicate must be decayed twice, with the earlier index winning ties.
+    cv::dnn::softNMSBoxes(boxes, scores, updated, 0.0625f, 0.5f, indices, 5, 1.f,
+                          cv::dnn::SoftNMSMethod::SOFTNMS_GAUSSIAN);
+    const std::vector<int> expected = {0, 3, 4, 1, 2};
+    ASSERT_EQ(expected, indices);
+    ASSERT_EQ(expected.size(), updated.size());
+    const float decay = std::exp(-1.f);
+    EXPECT_FLOAT_EQ(1.f, updated[0]);
+    EXPECT_FLOAT_EQ(1.f, updated[1]);
+    EXPECT_FLOAT_EQ(0.5f, updated[2]);
+    EXPECT_FLOAT_EQ(decay, updated[3]);
+    EXPECT_FLOAT_EQ(decay * decay, updated[4]);
+
+    // Linear suppression eliminates both duplicates. Scores equal to the cutoff survive.
+    cv::dnn::softNMSBoxes(boxes, scores, updated, 0.0625f, 0.5f, indices, 0, 0.5f,
+                          cv::dnn::SoftNMSMethod::SOFTNMS_LINEAR);
+    ASSERT_EQ(boxes.size() - 2, indices.size());
+    ASSERT_EQ(indices.size(), updated.size());
+    EXPECT_EQ(0, indices[0]);
+    for (size_t i = 1; i < indices.size(); ++i)
+    {
+        EXPECT_EQ(static_cast<int>(i) + 2, indices[i]);
+        EXPECT_EQ(scores[indices[i]], updated[i]);
+    }
+}
+
+TEST(SoftNMS, TiedMaximumAndBulkSuppression)
+{
+    std::vector<Rect> boxes(64, Rect(0, 0, 8, 8));
+    std::vector<float> scores(64, 1.f);
+    for (int i = 64; i < 128; ++i)
+    {
+        boxes.emplace_back(16 * i, 0, 8, 8);
+        scores.push_back(0.5f);
+    }
+    std::vector<int> indices;
+    std::vector<float> updated;
+    cv::dnn::softNMSBoxes(boxes, scores, updated, 1.f, 0.5f, indices, 1);
+    EXPECT_EQ(std::vector<int>(1, 0), indices);
+    EXPECT_EQ(std::vector<float>(1, 1.f), updated);
+
+    // Suppressing all tied maxima except the first promotes the lower scores.
+    cv::dnn::softNMSBoxes(boxes, scores, updated, 0.5f, 0.5f, indices, 3, 0.5f,
+                          cv::dnn::SoftNMSMethod::SOFTNMS_LINEAR);
+    const std::vector<int> expected = {0, 64, 65};
+    const std::vector<float> expectedScores = {1.f, 0.5f, 0.5f};
+    EXPECT_EQ(expected, indices);
+    EXPECT_EQ(expectedScores, updated);
+}
+
+TEST(SoftNMS, RepeatedGaussianDecay)
+{
+    // Every selection lowers the scores of all remaining duplicates together.
+    std::vector<Rect> boxes(96, Rect(0, 0, 8, 8));
+    std::vector<float> scores(96, 1.f);
+    for (int i = 96; i < 128; ++i)
+    {
+        boxes.emplace_back(16 * i, 0, 8, 8);
+        scores.push_back(0.5f);
+    }
+
+    for (size_t cap : {5u, 0u})
+    {
+        std::vector<int> indices;
+        std::vector<float> updated;
+        cv::dnn::softNMSBoxes(boxes, scores, updated, 0.f, 0.5f, indices, cap, 1000.f,
+                              cv::dnn::SoftNMSMethod::SOFTNMS_GAUSSIAN);
+        ASSERT_EQ(cap ? cap : boxes.size(), indices.size());
+        ASSERT_EQ(indices.size(), updated.size());
+        float score = 1.f;
+        for (size_t i = 0; i < indices.size(); ++i)
+        {
+            EXPECT_EQ(static_cast<int>(i), indices[i]);
+            EXPECT_FLOAT_EQ(i < 96 ? score : 0.5f, updated[i]);
+            score *= std::exp(-1.f / 1000.f);
+        }
+    }
+}
+
+TEST(SoftNMS, FullySuppressedTail)
+{
+    std::vector<Rect> boxes(128, Rect(0, 0, 8, 8));
+    std::vector<float> scores(boxes.size(), 0.75f);
+    scores[1] = -0.f;
+    scores[17] = 1.f;
+    for (size_t cap : {7u, 0u})
+    {
+        std::vector<int> indices;
+        std::vector<float> updated;
+        cv::dnn::softNMSBoxes(boxes, scores, updated, 0.f, 0.5f, indices, cap, 0.5f,
+                              cv::dnn::SoftNMSMethod::SOFTNMS_LINEAR);
+        ASSERT_EQ(cap ? cap : boxes.size(), indices.size());
+        ASSERT_EQ(indices.size(), updated.size());
+        EXPECT_EQ(17, indices[0]);
+        EXPECT_EQ(1.f, updated[0]);
+        for (size_t i = 1; i < indices.size(); ++i)
+        {
+            EXPECT_EQ(static_cast<int>(i <= 17 ? i - 1 : i), indices[i]);
+            EXPECT_EQ(0.f, updated[i]);
+            EXPECT_EQ(i == 2, std::signbit(updated[i]));
+        }
+    }
+}
+
+TEST(SoftNMS, EmptyRectanglesAndScoreCutoff)
+{
+    std::vector<Rect> boxes;
+    for (int i = 0; i < 128; ++i)
+        boxes.emplace_back(16 * i, 0, 8, 8);
+    boxes[0] = Rect(0, 0, 0, 8);
+    boxes[1] = Rect(1000, 1000, 8, 0);
+    boxes[2] = Rect(0, 0, 8, 8);
+    boxes[3] = Rect(0, 0, 4, 8);
+    std::vector<float> scores(boxes.size(), 0.f);
+    scores[0] = scores[1] = scores[2] = scores[3] = 1.f;
+    std::vector<int> indices;
+    std::vector<float> updated;
+    cv::dnn::softNMSBoxes(boxes, scores, updated, 0.5f, 0.5f, indices, 0, 0.5f,
+                          cv::dnn::SoftNMSMethod::SOFTNMS_LINEAR);
+    // Two empty rectangles have Jaccard distance zero. IoU equal to the threshold is retained.
+    const std::vector<int> expected = {0, 2, 3};
+    EXPECT_EQ(expected, indices);
+    EXPECT_EQ(std::vector<float>(3, 1.f), updated);
+}
+
 // Test NMS -> Reshape with zero detections using ONNX model.
 // NMS with dynamic output shapes is only supported by the new engine.
 TEST(NMS, ZeroDetections_Reshape)
