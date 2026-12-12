@@ -5823,6 +5823,21 @@ TEST(Layer_Test_PadMode, AveragePoolSAME_LOWER_ExcludePad)
     normAssert(out, expected);
 }
 
+TEST(Layer_Test_PadMode, QLinearAveragePoolSAME_LOWER_ExcludePad)
+{
+    Net net = readNetFromONNX(findDataFile("dnn/onnx/models/qlinear_average_pool_same_lower_exclude_pad.onnx"), ENGINE_OPENCV);
+    const int sz[] = {1, 1, 1, 5};
+    uint8_t inData[] = {2, 4, 8, 16, 32};
+    Mat input(4, sz, CV_8U, inData);
+    net.setInput(input);
+    Mat out = net.forward();
+
+    uint8_t expectedData[] = {2, 3, 6, 12, 24};
+    Mat expected(4, sz, CV_8U, expectedData);
+    ASSERT_EQ(shape(out), shape(expected));
+    EXPECT_EQ(cv::norm(out, expected, NORM_INF), 0.0);
+}
+
 typedef testing::TestWithParam<MatDepth> Layer_Test_OneHot_ValuesDepth;
 TEST_P(Layer_Test_OneHot_ValuesDepth, Accuracy)
 {
