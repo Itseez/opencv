@@ -199,14 +199,20 @@ void loadMesh(const String &filename, OutputArray vertices, OutputArrayOfArrays 
         Mat(1, static_cast<int>(vec_vertices.size()), CV_32FC3, vec_vertices.data()).copyTo(vertices);
     }
 
-    if (normals.needed() && !vec_normals.empty())
+    if (normals.needed())
     {
-        Mat(1, static_cast<int>(vec_normals.size()), CV_32FC3, vec_normals.data()).copyTo(normals);
+        if (!vec_normals.empty())
+            Mat(1, static_cast<int>(vec_normals.size()), CV_32FC3, vec_normals.data()).copyTo(normals);
+        else
+            normals.clear();
     }
 
-    if (colors.needed() && !vec_rgb.empty())
+    if (colors.needed())
     {
-        Mat(1, static_cast<int>(vec_rgb.size()), CV_32FC3, vec_rgb.data()).copyTo(colors);
+        if (!vec_rgb.empty())
+            Mat(1, static_cast<int>(vec_rgb.size()), CV_32FC3, vec_rgb.data()).copyTo(colors);
+        else
+            colors.clear();
     }
 
     if (!vec_indices.empty())
