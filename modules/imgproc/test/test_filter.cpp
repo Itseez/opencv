@@ -272,9 +272,10 @@ void CV_SobelTest::get_test_array_types_and_sizes( int test_case_idx,
 
 void CV_SobelTest::run_func()
 {
+    // cvtest::filter2D extrapolates from the ROI itself.
     cv::Sobel( test_mat[inplace ? OUTPUT : INPUT][0],
                test_mat[OUTPUT][0], test_mat[OUTPUT][0].depth(),
-               dx, dy, _aperture_size, 1, 0, border );
+               dx, dy, _aperture_size, 1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -338,13 +339,14 @@ void CV_SpatialGradientTest::prepare_to_validation( int /*test_case_idx*/ )
 {
     int dx, dy;
 
+    // spatialGradient treats the input as an isolated image.
     dx = 1; dy = 0;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][0], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 
     dx = 0; dy = 1;
     Sobel( test_mat[INPUT][0], test_mat[REF_OUTPUT][1], CV_16SC1, dx, dy, ksize,
-           1, 0, border );
+           1, 0, border | BORDER_ISOLATED );
 }
 
 
@@ -391,7 +393,7 @@ void CV_LaplaceTest::run_func()
 {
     cv::Laplacian( test_mat[inplace ? OUTPUT : INPUT][0],
                    test_mat[OUTPUT][0],test_mat[OUTPUT][0].depth(),
-                   _aperture_size, 1, 0, cv::BORDER_REPLICATE );
+                   _aperture_size, 1, 0, cv::BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 
@@ -521,7 +523,7 @@ CV_PreCornerDetectTest::CV_PreCornerDetectTest() : CV_FeatureSelBaseTest( 1 )
 
 void CV_PreCornerDetectTest::run_func()
 {
-    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE );
+    cv::preCornerDetect( test_mat[INPUT][0], test_mat[OUTPUT][0], aperture_size, BORDER_REPLICATE | BORDER_ISOLATED );
 }
 
 

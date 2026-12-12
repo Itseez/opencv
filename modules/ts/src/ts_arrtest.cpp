@@ -119,7 +119,6 @@ int ArrayTest::prepare_test_case( int test_case_idx )
     int code = 1;
     size_t max_arr = test_array.size();
     vector<vector<Size> > sizes(max_arr);
-    vector<vector<Size> > whole_sizes(max_arr);
     vector<vector<int> > types(max_arr);
     size_t i, j;
     RNG& rng = ts->get_rng();
@@ -129,7 +128,6 @@ int ArrayTest::prepare_test_case( int test_case_idx )
         size_t sizei = std::max(test_array[i].size(), (size_t)1);
         sizes[i].resize(sizei);
         types[i].resize(sizei);
-        whole_sizes[i].resize(sizei);
     }
 
     get_test_array_types_and_sizes( test_case_idx, sizes, types );
@@ -142,7 +140,6 @@ int ArrayTest::prepare_test_case( int test_case_idx )
             unsigned t = randInt(rng);
             bool create_mask = true, use_roi = false;
             Size size(sizes[i][j]), whole_size = size;
-            Rect roi(0, 0, 0, 0);
 
             create_mask = (t & 6) == 0; // ~ each of 3 tests will use mask
             use_roi = (t & 8) != 0;
@@ -155,28 +152,25 @@ int ArrayTest::prepare_test_case( int test_case_idx )
             if( size.width > 0 && size.height > 0 &&
                 types[i][j] >= 0 && (i != MASK || create_mask) )
             {
+                Mat& mat = test_mat[i][j];
                 if( use_roi )
                 {
-                    roi.width = size.width;
-                    roi.height = size.height;
+                    Rect roi(Point(), size);
                     if( whole_size.width > size.width )
                         roi.x = randInt(rng) % (whole_size.width - size.width);
 
                     if( whole_size.height > size.height )
                         roi.y = randInt(rng) % (whole_size.height - size.height);
-                }
-                if( use_roi )
-                {
-                    // TODO: re-enable actual ROI selection
-                    // test_mat[i][j] = test_mat[i][j](roi);
-                    // Size sz;
-                    // Point ofs;
-                    // test_mat[i][j].locateROI(sz, ofs);
-                    test_mat[i][j].create(roi.size(), types[i][j]);
+                    // Non-isolated filters can read pixels outside the ROI.
+                    Mat whole(whole_size, types[i][j], Scalar::all(0));
+                    mat = whole(roi);
                 }
                 else
                 {
-                    test_mat[i][j].create(whole_size, types[i][j]);
+                    // create() alone would reuse a same-sized ROI from the previous case.
+                    if( mat.isSubmatrix() )
+                        mat.release();
+                    mat.create(size, types[i][j]);
                 }
             }
             else
