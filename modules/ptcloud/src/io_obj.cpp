@@ -36,7 +36,10 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
 
     int parsedTexCoords = 0;
     const bool meshMode = !(flags & READ_AS_IS_FLAG);
+    int legacyHeaderState = 0; // 0: start, 1: "# OBJ file writer", 2: "o Point_Cloud", -1: other
     bool duplicateVertices = false;
+    bool hasFaceTexCoords = false;
+    bool hasFaceNormals = false;
     bool hasMissingFaceTexCoords = false;
     bool hasMissingFaceNormals = false;
 
@@ -60,8 +63,17 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         ss >> key;
 
         if (key == "#")
+        {
+            if (legacyHeaderState == 0 && s == "# OBJ file writer")
+                legacyHeaderState = 1;
             continue;
-        else if (key == "v")
+        }
+        if (legacyHeaderState == 1 && s == "o Point_Cloud")
+            legacyHeaderState = 2;
+        else if (legacyHeaderState != 2)
+            legacyHeaderState = -1;
+
+        if (key == "v")
         {
             // (x, y, z, [w], [r, g, b])
             auto splitArr = split(s, ' ');
@@ -146,6 +158,8 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
                     return;
                 }
 
+                hasFaceTexCoords        |= (texCoordIndex > 0);
+                hasFaceNormals          |= (normalIndex > 0);
                 hasMissingFaceTexCoords |= (texCoordIndex < 0);
                 hasMissingFaceNormals   |= (normalIndex < 0);
 
@@ -220,8 +234,11 @@ void ObjDecoder::readData(std::vector<Point3f>& points, std::vector<Point3f>& no
         }
     }
 
-    bool emitTexCoords = !texCoordList.empty() && (!meshMode || !hasMissingFaceTexCoords);
-    bool emitNormals   = !nrmList.empty()      && (!meshMode || !hasMissingFaceNormals);
+    bool legacyBareFaces = (legacyHeaderState == 2) && !hasFaceTexCoords && !hasFaceNormals;
+    bool emitTexCoords = !texCoordList.empty() &&
+        (!meshMode || !hasMissingFaceTexCoords || (legacyBareFaces && texCoordList.size() == ptsList.size()));
+    bool emitNormals   = !nrmList.empty()      &&
+        (!meshMode || !hasMissingFaceNormals   || (legacyBareFaces && nrmList.size() == ptsList.size()));
 
     if (duplicateVertices)
     {
