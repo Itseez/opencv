@@ -133,7 +133,9 @@ public:
         setParamsFrom(params);
         ceilMode = params.get<bool>("ceil_mode", true);
         spatialScale = params.get<float>("spatial_scale", 1);
-        avePoolPaddedArea = params.get<bool>("ave_pool_padded_area", true);
+        avePoolPaddedArea = params.has("ave_pool_padded_area")
+            ? params.get<bool>("ave_pool_padded_area")
+            : params.get<bool>("count_include_pad", true);
     }
 
 #ifdef HAVE_OPENCL
@@ -189,6 +191,8 @@ public:
     {
         if (backendId == DNN_BACKEND_CUDA)
         {
+            if (type == AVE && !avePoolPaddedArea && padMode == "SAME_LOWER")
+                return false;
             return type == MAX || type == AVE || type == ROI;
         }
 #ifdef HAVE_CANN
@@ -200,6 +204,8 @@ public:
 #ifdef HAVE_INF_ENGINE
         if (backendId == DNN_BACKEND_INFERENCE_ENGINE_NGRAPH)
         {
+            if (padMode == "SAME_LOWER")
+                return false;
             return type != STOCHASTIC && kernel_size.size() > 1 && (kernel_size.size() != 3 || !isArmComputePlugin()) &&
                    (!computeMaxIdx || INF_ENGINE_VER_MAJOR_GE(INF_ENGINE_RELEASE_2022_1));
         }
@@ -408,7 +414,7 @@ public:
             config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
             config.strides.assign(std::begin(strides), std::end(strides));
 
-            if (padMode.empty())
+            if (padMode.empty() || padMode == "SAME_LOWER")
             {
                 config.padMode = MaxPoolingConfiguration::PaddingMode::MANUAL;
                 config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));
@@ -489,7 +495,7 @@ public:
         config.window_size.assign(std::begin(kernel_size), std::end(kernel_size));
         config.strides.assign(std::begin(strides), std::end(strides));
 
-        if (padMode.empty())
+        if (padMode.empty() || padMode == "SAME_LOWER")
         {
             config.padMode = PoolingConfiguration::PaddingMode::MANUAL;
             config.pads_begin.assign(std::begin(pads_begin), std::end(pads_begin));

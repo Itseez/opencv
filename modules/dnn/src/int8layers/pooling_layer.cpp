@@ -63,7 +63,9 @@ public:
         setParamsFrom(params);
         ceilMode = params.get<bool>("ceil_mode", true);
         spatialScale = params.get<float>("spatial_scale", 1);
-        avePoolPaddedArea = params.get<bool>("ave_pool_padded_area", true);
+        avePoolPaddedArea = params.has("ave_pool_padded_area")
+            ? params.get<bool>("ave_pool_padded_area")
+            : params.get<bool>("count_include_pad", true);
     }
 
     void finalize(InputArrayOfArrays inputs_arr, OutputArrayOfArrays outputs_arr) CV_OVERRIDE
@@ -294,7 +296,8 @@ public:
 
         ov::op::PadType pad_type = ov::op::PadType::EXPLICIT;
         if (!padMode.empty())
-            pad_type = padMode == "VALID" ? ov::op::PadType::VALID : ov::op::PadType::SAME_UPPER;
+            pad_type = padMode == "VALID" ? ov::op::PadType::VALID :
+                       (padMode == "SAME_LOWER" ? ov::op::PadType::SAME_LOWER : ov::op::PadType::SAME_UPPER);
 
         auto rounding_type = ceilMode ? ov::op::RoundingType::CEIL : ov::op::RoundingType::FLOOR;
         ov::Output<ov::Node> pool;
