@@ -434,7 +434,8 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
             _src.getMat().locateROI( wsz, ofs );
     }
 
-    if( (borderType & ~BORDER_ISOLATED) != BORDER_CONSTANT && normalize )
+    const int borderTypeNI = borderType & ~BORDER_ISOLATED;
+    if( borderTypeNI != BORDER_CONSTANT && normalize )
     {
         if( wsz.height == 1 || wsz.width == 1 )
             anchor = normalizeAnchor(anchor, ksize);
@@ -452,6 +453,8 @@ void sqrBoxFilter(InputArray _src, OutputArray _dst, int ddepth,
 
     CV_OCL_RUN(_dst.isUMat() && _src.dims() <= 2,
                ocl_boxFilter(_src, _dst, ddepth, ksize, anchor, borderType, normalize, true))
+
+    borderType = borderTypeNI;
 
     int sumDepth = CV_64F;
     if( sdepth == CV_8U )
