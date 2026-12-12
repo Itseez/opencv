@@ -10,6 +10,7 @@ namespace cv{
 
 OctreeNode::OctreeNode() :
     children(),
+    parent(nullptr),
     depth(0),
     size(0),
     origin(0,0,0),
@@ -19,6 +20,7 @@ OctreeNode::OctreeNode() :
 
 OctreeNode::OctreeNode(int _depth, double _size, const Point3f &_origin, int _parentIndex) :
     children(),
+    parent(nullptr),
     depth(_depth),
     size(_size),
     origin(_origin),
@@ -85,6 +87,7 @@ public:
 
     void fill(bool useResolution, InputArray pointCloud, InputArray colorAttribute);
     bool insertPoint(const Point3f& point, const Point3f &color);
+    OctreeKey computeKey(const Point3f& point) const;
 
     // The pointer to Octree root node
     Ptr <OctreeNode> rootNode = nullptr;
@@ -106,17 +109,18 @@ Octree::Octree() :
 
 Ptr<Octree> Octree::createWithDepth(int maxDepth, double size, const Point3f& origin, bool withColors)
 {
-    CV_Assert(maxDepth > 0);
+    CV_Assert(maxDepth > 0 && maxDepth < (int)(sizeof(size_t) * 8));
     CV_Assert(size > 0);
 
     Ptr<Octree> octree = makePtr<Octree>();
-    octree->p = makePtr<Impl>(maxDepth, size, origin, /*resolution*/ 0, withColors);
+    const double resolution = size / std::ldexp(1.0, maxDepth);
+    octree->p = makePtr<Impl>(maxDepth, size, origin, resolution, withColors);
     return octree;
 }
 
 Ptr<Octree> Octree::createWithDepth(int maxDepth, InputArray pointCloud, InputArray colors)
 {
-    CV_Assert(maxDepth > 0);
+    CV_Assert(maxDepth > 0 && maxDepth < (int)(sizeof(size_t) * 8));
 
     Ptr<Octree> octree = makePtr<Octree>();
     octree->p->maxDepth = maxDepth;
@@ -129,8 +133,12 @@ Ptr<Octree> Octree::createWithResolution(double resolution, double size, const P
     CV_Assert(resolution > 0);
     CV_Assert(size > 0);
 
+    const int maxDepth = std::max(1, static_cast<int>(std::ceil(std::log2(size / resolution))));
+    CV_Assert(maxDepth < (int)(sizeof(size_t) * 8));
+    const double adjustedSize = std::ldexp(resolution, maxDepth);
+
     Ptr<Octree> octree = makePtr<Octree>();
-    octree->p = makePtr<Impl>(/*maxDepth*/ 0, size, origin, resolution, withColors);
+    octree->p = makePtr<Impl>(maxDepth, adjustedSize, origin, resolution, withColors);
     return octree;
 }
 
@@ -151,24 +159,47 @@ bool Octree::insertPoint(const Point3f& point, const Point3f &color)
     return p->insertPoint(point, color);
 }
 
+OctreeKey Octree::Impl::computeKey(const Point3f& point) const
+{
+    const size_t maxKey = (maxDepth >= (int)(sizeof(size_t) * 8))
+        ? std::numeric_limits<size_t>::max()
+        : ((size_t(1) << maxDepth) - 1);
+    auto axisKey = [&](float coord, float orig) -> size_t
+    {
+        double idx = std::floor((static_cast<double>(coord) - static_cast<double>(orig)) / resolution);
+        if (idx <= 0.0)
+            return 0;
+        if (idx >= static_cast<double>(maxKey))
+            return maxKey;
+        return static_cast<size_t>(idx);
+    };
+    return OctreeKey(axisKey(point.x, origin.x),
+                     axisKey(point.y, origin.y),
+                     axisKey(point.z, origin.z));
+}
+
 bool Octree::Impl::insertPoint(const Point3f& point, const Point3f &color)
 {
-    size_t depthMask = (size_t)(1ULL << (this->maxDepth - 1));
-
-    if(this->rootNode.empty())
-    {
-        this->rootNode = new OctreeNode( 0, this->size, this->origin, -1);
-    }
-
-    bool pointInBoundFlag = this->rootNode->isPointInBound(point);
-    if(this->rootNode->depth == 0 && !pointInBoundFlag)
+    if (this->maxDepth <= 0 || this->resolution <= 0 || this->size <= 0)
     {
         return false;
     }
 
-    OctreeKey key((size_t)floor((point.x - this->origin.x) / this->resolution),
-                  (size_t)floor((point.y - this->origin.y) / this->resolution),
-                  (size_t)floor((point.z - this->origin.z) / this->resolution));
+    if (this->rootNode.empty())
+    {
+        if (!OctreeNode(0, this->size, this->origin, -1).isPointInBound(point))
+        {
+            return false;
+        }
+        this->rootNode = new OctreeNode(0, this->size, this->origin, -1);
+    }
+    else if (!this->rootNode->isPointInBound(point))
+    {
+        return false;
+    }
+
+    size_t depthMask = size_t(1) << (this->maxDepth - 1);
+    OctreeKey key = computeKey(point);
 
     Ptr<OctreeNode> node = this->rootNode;
     while (node->depth != maxDepth)
@@ -261,25 +292,61 @@ void Octree::Impl::fill(bool useResolution, InputArray _points, InputArray _colo
     Point3f minBound(bbox[0], bbox[1], bbox[2]);
     Point3f maxBound(bbox[3], bbox[4], bbox[5]);
 
-    double maxSize = std::max({maxBound.x - minBound.x, maxBound.y - minBound.y, maxBound.z - minBound.z});
+    auto snapOrigin = [](const Point3f& minB, double res) -> Point3f
+    {
+        auto snapAxis = [res](float v) -> float
+        {
+            float snapped = static_cast<float>(std::floor(static_cast<double>(v) / res) * res);
+            return (snapped > v) ? v : snapped;
+        };
+        return Point3f(snapAxis(minB.x), snapAxis(minB.y), snapAxis(minB.z));
+    };
 
-    // Extend maxSize to the closest power of 2 that exceeds it for bit operations
-    maxSize = double(1 << int(ceil(log2(maxSize))));
+    auto computeMaxExtent = [](const Point3f& maxB, const Point3f& orig) -> double
+    {
+        return std::max({
+            static_cast<double>(maxB.x) - static_cast<double>(orig.x),
+            static_cast<double>(maxB.y) - static_cast<double>(orig.y),
+            static_cast<double>(maxB.z) - static_cast<double>(orig.z)
+        });
+    };
 
     // to calculate maxDepth from resolution or vice versa
     if (useResolution)
     {
-        this->maxDepth = (int)ceil(log2(maxSize / this->resolution));
+        this->origin = snapOrigin(minBound, this->resolution);
+        double maxExtent = computeMaxExtent(maxBound, this->origin);
+        double maxIdx = std::floor(maxExtent / this->resolution);
+        this->maxDepth = std::max(1, static_cast<int>(std::ceil(std::log2(maxIdx + 1.0))));
+        while (maxIdx >= std::ldexp(1.0, this->maxDepth) && this->maxDepth < (int)(sizeof(size_t) * 8))
+        {
+            this->maxDepth++;
+        }
+        CV_Assert(this->maxDepth < (int)(sizeof(size_t) * 8));
+        this->size = std::ldexp(this->resolution, this->maxDepth);
     }
     else
     {
-        this->resolution = (maxSize / (1 << (this->maxDepth + 1)));
+        double span = std::max({
+            static_cast<double>(maxBound.x) - static_cast<double>(minBound.x),
+            static_cast<double>(maxBound.y) - static_cast<double>(minBound.y),
+            static_cast<double>(maxBound.z) - static_cast<double>(minBound.z)
+        });
+        double maxSize = (span > 0.0) ? std::pow(2.0, std::floor(std::log2(span)) + 1.0) : 1.0;
+        const double numCells = std::ldexp(1.0, this->maxDepth);
+        this->resolution = maxSize / numCells;
+        this->size = maxSize;
+        this->origin = snapOrigin(minBound, this->resolution);
+        double maxExtent = computeMaxExtent(maxBound, this->origin);
+        while (std::isfinite(this->resolution) && std::floor(maxExtent / this->resolution) >= numCells)
+        {
+            maxSize *= 2.0;
+            this->resolution = maxSize / numCells;
+            this->size = maxSize;
+            this->origin = snapOrigin(minBound, this->resolution);
+            maxExtent = computeMaxExtent(maxBound, this->origin);
+        }
     }
-
-    this->size = (1 << this->maxDepth) * this->resolution;
-    this->origin = Point3f(float(floor(minBound.x / this->resolution) * this->resolution),
-                           float(floor(minBound.y / this->resolution) * this->resolution),
-                           float(floor(minBound.z / this->resolution) * this->resolution));
 
     // Insert every point in PointCloud data.
     for (int idx = 0; idx < nPoints; idx++)
@@ -307,15 +374,20 @@ bool Octree::empty() const
 
 bool Octree::isPointInBound(const Point3f& _point) const
 {
-    return p->rootNode->isPointInBound(_point);
+    if (!p->rootNode.empty())
+        return p->rootNode->isPointInBound(_point);
+    if (p->size > 0)
+        return OctreeNode(0, p->size, p->origin, -1).isPointInBound(_point);
+    return false;
 }
 
 bool Octree::deletePoint(const Point3f& point)
 {
-    OctreeKey key = OctreeKey((size_t)floor((point.x - this->p->origin.x) / p->resolution),
-                              (size_t)floor((point.y - this->p->origin.y) / p->resolution),
-                              (size_t)floor((point.z - this->p->origin.z) / p->resolution));
-    size_t depthMask = (size_t)1 << (p->maxDepth - 1);
+    if (p->rootNode.empty() || p->maxDepth <= 0 || p->resolution <= 0 || !p->rootNode->isPointInBound(point))
+        return false;
+
+    OctreeKey key = p->computeKey(point);
+    size_t depthMask = size_t(1) << (p->maxDepth - 1);
 
     Ptr<OctreeNode> node = p->rootNode;
     while(node)
@@ -359,6 +431,10 @@ bool Octree::deletePoint(const Point3f& point)
             abs(point.z - node->pointList[ctr].z) < eps)
         {
             node->pointList.erase(node->pointList.begin() + ctr);
+            if (ctr < node->colorList.size())
+            {
+                node->colorList.erase(node->colorList.begin() + ctr);
+            }
         }
         else
         {
@@ -399,6 +475,10 @@ bool Octree::deletePoint(const Point3f& point)
                 parentPtr = nullptr;
             }
         }
+        if (p->rootNode->empty())
+        {
+            p->rootNode.release();
+        }
     }
     return true;
 }
@@ -412,7 +492,10 @@ void Octree::getPointCloudByOctree(OutputArray restorePointCloud, OutputArray re
 
     typedef std::tuple<Ptr<OctreeNode>, size_t, size_t, size_t> stack_element;
     std::stack<stack_element> toCheck;
-    toCheck.push(stack_element(root, 0, 0, 0));
+    if (!root.empty())
+    {
+        toCheck.push(stack_element(root, 0, 0, 0));
+    }
     while (!toCheck.empty())
     {
         auto top = toCheck.top();
@@ -592,6 +675,9 @@ void OctreeNode::KNNSearchRecurse(const Point3f& query, const int K,
         }
     }
 
+    if (priorityQue.empty())
+        return;
+
     std::sort(priorityQue.rbegin(), priorityQue.rend(),
         [](const std::pair<float, int>& a, const std::pair<float, int>& b) -> bool
         {
@@ -615,7 +701,7 @@ void OctreeNode::KNNSearchRecurse(const Point3f& query, const int K,
                 {
                     Point3f pt = child->pointList[i];
                     Point3f col { };
-                    if (child->colorList.empty())
+                    if (!child->colorList.empty())
                     {
                         col = child->colorList[i];
                     }
