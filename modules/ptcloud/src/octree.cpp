@@ -72,12 +72,13 @@ bool OctreeNode::isPointInBound(const Point3f& _point) const
 struct Octree::Impl
 {
 public:
-    Impl() : Impl(0, 0, {0, 0, 0}, 0, false) { }
+    Impl() : Impl(0, 0, {0, 0, 0}, 0, false, 0) { }
 
     Impl(int _maxDepth, double _size, const Point3f& _origin, double _resolution,
-         bool _hasColor) :
+         bool _hasColor, double _boundSize = -1.0) :
         maxDepth(_maxDepth),
         size(_size),
+        boundSize(_boundSize >= 0.0 ? _boundSize : _size),
         origin(_origin),
         resolution(_resolution),
         hasColor(_hasColor)
@@ -87,6 +88,7 @@ public:
 
     void fill(bool useResolution, InputArray pointCloud, InputArray colorAttribute);
     bool insertPoint(const Point3f& point, const Point3f &color);
+    bool isPointInBound(const Point3f& point) const;
     OctreeKey computeKey(const Point3f& point) const;
 
     // The pointer to Octree root node
@@ -95,6 +97,8 @@ public:
     int maxDepth;
     //! The size of the cube
     double size;
+    //! Requested bounding box size (may be smaller than power-of-two tree size)
+    double boundSize;
     //! The origin coordinate of root node
     Point3f origin;
     //! The size of the leaf node
@@ -138,7 +142,7 @@ Ptr<Octree> Octree::createWithResolution(double resolution, double size, const P
     const double adjustedSize = std::ldexp(resolution, maxDepth);
 
     Ptr<Octree> octree = makePtr<Octree>();
-    octree->p = makePtr<Impl>(maxDepth, adjustedSize, origin, resolution, withColors);
+    octree->p = makePtr<Impl>(maxDepth, adjustedSize, origin, resolution, withColors, size);
     return octree;
 }
 
@@ -178,6 +182,13 @@ OctreeKey Octree::Impl::computeKey(const Point3f& point) const
                      axisKey(point.z, origin.z));
 }
 
+bool Octree::Impl::isPointInBound(const Point3f& point) const
+{
+    if (boundSize <= 0)
+        return false;
+    return OctreeNode(0, boundSize, origin, -1).isPointInBound(point);
+}
+
 bool Octree::Impl::insertPoint(const Point3f& point, const Point3f &color)
 {
     if (this->maxDepth <= 0 || this->resolution <= 0 || this->size <= 0)
@@ -185,17 +196,14 @@ bool Octree::Impl::insertPoint(const Point3f& point, const Point3f &color)
         return false;
     }
 
-    if (this->rootNode.empty())
-    {
-        if (!OctreeNode(0, this->size, this->origin, -1).isPointInBound(point))
-        {
-            return false;
-        }
-        this->rootNode = new OctreeNode(0, this->size, this->origin, -1);
-    }
-    else if (!this->rootNode->isPointInBound(point))
+    if (!isPointInBound(point))
     {
         return false;
+    }
+
+    if (this->rootNode.empty())
+    {
+        this->rootNode = new OctreeNode(0, this->size, this->origin, -1);
     }
 
     size_t depthMask = size_t(1) << (this->maxDepth - 1);
@@ -347,6 +355,7 @@ void Octree::Impl::fill(bool useResolution, InputArray _points, InputArray _colo
             maxExtent = computeMaxExtent(maxBound, this->origin);
         }
     }
+    this->boundSize = this->size;
 
     // Insert every point in PointCloud data.
     for (int idx = 0; idx < nPoints; idx++)
@@ -374,16 +383,12 @@ bool Octree::empty() const
 
 bool Octree::isPointInBound(const Point3f& _point) const
 {
-    if (!p->rootNode.empty())
-        return p->rootNode->isPointInBound(_point);
-    if (p->size > 0)
-        return OctreeNode(0, p->size, p->origin, -1).isPointInBound(_point);
-    return false;
+    return p->isPointInBound(_point);
 }
 
 bool Octree::deletePoint(const Point3f& point)
 {
-    if (p->rootNode.empty() || p->maxDepth <= 0 || p->resolution <= 0 || !p->rootNode->isPointInBound(point))
+    if (p->rootNode.empty() || p->maxDepth <= 0 || p->resolution <= 0 || !p->isPointInBound(point))
         return false;
 
     OctreeKey key = p->computeKey(point);

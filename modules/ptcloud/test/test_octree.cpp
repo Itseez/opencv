@@ -361,6 +361,27 @@ TEST(Octree, CreateEmptyFactoriesInsertAndSearch)
         EXPECT_EQ(outPts[0], p1);
         EXPECT_EQ(outCols[0], c1);
     }
+
+    // createWithResolution with non-power-of-two size must enforce the requested bounding box
+    {
+        const Point3f origin(10.0f, 20.0f, 30.0f);
+        Ptr<Octree> tree = Octree::createWithResolution(1.0, 3.0, origin, true);
+        const Point3f insidePt(12.5f, 22.5f, 32.5f);
+        const Point3f outsidePt(13.5f, 20.0f, 30.0f);
+
+        EXPECT_TRUE(tree->isPointInBound(insidePt));
+        EXPECT_FALSE(tree->isPointInBound(outsidePt));
+        EXPECT_FALSE(tree->insertPoint(outsidePt, c0));
+        EXPECT_TRUE(tree->empty());
+
+        EXPECT_TRUE(tree->insertPoint(insidePt, c1));
+        std::vector<Point3f> outPts, outCols;
+        std::vector<float> outDists;
+        tree->KNNSearch(insidePt, 1, outPts, outCols, outDists);
+        ASSERT_EQ(outPts.size(), 1u);
+        EXPECT_EQ(outPts[0], insidePt);
+        EXPECT_EQ(outCols[0], c1);
+    }
 }
 
 TEST(Octree, DeletePointPreservesColorsAndHandlesEmptyTree)
