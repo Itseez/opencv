@@ -429,6 +429,29 @@ OCL_TEST_P(GaussianBlur_multicols, Mat)
     }
 }
 
+OCL_TEST(GaussianBlur, BorderWrap_8UC1)
+{
+    Mat src(32, 32, CV_8UC1);
+    theRNG().fill(src, RNG::UNIFORM, 0, 256);
+
+    UMat usrc;
+    src.copyTo(usrc);
+
+    const int ksizes[] = { 3, 5 };
+    const int borders[] = { BORDER_WRAP, BORDER_WRAP | BORDER_ISOLATED };
+    for (int k : ksizes)
+    {
+        for (int border : borders)
+        {
+            Mat dst;
+            UMat udst;
+            OCL_OFF(cv::GaussianBlur(src, dst, Size(k, k), 1.0, 1.0, border));
+            OCL_ON(cv::GaussianBlur(usrc, udst, Size(k, k), 1.0, 1.0, border));
+            EXPECT_LE(cv::norm(udst, dst, NORM_INF), 2.0);
+        }
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
 
